@@ -69,10 +69,12 @@ const cases = [
   {
     // 默认视图改成清单 ⇒ 用户进页面先看到清单而不是整屏甘特，应转红
     // 2026-11-02：viewTab 多了第三档 'load'（资源负荷视图）⇒ 锚点跟着变
+    // 2026-11-25：viewTab 已有第四档 'mes'（P11 MES 衔接）⇒ 锚点再跟着变
+    //   （此前锚点停在 'tasks' 版 ⇒ 变异打不中源码 ⇒ 该条恒绿=假绿，本次修正）
     id: 'GT21',
     file: GANTT,
-    from: "const viewTab = ref<'gantt' | 'load' | 'tasks'>('gantt')",
-    to: "const viewTab = ref<'gantt' | 'load' | 'tasks'>('tasks')"
+    from: "const viewTab = ref<'gantt' | 'load' | 'tasks' | 'mes'>('gantt')",
+    to: "const viewTab = ref<'gantt' | 'load' | 'tasks' | 'mes'>('tasks')"
   },
   {
     // 去掉切回甘特的 resize 补偿 ⇒ 甘特会缩成 0 宽（空白图），应转红
@@ -124,6 +126,36 @@ const cases = [
     file: GANTT,
     from: '            :style="{ color: domainColor(dk) }"',
     to: '            :style="{ color: DOMAIN_COLORS[dk] ?? \'#94a3b8\' }"'
+  },
+
+  /* ===== GT130：P04 甘特图 / P11 MES 衔接 页签按角色白名单显隐（2026-11-25）===== */
+  {
+    // 班组长从「甘特图」页签白名单里被摘掉 ⇒ 班组长看不到 P04 ⇒ 应转红
+    id: 'GT130',
+    file: GANTT,
+    from: "  'aps.supervisor.teamlead', // 生产部门班组长（自建角色码）\n",
+    to: ''
+  },
+  {
+    // 模板上的 v-if 被摘掉（白名单写了但门控没接）⇒ 应转红
+    id: 'GT130',
+    file: GANTT,
+    from: '          v-if="canViewGanttTab"\n',
+    to: ''
+  },
+  {
+    // MES 页签白名单里的班组长被摘掉 ⇒ 应转红
+    id: 'GT130',
+    file: GANTT,
+    from: "  'aps.supervisor.teamlead' // 生产部门班组长\n",
+    to: ''
+  },
+  {
+    // computed 恒 true（门控形同虚设）⇒ 应转红
+    id: 'GT130',
+    file: GANTT,
+    from: 'apsAuth.roles.some((r: RoleKey) => MES_VIEW_ROLES.includes(r))',
+    to: 'true'
   }
 ]
 

@@ -3,6 +3,8 @@ import { computed, defineComponent, unref, PropType } from 'vue'
 import { ElMenu, ElScrollbar } from 'element-plus'
 import { useAppStore } from '@/store/modules/app'
 import { usePermissionStore } from '@/store/modules/permission'
+import { useApsAuthStore } from '@/store/modules/aps/auth'
+import { filterMenuByRbac } from '@/utils/routeRbac'
 import { useRenderMenuItem } from './components/useRenderMenuItem'
 import { useRouter } from 'vue-router'
 import { isUrl } from '@/utils/is'
@@ -29,6 +31,8 @@ export default defineComponent({
 
     const permissionStore = usePermissionStore()
 
+    const apsAuth = useApsAuthStore()
+
     const menuMode = computed((): 'vertical' | 'horizontal' => {
       // 竖
       const vertical: LayoutType[] = ['classic', 'topLeft', 'cutMenu']
@@ -40,9 +44,23 @@ export default defineComponent({
       }
     })
 
-    const routers = computed(() =>
-      unref(layout) === 'cutMenu' ? permissionStore.getMenuTabRouters : permissionStore.getRouters
-    )
+    /**
+     * 2026-11-25：侧边栏菜单**按 RBAC 剪枝** —— 无权访问的 APS 页面不显示。
+     * 依据：用户 2026-11-25 拍板「无权访问的**不显示**」（不是灰显、不是点进去吃 403），
+     *   且**只管 APS 路由**（框架自带的演示页/系统页不参与剪枝）。
+     *  - 判定用 `utils/routeRbac.ts` 的 isRouteAllowed ⇒ 与路由守卫同一把尺。
+     *  - ctx 为 null（`/api/auth/me` 还没回来）⇒ **不剪**（fail-open），守卫照旧兜底。
+     *  - 在**渲染时**剪（而不是在 permissionStore 里剪）⇒ permissionStore.routers 是
+     *    localStorage 持久化的，在 store 里剪会把结果写进持久化状态 ⇒ 换账号仍显示旧菜单。
+     */
+    const routers = computed(() => {
+      const raw =
+        unref(layout) === 'cutMenu' ? permissionStore.getMenuTabRouters : permissionStore.getRouters
+      const ctx = apsAuth.userInfo
+        ? { roles: apsAuth.roles, permissions: apsAuth.permissions }
+        : null
+      return filterMenuByRbac(raw, ctx)
+    })
 
     const collapse = computed(() => appStore.getCollapse)
 

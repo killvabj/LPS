@@ -38,6 +38,17 @@
  * 核对稿 v0.2》§4 P05「第一屏：…授权部门、资源设备或人工槽、Stage/工序/品番、任务状态及 MES
  * 查询条件」）。后端 `GET /api/schedule/tasks/{planVersionId}` 已支持 `departmentIds`（逗号串），
  * 前端此前没暴露该筛选 ⇒ 补进 `TaskListRequest` / 单飞 key / 取数透传三处。
+ *
+ * 2026-11-29：任务清单请求参数补 `operationCodes`（依据
+ *   5号位-2026-11-23-复函4号位-九函逐项裁决_下批可落十件.md §一.6：
+ *   「`/tasks` 补 `operationCodes`（逗号串，与 `stageCodes` 同形）；`total` 随过滤」），
+ *   同样补进 `TaskListRequest` / 单飞 key / 取数透传三处。
+ *
+ * 2026-11-29：甘特本体请求参数补 `departmentIds` + `orderNo`（P04 H2 服务端定位，依据
+ *   5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单.md §一.9 键 #4）：
+ *   补进 `GanttWindow` / `windowKey`（单飞键） / `fetchGantt` / `loadMore`（翻页同参）四处。
+ *   ⚠️ 这两个参数**直接发给后端** ⇒ 换版本必须清掉（与 `resourceIds` 同理：新版本没有这些部门/订单）。
+ *   ⚠️ `departmentIds` 是逗号串、`resourceIds` 是重复键，别写混。
  */
 
 import { defineStore } from 'pinia'
@@ -71,6 +82,10 @@ export interface GanttWindow {
   from: string
   to: string
   resourceIds?: number[]
+  /** P04 H2：服务端部门定位（逗号串发后端；与 `/tasks` 的 departmentIds 同口径） */
+  departmentIds?: number[]
+  /** P04 H2：服务端订单号定位（模糊，发后端） */
+  orderNo?: string
 }
 
 /**
@@ -111,6 +126,8 @@ export interface TaskListRequest {
   to?: string
   resourceIds?: number[]
   stageCodes?: string[]
+  /** 工序码（后端收逗号串，`Task.OperationCode`）；2026-11-29 补：5号位 11-23 复函 §一.6 */
+  operationCodes?: string[]
   /** 生产部门 Id（后端收逗号串）；2026-11-20 补：P05 第一屏要能按授权部门筛 */
   departmentIds?: number[]
   keyword?: string
@@ -208,7 +225,16 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
   let loadedTaskListKey: string | null = null
 
   function windowKey(id: number, win?: GanttWindow | null): string {
-    return win ? `${id}|${win.from}|${win.to}|${(win.resourceIds ?? []).join(',')}` : `${id}|`
+    if (!win) return `${id}|`
+    return [
+      id,
+      win.from,
+      win.to,
+      (win.resourceIds ?? []).join(','),
+      // 部门 Id 排序后再拼 ⇒ 选中顺序不同不触发重载（同集合即同键）
+      [...(win.departmentIds ?? [])].sort((a, b) => a - b).join(','),
+      win.orderNo ?? ''
+    ].join('|')
   }
 
   function bucketsKey(id: number, req: GanttBucketRequest, unit: GanttBucketUnit): string {
@@ -226,6 +252,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       req.to ?? '',
       (req.resourceIds ?? []).join(','),
       (req.stageCodes ?? []).join(','),
+      (req.operationCodes ?? []).join(','),
       (req.departmentIds ?? []).join(','),
       req.keyword ?? '',
       req.status ?? '',
@@ -486,6 +513,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
         from: win?.from,
         to: win?.to,
         resourceIds: win?.resourceIds,
+        departmentIds: win?.departmentIds,
+        orderNo: win?.orderNo,
         limit: GANTT_PAGE_LIMIT,
         signal: ctrl.signal
       })
@@ -530,6 +559,9 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
         from: win?.from,
         to: win?.to,
         resourceIds: win?.resourceIds,
+        // P04 H2：翻页必须带同一组服务端定位参数，否则第 2 页会掉回未筛选口径
+        departmentIds: win?.departmentIds,
+        orderNo: win?.orderNo,
         limit: GANTT_PAGE_LIMIT,
         after,
         signal: ctrl.signal
@@ -747,6 +779,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
         to: request.to,
         resourceIds: request.resourceIds,
         stageCodes: request.stageCodes,
+        operationCodes: request.operationCodes,
         departmentIds: request.departmentIds,
         keyword: request.keyword,
         status: request.status,

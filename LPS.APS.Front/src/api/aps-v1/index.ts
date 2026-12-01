@@ -108,7 +108,8 @@ export {
   TRIGGER_BUSINESS_EXPLAIN,
   buildScope,
   validateScopeDraft,
-  triggerBusinessEntry
+  triggerBusinessEntry,
+  businessEntryErrorText
 } from './runScope'
 export type {
   PriorityModeRule,

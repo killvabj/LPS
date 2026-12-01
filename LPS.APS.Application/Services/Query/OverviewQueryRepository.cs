@@ -53,6 +53,7 @@ public class OverviewQueryRepository : IOverviewQueryRepository
         public string? BaseVersionCode { get; set; }
         public bool CanActivate { get; set; }
         public string? ScopeJsonRaw { get; set; }
+        public string? ErrorMessage { get; set; }
     }
 
     /// <summary>
@@ -106,6 +107,7 @@ public class OverviewQueryRepository : IOverviewQueryRepository
             OrderTargetCount = orderCount,
             TaskTargetCount = taskCount,
             ChangedResourceCount = resourceCount,
+            ErrorMessage = r.ErrorMessage,
         };
     }
 
@@ -262,7 +264,9 @@ SELECT
     sr.BasePlanVersionId                       AS BasePlanVersionId,
     bpv.VersionCode                            AS BaseVersionCode,
     sr.ScopeJson                               AS ScopeJsonRaw,   -- 投影五字段在 C# 侧解析；列存在(08 DDL:8700 NVARCHAR(MAX))，夹具 Run 全 NULL 属预期
-    CAST(CASE WHEN sr.BasePlanVersionId IS NOT NULL
+    sr.ErrorMessage                            AS ErrorMessage,   -- BL5：FAILED 候选可读原因（ScheduleRun.errorMessage 现成，零新源）
+    CAST(CASE WHEN pv.Status = 'CANDIDATE'     -- BL5 语义防错：CanActivate 仅 CANDIDATE 可为真（FAILED 恒不可激活，杜绝「不可确认却可点确认」投影面）
+               AND sr.BasePlanVersionId IS NOT NULL
                AND EXISTS (SELECT 1 FROM PlanVersion b
                             WHERE b.Id = sr.BasePlanVersionId
                               AND b.Status = 'ACTIVE'
@@ -271,13 +275,15 @@ SELECT
 FROM PlanVersion pv
 LEFT JOIN ScheduleRun sr ON sr.Id = pv.SourceScheduleRunId
 LEFT JOIN PlanVersion bpv ON bpv.Id = sr.BasePlanVersionId
-WHERE pv.Status = 'CANDIDATE'   -- 生命周期判定只看 Status（2号位 10-15 口径：VersionCategory 仅用于激活门禁身份，不参与状态判定）
+WHERE pv.Status IN ('CANDIDATE', 'FAILED')   -- BL5 裁甲：列表列 CANDIDATE＋FAILED（FAILED 不可确认）；生命周期判定只看 Status（2号位 10-15 口径：VersionCategory 仅用于激活门禁身份，不参与状态判定）
 ORDER BY pv.CreatedAt DESC, pv.Id", null, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
             .Select(MapCandidateBrief).ToList();
 
+        // BL5 语义防错：PendingCount 待处理数只计 CANDIDATE（FAILED 未生成候选、非待处理，不充数）
+        var pendingCount = candidates.Count(c => string.Equals(c.Status, "CANDIDATE", StringComparison.Ordinal));
         return new OverviewCandidateSummaryDto
         {
-            PendingCount = candidates.Count,
+            PendingCount = pendingCount,
             Candidates = candidates
         };
     }

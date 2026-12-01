@@ -11,11 +11,38 @@
  *    「触发 MES 能力释放路由登记，不触发 2号位 排程」—— 是登记 stub，不是下发；
  *    冻结 §十 要求的链路是 4号位 → 5号位 → 2号位，前端直调也违反该链路 ⇒ MES 区块整块下线
  *  - 删除全部 mock 桩与 `APS_USE_MOCK` 分支
+ *
+ * 2026-11-23（依据 3号位 2026-11-20《P01-P13收口v0.2回执 H1-H10》H3）：
+ *  - `recoverFailedRun` 改**零请求体**（只路径参数 `{originalRunId}`）——受影响域由后端
+ *    按原失败 Run 的 `ExpectedDomainKeysJson` 继承；前端不自造域顺序、不传 reason/actor
+ *    （后端不消费）。移除不再使用的 `RecoverFailedRunInput` 导入。
+ *
+ * 2026-11-26：`triggerReschedule` 放宽超时 + 禁跳 /500
+ *  （依据 dev 实测 2026-11-26：候选运行是**同步**执行，dev 单次实测 ~51s；
+ *    而 axios 实例默认超时 30s ⇒ 前端先掐断请求，DevTools 显示「已取消」，
+ *    后端却仍跑完并产出候选版本 ⇒ 「写接口报错≠没写成」）。
+ *  - `timeout: 180000`（30s → 180s）；
+ *  - `noErrorRedirect: true`：超时不再整页跳 /500（订单页已勾选/筛选状态不能丢）。
+ *
+ * 2026-11-27：`listRuns` 增加可选 `silent` 开关
+ *  （依据《3号位致4号位·局部插单候选BOM批次身份按需求侧来源解析_BL1裁甲_BL2裁乙_BL3收执_回执_v1.0_20261126.md》BL2 裁乙）：
+ *   候选页要用 Run 列表取「本次候选未生成」的**可读原因**，该取数是**旁路**
+ *   （取不到就退回普通空态），失败不应弹全局错误、也不应跳 /500 ⇒ 允许调用方声明 silent。
+ *
+ * 2026-11-27：`triggerReschedule` 超时 180s → 900s，**并推翻「前端断连后端照样跑完」的旧口径**
+ *  （依据《3号位致4号位·候选局部插单后端闭环_请承接V2候选Run复核与V5端到端_复核请求_v1.0_20261127.md》
+ *    §四 V5 端到端复核实测 + §六 差异回执）：
+ *   - 实测 dev Run 999564（浏览器发起、客户端断开）errorMessage 全文
+ *     「Pegging 失败 1/1：OrderId=12912678:The operation was canceled.」
+ *     ⇒ **客户端断连会取消后端这一轮**，不是「后端仍会跑完并产出候选版本」。
+ *   - 实测 FAMILY_CYL 域单轮 **9 分 33 秒**（Run 999565 14:10:49 → 14:20:22）
+ *     ⇒ 原 `timeout: 180000` **必杀**：3 分钟就把还在算的这一轮取消掉 ⇒ 候选版本必然产不出来。
+ *   ⇒ 改 `timeout: 900000`（15 分钟）；同时 `runScope.ts` 的 `businessEntryErrorText` 超时文案同步改写
+ *     （旧文案「后台可能仍在创建…不要重复发起」与实测相反，会把用户引到错误结论）。
  */
 
 import { apsHttp } from './http'
 import type {
-  RecoverFailedRunInput,
   RecoverFailedRunResult,
   ScheduleRunGovDto,
   ScheduleRunGovPage,
@@ -29,11 +56,13 @@ export const runApi = {
    *  - 返回 `ScheduleRunGov[]` 裸数组，**没有任何跨域聚合**（端点说明原文）
    *  - take 缺省 = 后端不限制；页面显式传 take，避免 dev 全表拉取
    *  - ⚠️ 后端 WhenWritingNull 会省掉 null 字段（completedAt / expectedDomainKeysJson / errorMessage …）
+   *  - `opts.silent`：失败时不弹全局错误（旁路取数用；见文件头 2026-11-27 变更日志）
    */
-  async listRuns(take = 50): Promise<ScheduleRunGovDto[]> {
+  async listRuns(take = 50, opts?: { silent?: boolean }): Promise<ScheduleRunGovDto[]> {
     const rows = await apsHttp.get<ScheduleRunGovDto[]>({
       url: '/api/governance/runs',
-      params: { take }
+      params: { take },
+      ...(opts?.silent ? { silent: true as const } : {})
     })
     return rows ?? []
   },
@@ -91,13 +120,19 @@ export const runApi = {
     }
   },
 
-  /** FAILED Run 恢复（§十九.2 / U19）：必须新建 ScheduleRun，不得改回 RUNNING
-   *  后端：POST /api/governance/run/{failedScheduleRunId}/recover
+  /**
+   * FAILED Run 恢复（§十九.2 / U19）：必须新建 ScheduleRun，不得改回 RUNNING。
+   *
+   * 后端：`POST /api/governance/run/{failedScheduleRunId}/recover`，**零请求体**。
+   * 依据 3号位 2026-11-20《P01-P13收口v0.2回执 H1-H10》**H3**：
+   *  - 端点无请求体；受影响域 = 原失败 Run 冻结的 `ExpectedDomainKeysJson`（后端继承）；
+   *    新建 RUNNING + 每域 RECOVERY 壳，**旧 FAILED 不动**；审计 ActionCode=RecoverFailedRun。
+   *  ⇒ 前端**不自造域顺序、不传域集合**（此前误发 `domainKeys/reason/actor`，后端不消费）。
+   * ⚠️ 因为后端不接收 reason ⇒ **不得向用户宣称「恢复原因写入审计」**（假承诺）。
    */
-  async recoverFailedRun(input: RecoverFailedRunInput): Promise<RecoverFailedRunResult> {
+  async recoverFailedRun(input: { originalRunId: number }): Promise<RecoverFailedRunResult> {
     return apsHttp.post<RecoverFailedRunResult>({
-      url: `/api/governance/run/${input.originalRunId}/recover`,
-      data: input
+      url: `/api/governance/run/${input.originalRunId}/recover`
     })
   },
 
@@ -128,7 +163,19 @@ export const runApi = {
     }
     return apsHttp.post<TriggerRescheduleResult>({
       url: '/api/governance/run/candidate',
-      data
+      data,
+      // 候选运行是**同步**执行（后端建壳 → Pegging → 回写，全过程都在这一次请求里完成）。
+      // ⚠️ 2026-11-27 实测改口径：客户端断连**会取消后端这一轮**，不是「后端照样跑完」。
+      //   证据：dev Run 999564（浏览器发起）errorMessage 全文
+      //   「Pegging 失败 1/1：OrderId=12912678:The operation was canceled.」
+      //   ⇒ 前端超时＝掐断连接＝把这一轮排产杀掉，候选版本必然产不出来。
+      //   实测 FAMILY_CYL 域单轮 **9 分 33 秒**（Run 999565，14:10:49 → 14:20:22）
+      //   ⇒ 原 180s 超时**必杀**：3 分钟时就把还在算的这一轮取消掉。
+      //   ⇒ timeout 放宽到 900s（15 分钟，留 57% 余量）；若后端将来给出明确上限，
+      //     按上限改回（此处不设 0，避免后端异常时前端无限挂起）。
+      timeout: 900000,
+      // 超时也不整页跳 /500（订单页已勾选的订单和筛选条件会丢）
+      noErrorRedirect: true
     })
   }
 }

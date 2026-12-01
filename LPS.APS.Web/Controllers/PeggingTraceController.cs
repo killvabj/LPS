@@ -139,6 +139,70 @@ public class PeggingTraceController : ControllerBase
     }
 
     /// <summary>
+    /// **P07-R4（11-30 4号位件）：未闭合结果读面（独立表，不并入主列表）**。
+    /// `GET /api/pegging-trace/unresolved?planVersionId=&amp;materialCode=&amp;category=&amp;skip=&amp;take=`
+    /// 源=`APS_UnresolvedCrossFactorySupplyResult`（只读；22 列，含分类/三量/证据码/承诺性/实际SH·PI 号）；
+    /// 数据范围=**目标厂**（`TargetFactoryId → Factory.Code` IN 授权集，空集 fail-closed）。
+    /// 实测：7 PV 共 2,165 行、分类唯一 `SH_MISSING`、承诺性 `NOT_COMMITTED`；**PV 999679 = 0 行（明确零）**。
+    /// </summary>
+    [HttpGet("unresolved")]
+    public async Task<ApiResponse<List<UnresolvedSupplyResultDto>>> QueryUnresolved(
+        [FromQuery] int planVersionId,
+        [FromQuery] string? materialCode = null,
+        [FromQuery] string? category = null,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 100,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
+
+            var result = await _service.QueryUnresolvedAsync(
+                planVersionId, materialCode, category, skip, take, cancellationToken, allowedFactories);
+            return ApiResponse<List<UnresolvedSupplyResultDto>>.Success(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<List<UnresolvedSupplyResultDto>>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to query unresolved supply results");
+            return ApiResponse<List<UnresolvedSupplyResultDto>>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>P07-R4：未闭合结果总数（与 <see cref="QueryUnresolved"/> 同名同义参数、同一 WHERE）。</summary>
+    [HttpGet("unresolved/count")]
+    public async Task<ApiResponse<PeggingTraceCountDto>> CountUnresolved(
+        [FromQuery] int planVersionId,
+        [FromQuery] string? materialCode = null,
+        [FromQuery] string? category = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
+
+            var total = await _service.CountUnresolvedAsync(
+                planVersionId, materialCode, category, cancellationToken, allowedFactories);
+            return ApiResponse<PeggingTraceCountDto>.Success(new PeggingTraceCountDto { Total = total });
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<PeggingTraceCountDto>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to count unresolved supply results");
+            return ApiResponse<PeggingTraceCountDto>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 按订单查询Pegging分配（11-14：补数据范围收窄，同列表单源——此前按 orderId 可绕 Scope）。
     /// </summary>
     [HttpGet("order/{orderId:long}")]

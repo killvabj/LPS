@@ -29,6 +29,30 @@
  *   ⚠️ 稿 §4.9.1 UI-20 的「PMC 对场景7/10 无权」**未在权限码层完全收口**：
  *     PMC 仍持 `aps.reschedule.manual`（场景5/6 的 LOCAL+MANUAL_ADJUSTMENT 技术组合要用它），
  *     故 PMC 在甘特页仍会看到场景7～9 入口 ⇒ 服务端按稿 §8 Q11 落码后再收口。
+ *
+ * 2026-11-24：`aps.admin.system`（系统管理员）mock 预设**补 `aps.admin.run`**（运行治理管理员）。
+ *   依据：0号位 2026-11-21 裁决 G-01（见 lps/LPS.APS.Core/Authorization/PermissionCodes.cs:18 RunAdmin）
+ *   + 3号位 2026-11-23 已落库（权限行 id=87，dev 实测 recover 端点已注册该策略）+
+ *   4号位 2026-11-24 以覆盖式 PUT 绑定到 `aps.admin.system`（45 → 46 码）。
+ *   ⇒ P10「运行与版本管理」路由与「人工恢复」按钮改判该码（见 router/modules/aps.ts 与 views/Aps/Run.vue）。
+ *   ⚠️ 改判后**须重新登录**才能看到 P10 入口与「人工恢复」按钮（权限码随会话下发）。
+ *
+ * 2026-11-25：`aps.admin.aps` / `aps.supervisor.workshop` mock 预设**补 `aps.mes.view`**（R1 绑码）。
+ *   依据：APS_V1_3号位致5号位_三裁落码核证收执_PL2甲PL3甲OR3丙落码属实_OR2未落按裁_护栏154闭环_收执_v1.0_20261125.md
+ *   §五 R1「两行 `[Authorize]` 改 `aps.mes.view`（P11 读面）| 候 4号位 绑码完成知会 → 同日同批」。
+ *   - 前端口径：Gantt 的 `MES_VIEW_ROLES`（P11「MES 衔接」页签可见角色）＝ admin.system / admin.aps /
+ *     planner / supervisor.workshop / supervisor.teamlead；该页签读面**只有** Gantt.vue 一处调用
+ *     （`mesApi.status` / `mesApi.batch`）⇒ 后端一迁 `aps.mes.view`，**这 5 个角色必须都持该码**，
+ *     否则页签在迁移当天直接 403 断读。
+ *   - 本次 mock 预设改动：admin.aps 19→20 码、supervisor.workshop 7→8 码；planner 本就持（21 码）。
+ *   - 运行库绑定已同期执行（dev 实测：admin.aps 20→21、supervisor.workshop 6→7、planner 9→10 码）。
+ *
+ * 2026-11-25（其二）：**后端已改挂 `aps.mes.view`**（5号位 11-25 复函：两行 `[Authorize]` 已改、落码 r14450；
+ *   POST dispatch 仍挂 `aps.mes.dispatch`）⇒ 上面那轮 mock/运行库绑码**正是改码的前置，已闭环**。
+ *   - **dev 运行侧实测已是新码**：持 `aps.plan.view` 而不持 `aps.mes.view` 的反例账号
+ *     （`ws_proc01` 采购担当 / `ws_emp01` 生产部门员工）调 `GET /api/mes/status` ⇒ **403**；
+ *     持 `aps.mes.view` 的 `ws_lead01`／`pmc` ⇒ **200**。
+ *   - 本 mock 预设**保持不变**（生产/验收环境的绑码归部署侧，未全部绑齐前不据权限码改页签判据）。
  */
 
 import { defineStore } from 'pinia'
@@ -102,9 +126,9 @@ function fromBackendScope(u: UserInfo): BusinessScope {
  * 权限码分布（**前端 mock 真值**；运行库绑定另见「角色管理→分配权限」，两者可能不一致）：
  *  - aps.viewer.management  → 13 个只读（*.view）
  *  - aps.planner            → 21 个（日常排程 + Candidate 确认 + 局部 reschedule；H10② 收回人工 ETA 写码）
- *  - aps.admin.aps          → 19 个（规则/参数/策略 edit + publish；RULE_ADMIN/RULE_PUBLISHER 共用此 DDL 角色）
- *  - aps.admin.system       → 43 个全部（含 aps.auth.* / aps.mes.dispatch / aps.demand_protection.release）
- *  - aps.supervisor.workshop→ 6 个（车间计划员：场景7～9 + 候选比较/确认）
+ *  - aps.admin.aps          → 20 个（规则/参数/策略 edit + publish；RULE_ADMIN/RULE_PUBLISHER 共用此 DDL 角色；11-25 补 aps.mes.view）
+ *  - aps.admin.system       → 44 个全部（含 aps.auth.* / aps.mes.dispatch / aps.demand_protection.release / aps.admin.run）
+ *  - aps.supervisor.workshop→ 8 个（车间计划员：场景7～9 + 候选比较/确认；11-25 补 aps.ctp.evaluate + aps.mes.view）
  *  - aps.coordinator.material→ 4 个（采购担当：只维护合法 Manual ETA）
  *
  * 注：v1.2 DDL 把 RULE_ADMIN + RULE_PUBLISHER 合并为单一 aps.admin.aps 角色；
@@ -204,6 +228,10 @@ const MOCK_ROLE_PRESETS: Record<
       'aps.manual_capacity.view',
       'aps.manual_capacity.edit',
       'aps.manual_capacity.delete',
+      // 2026-11-25（R1 绑码）：P11「MES 衔接」读面后端**已改挂** `aps.mes.view`
+      //   （3号位致5号位 三裁收执 v1.0 §五 R1「两行 [Authorize] 改 aps.mes.view」；5号位 11-25 复函：已落码 r14450）。
+      //   本角色在 Gantt 的 MES_VIEW_ROLES 白名单内 ⇒ 若不持该码，改码当天页签会 403 断读。
+      'aps.mes.view',
       // rbac.md §1.2 audit 行：4 角色均持 aps.audit.view（2026-09-20 Audit 页落地时对齐补码）
       'aps.audit.view'
     ],
@@ -258,7 +286,10 @@ const MOCK_ROLE_PRESETS: Record<
       'aps.auth.scope.assign',
       'aps.audit.view',
       // 排程域维护独立码（3号位 2026-10-25 方案甲：授权矩阵 = 仅 aps.admin.system）
-      'aps.domain.edit'
+      'aps.domain.edit',
+      // 运行治理管理员（0号位 2026-11-21 G-01；权限行 id=87，3号位 2026-11-23 已落库并部署）
+      //   ⇒ P10「运行与版本管理」的路由门控码；普通候选创建 / 局部重排仍走 aps.plan.run。
+      'aps.admin.run'
     ],
     ...toBackendScope(MOCK_ROLE_SCOPE_PRESETS['aps.admin.system'])
   },
@@ -270,13 +301,19 @@ const MOCK_ROLE_PRESETS: Record<
     //   aps.reschedule.manual → 甘特拖拽门控（场景7）
     //   aps.candidate.view    → 候选版本比较（场景7～9 的 Candidate 甘特）
     //   aps.candidate.confirm → 确认/放弃（**不含** aps.candidate.activate = 正式采用，见落地清单待核项）
+    // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：生产部门计划员链含 **P09 场景评估与候选**
+    //   ⇒ 补 `aps.ctp.evaluate`（插单评估页 /aps/ctp 的路由门控码；角色与权限码是 AND，缺它进不了该页）。
+    // 2026-11-25（R1 绑码）：补 `aps.mes.view` —— P11「MES 衔接」读面后端**已改挂**该码（r14450），
+    //   本角色在 Gantt 的 MES_VIEW_ROLES 白名单内 ⇒ 不持则改码当天页签 403 断读。
     permissions: [
       'aps.plan.view',
       'aps.audit.view',
       'aps.plan.run',
       'aps.reschedule.manual',
+      'aps.ctp.evaluate',
       'aps.candidate.view',
-      'aps.candidate.confirm'
+      'aps.candidate.confirm',
+      'aps.mes.view'
     ],
     ...toBackendScope(MOCK_ROLE_SCOPE_PRESETS['aps.supervisor.workshop'])
   },

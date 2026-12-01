@@ -447,7 +447,6 @@ public static class StageTimingNodeBuilder
                 //   语义依据：本方法上方注释逐字「基准 = 本链上一个已计时 Stage 的结束（`cursor` 此刻正是它）」，
                 //   而进入本循环时 `cursor == terminal.PlannedEndTime` ⇒ 那个「上一个已计时 Stage」就是终端 Task 的 Stage。
                 string? lastTimedStage = terminal?.StageCode;
-                int? lastFactoryInChain = null;   // 2026-11-27：LT-only 段继承上一段已认证厂
 
                 // 2026-11-25（0号位 v1.3 §4.4）：**阈值时间的可信性** —— 本链上只要有一个无 Routing
                 //   Stage 没能推进成功（缺 LT / 缺合法窗 / 缺厂），其后各 Stage 的「完成时间」都是在
@@ -516,7 +515,7 @@ public static class StageTimingNodeBuilder
                     // 2026-11-04（2号位 r14030）：FINAL/OUTS 阶段无部门，按工厂级 WORK 日历推进
                     var isLeadTimeOnly = leadTimeByKey.TryGetValue((demand.MaterialId, stageCode), out var ltFact)
                                         && ltFact.IsLeadTimeOnly;
-                    if (!TryAdvanceByWorkHoursWithFactory(request, demand, stageCode, cursor, hours, out var end, out var workReason, out var usedFactory, isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap, inheritedFactoryId: lastFactoryInChain))
+                    if (!TryAdvanceByWorkHoursWithFactory(request, demand, stageCode, cursor, hours, out var end, out var workReason, out var usedFactory, isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap))
                     {
                         workWindowUnavailableForDemand = true;
                         if (workWindowUnavailableStages != null)
@@ -527,8 +526,6 @@ public static class StageTimingNodeBuilder
                         routelessChainBroken = true;
                         continue;
                     }
-
-                    lastFactoryInChain = usedFactory;
 
                     segments.Add(new StageTimingSegmentFact
                     {
@@ -744,12 +741,11 @@ public static class StageTimingNodeBuilder
         out int usedFactoryId,
         bool isLeadTimeOnly = false,
         IReadOnlyDictionary<string, Dictionary<string, int>>? stageFactoryIdByDemandStage = null,
-        IReadOnlyDictionary<int, int>? departmentFactoryMap = null,
-        int? inheritedFactoryId = null)
+        IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
     {
         end = cursor;
         reason = string.Empty;
-        usedFactoryId = inheritedFactoryId ?? 0;
+        usedFactoryId = 0;
 
         // 0 小时是**合法命中值**（实测 4 行完工类 `LeadTimeDays = 0.00`，见 `StageLeadTimeFact.LeadTimeHours` 注释）
         // ⇒ 不推进、但**时间确定**（不需要任何 WORK 窗口）。
@@ -802,20 +798,12 @@ public static class StageTimingNodeBuilder
         departmentFactoryMap ??= GetDepartmentFactoryMap(request);
         if (!TryResolveWindowFactoryId(demand, stageCode, departmentId, stageFactoryIdByDemandStage, departmentFactoryMap, out var windowFactoryId, out reason))
         {
-            // ── 2026-11-27（0号位 类别整改函 §二·03；落实本文件 `:18` 早已写下的口径）──
-            //   「`IsLeadTimeOnly=true` 的 Stage 在部门字典里没有部门；本层 MISSING ⇒ 允许继承上级已认证工作窗口」。
-            //   旧实现只写了注释、没有实现：LT-only 段 departmentId=null ⇒ 厂解析必失败 ⇒
-            //   `STAGE_FACTORY_UNKNOWN` ⇒ 整条无 Routing 需求被判 P2_NO_ROUTING。
-            //   实测候选：FRL 3,517 + CYL 823 条（表A_03_四门禁复拆 F6）。
-            if (isLeadTimeOnly && inheritedFactoryId is int inheritedFactory)
-            {
-                windowFactoryId = inheritedFactory;
-                reason = string.Empty;
-            }
-            else
-            {
-                return false;
-            }
+            // ── 2026-11-29（0号位 r14511 审核 §二；FRZ-04 逐字）──
+            //   取厂顺序**只能是**：① 当前 Stage 的权威执行厂（链给的 `StageFactoryId`）
+            //   → ② 当前 Stage 部门的唯一所属厂 → ③ 未知即失败。
+            //   **不得**继承上一 Stage 的厂（跨厂链会把前厂日历套到后厂 Stage 上，产生虚假完工时间）。
+            //   r14506 的"LT-only 继承上一段厂"已按本条撤回。
+            return false;
         }
 
         usedFactoryId = windowFactoryId;
@@ -891,7 +879,7 @@ public static class StageTimingNodeBuilder
         IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
         => TryAdvanceByWorkHoursWithFactory(
             request, demand, stageCode, cursor, hours, out end, out reason, out _,
-            isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap, inheritedFactoryId: null);
+            isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap);
 
     /// <summary>
     /// **无 Routing Stage 之间的 Stage 交接等待**（0号位 2026-11-24 §二.3）。

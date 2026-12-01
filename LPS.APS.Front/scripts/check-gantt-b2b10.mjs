@@ -46,13 +46,15 @@
  *     判据同步：②c 接受「词典中文 **或**『不在下发队列』」，**新增 ②d** 锁死
  *     「键缺时**不得**显『未提供』/『未下发』」；
  *   · ⑤b 改用同一组常量（词典四中文 + 缺键那句），清单列与 CSV 已同句。
+ * 2026-11-25：Chrome 收尾统一走 lib/cdpCleanup.mjs（按 profile 目录匹配进程杀干净 + 删目录带重试；旧写法按 launcher PID 杀打不干净 ⇒ 每轮漏进程漏目录，11-25 实测累计 174 个残留 profile ≈ 15 GB）。
  */
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import http from 'node:http'
+import { cleanupChrome } from './lib/cdpCleanup.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -105,14 +107,7 @@ const chrome = spawn(CHROME, [
 ], { stdio: 'ignore' })
 
 function killChrome() {
-  try {
-    execFileSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' })
-  } catch {}
-  // 2026-11-13: 顺手删掉本轮 Chrome 临时 profile —— 以前只杀进程不删目录，
-  // 每跑一次实看就在 C:\Users\...\Temp 留 ~0.2 GB，攒几十次就把 C 盘撑爆了。
-  try {
-    rmSync(profileDir, { recursive: true, force: true })
-  } catch {}
+  cleanupChrome(profileDir, chrome.pid)
 }
 const watchdog = setTimeout(() => { console.error('WATCHDOG 超时'); killChrome(); process.exit(2) }, 300000)
 

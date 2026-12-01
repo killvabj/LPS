@@ -465,6 +465,34 @@ public class SolverReplayTest
             _output.WriteLine($"[DUMP] 逐 Task 时间窗已写：{taskDumpPath}（{result.FinalTasks.Count} 行）");
         }
 
+        // ── 2026-11-29（0号位 v1.9 §3 Q09/Q10 / §4.1 C-OP-EDGE）：`APS_REPLAY_EDGE_DUMP=<path>` ──
+        //   Q09/Q10 要求「以真实 Task 依赖算工序间隔」，并明确「缺最终依赖不能把相邻行当真实前后工序」。
+        //   历史导出（task.tsv）只有落点、没有边 ⇒ 本轮无法离线算 C-OP-EDGE。
+        //   本导出把 `DomainSolveResult.PhysicalPeggingDrafts`（Phase5 `GenerateTaskDependencies` 的**最终**
+        //   产物）原样落盘，供后续**获授权**的运行一次算全 Q09/Q10/C-OP-EDGE。纯导出，不改判定、不写库。
+        //   列：边身份、上下游 TaskId、物料、数量/UOM、依赖类型、Lag；Task 时空属性按 Upstream/
+        //   DownstreamFinalDraftId 去 join 同一次运行的 task dump。
+        var edgeDumpPath = Environment.GetEnvironmentVariable("APS_REPLAY_EDGE_DUMP");
+        if (!string.IsNullOrWhiteSpace(edgeDumpPath))
+        {
+            using var ew = new System.IO.StreamWriter(edgeDumpPath!, false, System.Text.Encoding.UTF8);
+            ew.WriteLine("upstreamFinalDraftId\tdownstreamFinalDraftId\tupstreamMaterialId"
+                         + "\tdownstreamMaterialId\tquantity\tuom\tdependencyType\tlagMinutes");
+            foreach (var e in result.PhysicalPeggingDrafts)
+            {
+                ew.WriteLine(string.Join('\t',
+                    Clean(e.UpstreamFinalDraftId),
+                    Clean(e.DownstreamFinalDraftId),
+                    e.UpstreamMaterialId,
+                    e.DownstreamMaterialId,
+                    e.Quantity.ToString("G29"),
+                    Clean(e.UOM),
+                    Clean(e.DependencyType),
+                    e.LagTime.ToString("G29")));
+            }
+            _output.WriteLine($"[DUMP] 最终依赖边已写：{edgeDumpPath}（{result.PhysicalPeggingDrafts.Count} 行）");
+        }
+
         // ── 2026-11-23（O-009 同输入对拍）：`APS_REPLAY_COMPLETION_DUMP=<path>` 导出**逐需求完成事实** ──
         //   用途：证明「合法无 Routing 放行后**确实**产出了 StageTiming 计时节点」，而不是
         //   「既不进 UnscheduledTasks、也没有 StageTimings」的静默丢失。

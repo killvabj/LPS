@@ -173,6 +173,9 @@ public sealed class CandidateBriefDto
 
     /// <summary>变更资源个数（ChangedResourceIds **去重后**计数——资源数非任务数，勿与 TaskChangeSummary.ResourceChanged 混用）。JSON: changedResourceCount</summary>
     public int? ChangedResourceCount { get; init; }
+
+    /// <summary>候选失败原因（=ScheduleRun.errorMessage 原样投影，可读原因；FAILED 候选必有值，CANDIDATE 正常为 null）。JSON: errorMessage</summary>
+    public string? ErrorMessage { get; init; }
 }
 
 /// <summary>

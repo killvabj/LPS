@@ -22,6 +22,12 @@
  *  - data：ExplanationViewDto（来自 Summary 端点；含 biz-issues 第一页）
  *  - loading / error：UI 态
  *  - planVersionId：当前选中的版本（默认 1001，dev seed）
+ *
+ * 2026-11-30 增**订单级收窄**（P08 深链接收 `?orderId=`；依据 稿 v0.2 §P08「导航」）：
+ *  - orderScopeId / orderScopedTotal + setOrderScope()
+ *  - 清单按 `orderId` **服务端收窄**（后端 `/api/explanation` 与 `/count` 都已支持该参）
+ *  - ⚠️ 顶部 KPI 仍取 `/api/explanation/summary`（**无 orderId 参数**）⇒ 仍是**整版口径**，
+ *    页面须把「整版 KPI」与「按单收窄的清单」分开标注（§0.2 ②）
  */
 
 import { defineStore } from 'pinia'
@@ -84,6 +90,33 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
   const bizKeyword = ref<string>('')
   const bizFactoryCode = ref<string>('')
 
+  /**
+   * 发生时间区间（2026-11-21 5号位 复函 H1/H2 已落码）：口径 = **落库 `CreatedAt`**，两端都含。
+   *  - 作用于「排程解释事实」列表 + 「业务事实问题」列表两张表（服务端筛选）。
+   *  - ⚠️ **不作用于** summary 的 KPI/总数（`/api/explanation/summary` 无时间参）⇒ KPI 与
+   *    「按对象分组」权威计数仍是**整版**口径，页面须与「列表已按时间收窄」分开标注。
+   */
+  const occurredFrom = ref<string>('')
+  const occurredTo = ref<string>('')
+
+  // ===== 订单级收窄（2026-11-30 增；P02/P03 深链带 `?orderId=` 进来时）=====
+  /**
+   * 只显示**这一单**的排程解释事实（服务端 `orderId` 过滤，不是前端切片）。
+   *
+   * 依据 稿 v0.2 §P08「导航」：从 P03 跳 P08 时要**传入对象身份**。
+   * 后端 `/api/explanation` 与 `/api/explanation/count` **都已支持 `orderId`**
+   * （@see lps/LPS.APS.Web/Controllers/ExplanationController.cs:52 与 :120）。
+   *
+   * ⚠️ **顶部 KPI 仍是整版口径**（`/api/explanation/summary` 无 `orderId` 参数）
+   *   ⇒ 页面必须把「整版 KPI」与「按单收窄的清单」分开标注，不混成一句话。
+   */
+  const orderScopeId = ref<number | null>(null)
+  /**
+   * 订单级收窄后的**权威总数**（来自 `/api/explanation/count?orderId=`，与列表同一 WHERE）。
+   * null = 未取到（不是 0，§0.2 ②）。
+   */
+  const orderScopedTotal = ref<number | null>(null)
+
   // ===== 各版本事实条数（版本下拉里的「事实 N 条」；2026-11-17）=====
   /**
    * 版本 Id → 事实条数（后端 Summary 端点 `totalCount`）。
@@ -134,12 +167,12 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
   const loadedFactsCount = computed(() => data.value?.scheduleExplanationFacts?.length ?? 0)
 
   /** 还有没有更多可加载（未取满总数，且未达累计加载上限） */
-  const factsHasMore = computed(
-    () =>
-      totalFacts.value !== null &&
-      loadedFactsCount.value < totalFacts.value &&
-      loadedFactsCount.value < EXPLANATION_FACT_LOAD_MAX
-  )
+  const factsHasMore = computed(() => {
+    // 订单级收窄时，「总数」用该单的权威条数（不是整版 totalCount）⇒ 两个口径不混
+    const total = orderScopeId.value != null ? orderScopedTotal.value : totalFacts.value
+    if (total === null) return false
+    return loadedFactsCount.value < total && loadedFactsCount.value < EXPLANATION_FACT_LOAD_MAX
+  })
 
   /**
    * 按根因 objectType 分组的解释事实（5 码：v5.1.10 :4858）
@@ -271,7 +304,30 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
     loading.value = true
     error.value = null
     try {
-      data.value = await explanationApi.getByPlanVersion(planVersionId.value)
+      // 订单级收窄：先取**该单**的权威条数（与列表同一 WHERE 单源），再据此拉清单
+      const scopeOrderId = orderScopeId.value
+      let scopedTotal: number | null = null
+      if (scopeOrderId != null) {
+        try {
+          scopedTotal = await explanationApi.getExplanationCount({
+            planVersionId: planVersionId.value,
+            orderId: scopeOrderId
+          })
+        } catch {
+          // 取不到就留 null（页面显「未提供」），**不写 0**（§0.2 ②）
+          // ⚠️ 不写 error.value：条数查不到不等于整页加载失败，别把页面打成红色错误条
+          scopedTotal = null
+        }
+      }
+      orderScopedTotal.value = scopedTotal
+      data.value = await explanationApi.getByPlanVersion(
+        planVersionId.value,
+        {
+          occurredFrom: occurredFrom.value || undefined,
+          occurredTo: occurredTo.value || undefined
+        },
+        { orderId: scopeOrderId, scopedTotal }
+      )
       // 这次已经把该版本的权威条数拿到了 ⇒ 记进条数缓存，版本下拉里不用再查一遍
       versionFactCounts.value = {
         ...versionFactCounts.value,
@@ -315,7 +371,9 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
         materialCode: bizMaterialCode.value || undefined,
         issueType: bizIssueType.value || undefined,
         keyword: bizKeyword.value || undefined,
-        factoryCode: bizFactoryCode.value || undefined
+        factoryCode: bizFactoryCode.value || undefined,
+        occurredFrom: occurredFrom.value || undefined,
+        occurredTo: occurredTo.value || undefined
       })
       businessFactIssues.value = res.items
       businessFactIssuesTotal.value = res.total
@@ -352,6 +410,31 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
   }
 
   /**
+   * 设置发生时间区间（2026-11-21 5号位 复函 H1/H2；口径 = 落库 CreatedAt，两端都含）。
+   *  - 空串 = 清除该端。只改 state；调用方负责重取（facts：`load()`；biz：`fetchBizPage(1,size)`）。
+   *  - ⚠️ summary 的 KPI/总数与「按对象分组」权威计数**不受此区间影响**（整版口径）。
+   */
+  function setOccurredRange(from: string, to: string): void {
+    occurredFrom.value = (from ?? '').trim()
+    occurredTo.value = (to ?? '').trim()
+  }
+
+  /**
+   * 设置**订单级收窄**（2026-11-30 增；P08 深链接收 `?orderId=`）
+   *
+   * - 传数字 ⇒ 只显示这一单的排程解释事实（服务端过滤）
+   * - 传 null ⇒ 取消收窄，回到整版
+   * - 只改 state；调用方负责重取（`load()`）
+   * - 非法值（≤0 / 非数字）⇒ 当 null 处理（不当 0 传下去）
+   */
+  function setOrderScope(orderId: number | null): void {
+    const next =
+      orderId != null && Number.isFinite(orderId) && orderId > 0 ? Math.trunc(orderId) : null
+    orderScopeId.value = next
+    orderScopedTotal.value = null
+  }
+
+  /**
    * 继续加载排程解释事实（2026-11-05）
    *  - 后端列表端点单页上限 500 ⇒ 每次追加一页（skip = 已加载条数）
    *  - 累计上限 `EXPLANATION_FACT_LOAD_MAX`：dev 最大版本有 37 万条，不能无限加
@@ -365,7 +448,12 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
       const batch = await explanationApi.listFactsPage(
         planVersionId.value,
         loadedFactsCount.value,
-        EXPLANATION_FACT_PAGE_SIZE
+        EXPLANATION_FACT_PAGE_SIZE,
+        {
+          occurredFrom: occurredFrom.value || undefined,
+          occurredTo: occurredTo.value || undefined
+        },
+        orderScopeId.value
       )
       if (batch.length && data.value) {
         data.value.scheduleExplanationFacts = [...data.value.scheduleExplanationFacts, ...batch]
@@ -395,7 +483,9 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
         materialCode: bizMaterialCode.value || undefined,
         issueType: bizIssueType.value || undefined,
         keyword: bizKeyword.value || undefined,
-        factoryCode: bizFactoryCode.value || undefined
+        factoryCode: bizFactoryCode.value || undefined,
+        occurredFrom: occurredFrom.value || undefined,
+        occurredTo: occurredTo.value || undefined
       })
       businessFactIssues.value = res.items
       businessFactIssuesTotal.value = res.total
@@ -443,6 +533,10 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
     bizIssueType.value = ''
     bizKeyword.value = ''
     bizFactoryCode.value = ''
+    occurredFrom.value = ''
+    occurredTo.value = ''
+    orderScopeId.value = null
+    orderScopedTotal.value = null
   }
 
   return {
@@ -470,6 +564,12 @@ export const useExplanationStore = defineStore('aps.explanation', () => {
     bizIssueType,
     bizKeyword,
     bizFactoryCode,
+    occurredFrom,
+    occurredTo,
+    orderScopeId,
+    orderScopedTotal,
+    setOrderScope,
+    setOccurredRange,
     sortedBusinessFactIssues,
     versionFactCounts,
     factCountPending,

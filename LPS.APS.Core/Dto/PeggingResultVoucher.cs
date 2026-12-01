@@ -68,6 +68,18 @@ public class PeggingResult
     public long NextAllocationSequence { get; set; } = 1;
 
     /// <summary>
+    /// **DEMAND_PROTECTION 锁草案**（0号位 2026-11-29 §1：影子/只读＝明确功能缺口，须落码）。
+    ///
+    /// <para>由 Pegging 回路（`PeggingOrchestrator.LogDemandSupplyLockShadow`）填装；持久化段
+    /// （`PersistDomainAndPeggingInTransactionAsync`）在**同一业务事务**内按
+    /// `(SupplyKey, DemandKey, LockType)` 先查后写。DB 侧 `DemandSupplyHardLock` 无唯一键
+    /// （过滤唯一索引 `UX_DSHL_ActiveKey` 脚本已备但未建），故幂等必须由代码保证。</para>
+    ///
+    /// <para>本集合只影响落库，不参与分配判定；为空时持久化段零动作。</para>
+    /// </summary>
+    public List<DemandProtectionLockDraft> DemandProtectionLockDrafts { get; } = new();
+
+    /// <summary>
     /// **需求物料 → 供给阈值 Stage** 映射（`RequiredStageCode` 的物料级真值）。
     ///
     /// 来源 = 本次 BOM 边的 `ChildRequiredStageCode`（主源）→ StagePath `EDGE + IsSupplyThreshold=1`（兜底），

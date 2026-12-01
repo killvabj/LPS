@@ -13,11 +13,29 @@
  *  - 根因列表（reasons 数组不存在；跨域阻挡原因待后端补端点）
  *  - 共享资源占用表 / 数量-时间切片表（后端无对应字段）
  *  - 确认/激活结果里的操作者与时间（后端只回 message + 服务端时间戳）
+ *
+ * 2026-11-27：候选列表空态补「可读原因」
+ *  （依据《3号位致4号位·局部插单候选BOM批次身份按需求侧来源解析_BL1裁甲_BL2裁乙_BL3收执_回执_v1.0_20261126.md》BL2 裁乙：
+ *    「前端按『本次候选未生成，原因：…』显式空态展示」）。
+ *  - 候选列表端点只列 `Status='CANDIDATE'` ⇒ 失败的候选版本不进列表 ⇒ 原因取自本人最近一次失败的候选运行
+ *    （store `loadLatestFailure`，只取本人发起者）
+ *
+ * 2026-11-27：同页时间戳口径修正（治理域本地直显）
+ *  - 候选版本 `PlanVersion.CreatedAt` 与 `ScheduleRun.StartedAt` 都是后端 `DateTime.Now / GETDATE()`
+ *    落库的**本地墙钟**（dev 实测无偏移：`CANDIDATE_BJ_FAMILY_FRL_20261127095219` ↔ createdAt `09:52:19.91`）
+ *    ⇒ 走 `formatLocal*`（裸解析直显）；此前本页两处走 `formatUtc*` 会**整体 +8h**。
+ *  - 本次改：卡片「创建」+ Header「创建时间」+ 新增失败提示的「发起时间」三处统一 `formatLocal*`。
+ *  - `computedAt`（对比端点**内存计算**时间，序列化带 +08:00 偏移）**保持** `formatUtcDateTimeSec` 不动
+ *    （依 datetime.ts 头部口径注释：带偏移的时间走 UTC 解析恰好正确）。
  */
 
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { formatUtcDateTimeSec, formatUtcMonthDayHM } from '@/utils/datetime'
+import {
+  formatLocalDateTimeSec,
+  formatLocalMonthDayHM,
+  formatUtcDateTimeSec
+} from '@/utils/datetime'
 import { storeToRefs } from 'pinia'
 import { useCandidateStore, type CandidateListItem } from '@/store/modules/aps/candidate'
 import { RUN_TYPE_LABEL } from '@/store/modules/aps/run'
@@ -57,6 +75,8 @@ const {
   scope,
   scopeLoading,
   scopeError,
+  latestFailure,
+  failureLoading,
   currentCandidateId,
   currentHeader,
   canConfirm,
@@ -126,6 +146,25 @@ function countText(n: number | null | undefined): string {
   return n == null ? '—' : String(n)
 }
 
+/* ===== 失败原因（BL2 显式空态） =====
+ *  - 原因原文取自后端 `ScheduleRun.ErrorMessage`（3号位确认随 Run 可读），前端**不加工、不改写**
+ *  - 后端没给原因时明说「未返回失败原因」，**不得**编一句原因 */
+const failureReasonText = computed(() => {
+  const msg = latestFailure.value?.errorMessage?.trim()
+  return msg ? msg : '本次运行未返回失败原因'
+})
+/** 运行类型中文名；字典里没有的码回落原值 */
+const failureRunTypeLabel = computed(() => {
+  const t = latestFailure.value?.runType
+  return t ? (RUN_TYPE_LABEL[t] ?? t) : '—'
+})
+/** 列表为空 ⇒「本次候选未生成」；列表仍有候选 ⇒ 这条失败是**另一次**运行 */
+const failureTitle = computed(() =>
+  list.value.length
+    ? `最近一次候选运行失败，原因：${failureReasonText.value}`
+    : `本次候选未生成，原因：${failureReasonText.value}`
+)
+
 /* ===== Confirm Modal ===== */
 const dialogVisible = ref(false)
 const confirmForm = ref({ remark: '' })
@@ -178,8 +217,13 @@ async function onActivate(): Promise<void> {
   await candidateStore.activate({ candidatePlanVersionId: h.candidatePlanVersionId })
 }
 
+/** 刷新：候选列表 + 本人最近一次失败的候选运行（空态原因） */
+async function refreshAll(): Promise<void> {
+  await Promise.all([candidateStore.loadList(), candidateStore.loadLatestFailure()])
+}
+
 onMounted(async () => {
-  await candidateStore.loadList()
+  await refreshAll()
   if (targetCandidateId.value !== null) {
     const found = list.value.find(
       (c: CandidateListItem) => c.candidatePlanVersionId === targetCandidateId.value
@@ -214,7 +258,7 @@ watch(
         <h2 class="page-title">候选版本对比与确认</h2>
         <p class="page-sub">选择候选版本 → 对比基准版本差异 → 人工确认采用</p>
       </div>
-      <ElButton :loading="listLoading" @click="candidateStore.loadList">
+      <ElButton :loading="listLoading" @click="refreshAll">
         <Icon icon="vi-ep:refresh" /> 刷新列表
       </ElButton>
     </div>
@@ -250,8 +294,18 @@ watch(
           </ElTag>
         </div>
       </template>
+      <!-- 失败原因（BL2）：列表端点不列 FAILED 候选版本 ⇒ 原因取自本人最近一次失败的候选运行 -->
+      <div v-if="latestFailure" class="failure-notice">
+        <ElAlert type="error" :closable="false" show-icon :title="failureTitle">
+          <div class="failure-meta">
+            发起时间：{{ formatLocalDateTimeSec(latestFailure.startedAt) }} · 运行类型：{{
+              failureRunTypeLabel
+            }}
+          </div>
+        </ElAlert>
+      </div>
       <div v-if="!list.length && !listLoading" class="panel-empty">
-        <ElEmpty description="当前无候选版本" />
+        <ElEmpty v-if="!latestFailure && !failureLoading" description="当前无候选版本" />
       </div>
       <div v-else class="candidate-grid">
         <div
@@ -320,7 +374,7 @@ watch(
             </div>
             <div class="meta-row">
               <span class="meta-label">创建</span>
-              <span>{{ formatUtcMonthDayHM(item.createdAt) }}</span>
+              <span>{{ formatLocalMonthDayHM(item.createdAt) }}</span>
             </div>
             <div class="meta-row">
               <span class="meta-label">创建人</span>
@@ -392,7 +446,7 @@ watch(
             }}</ElTag>
           </ElDescriptionsItem>
           <ElDescriptionsItem label="创建时间">
-            {{ formatUtcDateTimeSec(headerNN.createdAt) }}
+            {{ formatLocalDateTimeSec(headerNN.createdAt) }}
           </ElDescriptionsItem>
           <ElDescriptionsItem label="创建人">
             {{ headerNN.createdByUserName || '—' }}
@@ -711,6 +765,17 @@ watch(
 
 .panel-empty {
   padding: 20px 0;
+}
+
+/* 失败原因提示（BL2 显式空态） */
+.failure-notice {
+  margin-bottom: 12px;
+
+  .failure-meta {
+    margin-top: 4px;
+    font-size: 12px;
+    color: #94a3b8;
+  }
 }
 
 .muted {

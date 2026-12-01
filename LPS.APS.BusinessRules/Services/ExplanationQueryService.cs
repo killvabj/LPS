@@ -89,4 +89,22 @@ public class ExplanationQueryService
         return await _repository.QueryDemandReconciliationAsync(
             planVersionId, scheduleRunId, orderId, logicalDemandKey, unscheduledSource, skip, take, ct);
     }
+
+    /// <summary>R3（11-29）：对账单总数透传。</summary>
+    public async Task<int> CountDemandReconciliationAsync(
+        int planVersionId, int? scheduleRunId = null, long? orderId = null,
+        string? logicalDemandKey = null, string? unscheduledSource = null,
+        CancellationToken ct = default)
+        => await _repository.CountDemandReconciliationAsync(
+            planVersionId, scheduleRunId, orderId, logicalDemandKey, unscheduledSource, ct);
+
+
+    /// <summary>①（11-30）：解释异常总数透传。</summary>
+    public async Task<int> CountAsync(
+        int planVersionId, string? objectType = null, long? orderId = null, long? taskId = null,
+        string? reasonCode = null, string? severity = null, DateTime? occurredFrom = null, DateTime? occurredTo = null,
+        IReadOnlySet<string>? allowedDomains = null, CancellationToken ct = default)
+        => await _repository.CountAsync(planVersionId, objectType, orderId, taskId,
+            reasonCode, severity, occurredFrom, occurredTo, allowedDomains, ct);
+
 }

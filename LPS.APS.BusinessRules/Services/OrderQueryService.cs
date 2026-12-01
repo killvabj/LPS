@@ -56,6 +56,7 @@ public class OrderQueryService
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -78,7 +79,7 @@ public class OrderQueryService
             planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
             factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
             productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes,
+            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes, warehouseCategory: warehouseCategory,
             dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
             riskLevel: riskLevel, sortBy: sortBy, sortDir: sortDir,
             skip: skip, take: take, ct: ct, allowedFactories: allowedFactories, allowedDomains: allowedDomains);
@@ -116,6 +117,7 @@ public class OrderQueryService
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -131,7 +133,7 @@ public class OrderQueryService
             planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
             factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
             productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes,
+            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes, warehouseCategory: warehouseCategory,
             dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
             riskLevel: riskLevel, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: ct);
     }
@@ -154,9 +156,11 @@ public class OrderQueryService
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
+        string? partitionBy = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDomains = null,
         CancellationToken ct = default)
@@ -164,14 +168,19 @@ public class OrderQueryService
         if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
         if (!string.IsNullOrWhiteSpace(riskLevel) && !RiskLevelFilterWhitelist.Contains(riskLevel))
             throw new ArgumentException($"非法 riskLevel：{riskLevel}（允许：ON_TRACK/DELAYED/AT_RISK/UNSCHEDULED 或不传）");
+        // Owner 11-29：分区维度白名单（material/warehouse；不传=material）
+        if (!string.IsNullOrWhiteSpace(partitionBy)
+            && !string.Equals(partitionBy, "material", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(partitionBy, "warehouse", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"非法 partitionBy：{partitionBy}（允许：material/warehouse 或不传）");
 
         return await _repository.GetDeliveryKpiAsync(
             planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
             factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
             productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes,
+            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes, warehouseCategory: warehouseCategory,
             dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
-            riskLevel: riskLevel, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: ct);
+            riskLevel: riskLevel, partitionBy: partitionBy, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: ct);
     }
 
     /// <summary>
@@ -183,11 +192,17 @@ public class OrderQueryService
         string? keyword = null,
         IReadOnlySet<string>? allowedDomains = null,
         IReadOnlySet<string>? allowedFactories = null,
+        int skipNodes = 0,
+        int takeNodes = 0,
+        string? groupBy = null,
+        string? groupKey = null,
         CancellationToken ct = default)
     {
         if (planVersionId <= 0) throw new ArgumentException("planVersionId 必填");
         if (orderId <= 0) throw new ArgumentException("orderId 必填（[Order].Id 根订单身份）");
-        return await _repository.GetOrderTreeAsync(planVersionId: planVersionId, orderId: orderId, keyword: keyword, allowedDomains: allowedDomains, allowedFactories: allowedFactories, ct: ct);
+        return await _repository.GetOrderTreeAsync(planVersionId: planVersionId, orderId: orderId, keyword: keyword,
+            allowedDomains: allowedDomains, allowedFactories: allowedFactories,
+            skipNodes: skipNodes, takeNodes: takeNodes, groupBy: groupBy, groupKey: groupKey, ct: ct);
     }
 
     /// <summary>
@@ -227,6 +242,7 @@ public class OrderQueryService
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -242,8 +258,20 @@ public class OrderQueryService
             planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
             factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
             productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes,
+            orderType: orderType, materialType: materialType, execDepartmentCodes: execDepartmentCodes, warehouseCategory: warehouseCategory,
             dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
             riskLevel: riskLevel, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: ct);
     }
+
+    /// <summary>④（11-30）：Stage 级计划行透传。</summary>
+    public async Task<LPS.APS.Core.Dto.StagePlanResultDto> GetStagePlanAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        CancellationToken ct = default)
+    {
+        if (planVersionId <= 0) throw new ArgumentException("planVersionId 必填");
+        if (orderId <= 0) throw new ArgumentException("orderId 必填（[Order].Id 根订单身份）");
+        return await _repository.GetStagePlanAsync(planVersionId, orderId, allowedDomains, allowedFactories, ct);
+    }
+
 }

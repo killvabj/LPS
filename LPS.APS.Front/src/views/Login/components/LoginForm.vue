@@ -14,7 +14,8 @@ import { useValidator } from '@/hooks/web/useValidator'
 import { useUserStore } from '@/store/modules/user'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
 import { BaseButton } from '@/components/Button'
-import { APS_HOME_PATH } from '@/constants'
+import { APS_FALLBACK_HOME } from '@/constants'
+import { isPathAllowed, resolveApsLandingPath } from '@/router/guard'
 
 const { required } = useValidator()
 
@@ -24,7 +25,11 @@ const userStore = useUserStore()
 
 const permissionStore = usePermissionStore()
 
-const { currentRoute, addRoute, push } = useRouter()
+const router = useRouter()
+
+const { currentRoute, addRoute, push } = router
+
+const apsAuth = useApsAuthStore()
 
 const { t } = useI18n()
 
@@ -141,6 +146,26 @@ watch(
   }
 )
 
+/**
+ * 登录后的落点（2026-11-25）
+ *  - 原先无条件 push('/aps/overview') ⇒ 不持 aps.plan.view 的角色登录第一眼必然 403。
+ *    改为「当前用户第一个有权进入的 APS 页」（有权进总览就先进总览 /aps/overview）。
+ *  - 登录链接里带 redirect 时（未登录访问某页被拦），若该页**有权进**就尊重 redirect；
+ *    无权进则退回落点解析（否则又是一次 403）。
+ *  - 权限码随会话下发（/api/auth/me）⇒ 判定前必须先拿到 userInfo。
+ */
+const resolveLoginTarget = async (): Promise<string> => {
+  if (!apsAuth.userInfo) {
+    await apsAuth.loadUserInfo()
+  }
+  const ctx = { roles: apsAuth.roles, permissions: apsAuth.permissions }
+  const redirectPath = (redirect.value || '').split('?')[0]
+  if (redirectPath && isPathAllowed(router, redirectPath, ctx)) {
+    return redirectPath
+  }
+  return resolveApsLandingPath(router, ctx) || APS_FALLBACK_HOME
+}
+
 // 登录
 const signIn = async () => {
   const formRef = await getElFormExpose()
@@ -155,7 +180,7 @@ const signIn = async () => {
         if (res) {
           // 切账号前清掉 apsAuth.userInfo，避免上一会话的 permissions / dataScope 残留
           // （permission.ts 守卫靠 !apsAuth.userInfo 决定是否调 /me，不清会导致新账号复用旧 userInfo）
-          useApsAuthStore().reset()
+          apsAuth.reset()
           // 是否记住我
           if (unref(remember)) {
             userStore.setLoginInfo({
@@ -176,7 +201,7 @@ const signIn = async () => {
               addRoute(route as RouteRecordRaw) // 动态添加可访问路由表
             })
             permissionStore.setIsAddRouters(true)
-            push({ path: redirect.value || APS_HOME_PATH })
+            push({ path: await resolveLoginTarget() })
           }
         }
       } catch (err) {
@@ -211,7 +236,7 @@ const getRole = async () => {
       addRoute(route as RouteRecordRaw) // 动态添加可访问路由表
     })
     permissionStore.setIsAddRouters(true)
-    push({ path: redirect.value || APS_HOME_PATH })
+    push({ path: await resolveLoginTarget() })
   }
 }
 </script>

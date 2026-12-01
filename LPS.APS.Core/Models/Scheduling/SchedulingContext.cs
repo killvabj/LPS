@@ -184,6 +184,33 @@ public class SchedulingContext
     /// </summary>
     public static string BuildMESKey(string productionInstructionNo, string materialCode, string stageCode)
         => $"{productionInstructionNo}|{materialCode}|{stageCode}";
+
+    /// <summary>
+    /// **Run 级资源资格事实**（0号位 2026-11-29 §八：同一 Run 各 Domain 必须使用同一可信数据切面）。
+    ///
+    /// <para>【为什么放在这里】现在 `OperationResourceEligibility` 是在每个 Domain 的
+    /// `BuildSolveRequestAsync` 里各查一次 ⇒ 域与域之间时点不同，不是同一切面。
+    /// 本属性让 Run 入口**一次装载**、各 Domain 只读复用。</para>
+    ///
+    /// <para>【空值语义】（与 <see cref="UpperLevelCalendarFacts"/> 同型）
+    /// `RunResourceEligibilityLoaded = false` ⇒ 未装载（老调用方／单测／手工构造上下文）
+    /// ⇒ 消费方**回落自行查库**，与改造前逐字一致；
+    /// `true` ＋ 集合为空 ⇒ 已装载、本 Run 确无资格事实 ⇒ 按空处理、不得再查库。</para>
+    ///
+    /// <para>【批次身份】装载时按批记录（RunId／批号／范围口径／物料数／行数／时刻／是否严格同切面），
+    /// 由装载方写日志；本属性只承载事实行，不承载批次元数据。</para>
+    /// </summary>
+    public List<OperationResourceEligibility> RunResourceEligibilityFacts { get; set; } = new();
+
+    /// <summary>Run 级资源资格是否已成功装载（见 <see cref="RunResourceEligibilityFacts"/> 的空值语义）。</summary>
+    public bool RunResourceEligibilityLoaded { get; set; }
+
+    /// <summary>
+    /// Run 级资格装载时**圈定的物料范围**（不论该物料有没有资格行都被记进来）。
+    /// 用途：消费侧据此判断「这个物料是本 Run 圈过的（0 行＝确实没有）」还是
+    /// 「根本没圈进来（需按批 2 补装，并如实标注非严格同切面）」。
+    /// </summary>
+    public HashSet<int> RunResourceEligibilityScope { get; set; } = new();
 }
 
 /// <summary>

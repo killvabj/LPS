@@ -12,6 +12,19 @@
  *  - 验证 5 状态枚举在 dhtmlx-gantt 上正确染色
  *  - 验证只读模式不触发 drag 事件
  *
+ * 2026-11-26：业务入口提交失败提示改大白话（依据 dev 实测 2026-11-26）：
+ *   - 候选运行**同步**执行（dev 单次 ~51s），axios 实例默认 30s ⇒ 前端掐断请求、页面弹英文 timeout。
+ *   - api 层已放宽超时并禁跳 /500；本页改用 `businessEntryErrorText`（超时提示写明
+ *     「后台可能仍在创建，请到『候选版本』页查看，不要重复发起」）。
+ *     ⚠️ 该口径已于 2026-11-27 作废（见下条）。
+ *
+ * 2026-11-27：「发起重排」超时口径**反转**（依据《3号位致4号位·候选局部插单后端闭环_
+ *   请承接V2候选Run复核与V5端到端_复核请求_v1.0_20261127.md》§四 V5 端到端复核实测 + §六 差异回执）：
+ *   - dev Run 999564（客户端断开）errorMessage 全文「…：The operation was canceled.」
+ *     ⇒ 客户端断连**会取消后端这一轮**；Run 999565 实测单轮 9 分 33 秒
+ *     ⇒ api 层超时 180s → 900s，超时文案改为「本次多半已被中止 → 到『运行』页核对 → 失败可重发」。
+ *   ⇒ 本页代码零改动（文案与超时都在 api 层），此处只留口径留痕。
+ *
  * 2026-10-31：lockMarker 三态（EXECUTION / FIRM / FROZEN）**整块撤除**（5号位 D1-c 裁决）。
  *   理由：①`Task.IsLocked` 全库 100% false 且写方写死 false；②`DemandSupplyHardLock` 0 行；
  *   ③冻结 07:4937 明写 FROZEN_ZONE_LOCK 只进 ScheduleExplanationFact、不进 Task 状态字段
@@ -111,11 +124,253 @@
  *   ⚠️ 稿 §7 UI-20「Domain PMC 对场景7 无权」**未在权限码层收口**：PMC 仍持
  *     `aps.reschedule.manual`（场景5/6 的 LOCAL+MANUAL_ADJUSTMENT 技术组合要用它）⇒
  *     PMC 在本页仍会看到场景7～9 入口，待服务端按稿 §8 Q11 落码后再收口。
+ *
+ * 2026-11-21：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P04｜有限产能排程甘特** 收口：
+ *   · **三种组织方式按稿原句命名并置顶**（稿：「同一甘特支持三种组织方式，不做三套甘特系统」）：
+ *     ①「按根订单→大工艺→部门→任务」／②「按资源→时间顺序」／③「按生产部门→资源→任务」；
+ *     仍是**同一张甘特、同一份数据、同一端点**，只换泳道层级（未拆成三套页面）。
+ *     ⚠️ 原有「按阶段/按工厂/按订单/按物料」四项**保留**（同一张甘特里的补充视角，稿未点名；
+ *       用户 2026-11-21 拍板「保留多余维度，只把三种改名对齐稿」）。
+ *   · **补「按部门定位」筛选**（稿：「按Domain、部门、资源、日期及订单定位」中的「部门」，
+ *     此前甘特侧只有资源/日期/订单号搜索，**没有部门**）。
+ *     ⚠️ 口径与「只看工序」完全一致：过滤发生在**已加载任务**上 —— 甘特端点
+ *       `GET /api/schedule/gantt/{pv}` 只接受 `from/to/resourceIds/limit/游标`，**无部门参数**
+ *       （服务端定位已出函 5号位）⇒ 被游标截断、尚未加载的部分**筛不到**。
+ *     部门取值与泳道**同源**（`deptRefOf`：任务自带部门名 → 资源行部门名 → 未配置）。
+ *   · **前端侧筛选一律常驻计数**：「命中 N 条 / 已加载 M 条」（原仅有关键词时才显计数）。
+ *     理由：M > N 说明还有没加载进来的 ⇒ **不把「没筛到」说成「没有」**（§0.2 三态）。
+ *   · **订单定位**明确化：搜索框加 title「可按订单号定位该订单的工序（本次已加载的任务范围内）」。
+ *   · 「锁定状态」**不在甘特读面显示**：`GanttTaskDto` 无 `isLocked`（仅任务清单 `/tasks` 有）；
+ *     `lockMarker` 是 DTO 占位、**全仓无赋值处**，且 5号位 D1-c 已裁「三态无落盘源」
+ *     ⇒ 稿 §4 P04「真实计划/锁定状态」的「锁定状态」在甘特侧**无真值**，已出函 5号位问真值来源。
+ *   · **共享 Task 的跨订单份额上屏**（稿：「共享Task的跨订单份额须正确解释，不重复占资源」）：
+ *     甘特体 `taskShare`（dev 2026-11-21 实测：PV 999597 全量 5544 条中 1070 条带该键，
+ *     其中 1069 条单份额、1 条两份额）⇒ **悬停卡逐行给**「订单号 + 份额数量 + 占比」，
+ *     组织方式①的订单行名再标「共担 N 条」。
+ *     ⚠️ `taskShare` **缺键 = 后端未下发**（≠「只有一个订单」）⇒ 缺键就不写这一行，不替后端断言。
+ *     ⚠️ 一条工序**只画一条**（不按共担订单各画一遍）⇒ 资源占用不被重复计入。
+ *   · **补 import `ElDatePicker`**（真缺陷，2026-11-21 实查）：任务清单页签的「自选时间窗」
+ *     用了 `<ElDatePicker>` 但**没 import** ⇒ 本项目无 Element Plus 自动导入 ⇒ 控件静默不渲染
+ *     （选「自选」时根本没有日期选择器）。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P05｜今天及未来生产任务** 收口：
+ *   · **第一屏补「真实 Domain/PV/Cutoff」**：任务清单面板头加一行 排程域 / 计划版本 / 数据截至
+ *     （Cutoff 与 P11 同口径：后端原值直显、不做时区换算）。
+ *   · **计数严格三数分列**：去掉「甘特图已加载」（稿 P05 只要求 服务端总命中 / 已加载 / 当前局部已筛，
+ *     把甘特体的加载数并进来等于把两个读面的数混在同一行显示）。
+ *   · **状态 NULL 不转「计划中」**：稿 P05「时间、数量、状态 NULL 是未知，不能转换为 0 / 待开工 / 正常」。
+ *     原列走 `sanitizeStatus`（null/未知码一律归 `PLANNED`）⇒ 清单里空状态会显示成「计划中」。
+ *     改为 P05 专用 `taskStatusText`：缺键/空串→未提供、已知码→中文、未知码→原样透出。CSV 同步。
+ *   · **去掉「锁定状态」列**：稿 P05 默认列与高级列**都没有**它（「真实计划/锁定状态」是 §4 P04 的条款，
+ *     此前误挂到 P05）；且 `TaskListItemDto.isLocked` 注释明写「实库恒 false（写方写死），前端不渲染该列」
+ *     ⇒ 显「未锁定」= 替系统断言「这条不是不可移动」。锁定与连续性见 P06 详情（当前同样无真值）。
+ *   · **去掉「计划工时」列**（表 + CSV）：稿 P05 默认业务顺序是「计划开始/结束」，未列工时；
+ *     `duration` 仍在 **P06 详情**显示。
+ *   ⚠️ **工序筛选**（稿 P05 第一屏「Stage/工序/品番」）前端做不了：`GET /api/schedule/tasks/{pv}`
+ *     无工序参数 ⇒ 已出函 5号位（附 P05 的 MES 衔接分类位、真实出荷指示号两处读面缺口）。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P06｜Operation Task 详情** 收口：
+ *   · **补「锁定与连续性」项**（稿 P06 明列）⇒ 现显「未提供（锁定状态实库恒 false、无真值；连续性后端未投影）」：
+ *     锁定位按 D1-c 不显「未锁定」（= 替系统断言），连续性 A5 无字段 ⇒ 不造，与「前后依赖」同一诚实写法。
+ *   · **补「MES 实际执行」项**（稿 P06「MES工单与真实执行事实…无实际MES状态就明示未提供」）⇒ 现显
+ *     「未提供（读面未提供 MES 工单状态 / 工序报工）」：A5 只给工单号与下发状态，不拿下发状态冒充执行状态（UI-22）。
+ *   · **APS 计划状态 NULL 不转「计划中」**：与 P05 同一口径，改走 `taskStatusText`（缺键→未提供、未知码原样）。
+ *   ⚠️ **锁定真值、连续性、真实出荷执行身份、MES 工单状态/报工、Run 身份** A5 均未投影 ⇒ 已出函 5号位（P06 函）。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P11｜APS与MES衔接** 收口：
+ *   · **补「阶段 / 生产部门」服务端筛选**（稿 §4.11.3「查询：…生产部门…Stage/工序…」；后端
+ *     `GET /api/mes/status` 本就支持 `stageCodes`/`departmentCodes`，此前前端没暴露）⇒ 走服务端筛选，
+ *     选项取已加载批行的去重阶段码/部门码（读面不给字典/部门名，页面已注明）。
+ *   · 已对齐、无需改：顶部四项（授权范围/当前 ACTIVE/页面刷新）＋快照同步面四源时间分别注明；
+ *     三层状态（下发 CREATED≠开工、报工 reported=false=未判定）；点批展开工序行；无逐 Task 下发/批准流。
+ *   ⚠️ **仍未闭合（已出函 5号位）**：①**Stage级说明行**（无Routing Stage LT、无需 MES）尚未纳入清单
+ *     （现只覆盖有下发集的批）；②**业务分类位**（需MES/无需MES/暂不可下发，`mesRequirementCategory` 恒 null）
+ *     与按此筛选；③**设备 / MES执行状态**筛选；④真实出荷指示执行身份（P11 亦需）。见 P11 函。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P12｜资源负荷与Setup** 核对：
+ *   · **补「日期」筛选**（稿 §P12「可按日期/设备/部门查询」；原只有设备关键词+部门）——本窗口内按
+ *     `businessDate` 在**同一批行内**收窄（纯前端，与部门/关键词同法，不重发请求；窗口外日期=0 行照实）。
+ *   · 已对齐、无需改：①日历负荷率=后端 `calendarLoadRatePct`（零可用小时=`notApplicableReason`→「不适用」，
+ *     不转 0；有可用小时而当日无排产=0%＋「当日无排产」）、②16h=后端 `fixed16LoadRatePct`（固定分母）、
+ *     ③Setup=后端 `setupLossRatePct`（V1 恒 null→「未具备数据条件」，Q-b 裁定 Solver 无持久 Setup 列，不代算）；
+ *     部门级汇总=Σ分子÷Σ分母（不平均百分率、不跨域）；点「设备×日」行→同 PV P04 回钻；设备按台分算、人工槽不套设备率。
+ *   · 负荷**量**热力图（11-02 用户要求）保留：明写「暂无产能口径，暂不标超载」，不拿任务数冒充产能/OEE。
+ *
+ * 2026-11-24：车间计划员（`aps.supervisor.workshop`）登录后的两处读面修正：
+ *   · **部门 lookup 端点 403**：`GET /api/governance/lookups/departments` 挂在
+ *     **aps.setup.view**（SetupRuleController）——只持排产权限的账号会 403 ⇒
+ *     ① `loadDeptFactoryDict()` **先判权限码**：无 `aps.setup.view` 就**不发这个请求**，
+ *        改走「资源行自映射」（`resourceDeptFactoryName`，设备行自带 `factoryName`）；
+ *        ② `refresh()` 里把本函数挪到 `loadUserInfo()` **之后**（判权限码需要 userInfo）。
+ *   · **P12 负荷表出现非授权部门**：负荷行的「部门」取 **设备归属部门**
+ *     （Resource→ProductionDepartment），而业务范围按 **任务执行部门** 判定
+ *     ⇒ 会出现「设备归属部门不在你授权范围、但它跑的是你部门的活」的行（如 722-16 归 720HL、
+ *       跑 722HL/723HL 的活）⇒ **不是越权泄漏**（工时/任务数已按授权部门收窄），
+ *       但页面必须自证：在**部门列**加「（设备归属部门，不在你的授权范围）」标注。
+ *
+ * 2026-11-25：「**资源负荷**」页签（P12）按**角色**显隐（依据
+ *   APS_V1_P01-P13_业务故事线_分角色讲解与操作手册初版_v0.1_20261121.md §7.13
+ *   「使用者：车间计划员、管理者、PMC 按授权」）：
+ *   · 班组（`aps.supervisor.teamlead`，生产部门班组长）**不是 P12 使用者** ⇒ 页签对其隐藏，
+ *     只留手册 §2 班组长主链「P05→P06→P04→P11」四个页签（甘特图 / 任务清单 / MES 衔接 + 行内任务详情）。
+ *     采购担当（`aps.coordinator.material`）同样不在 P12 使用者之列 ⇒ 一并隐藏。
+ *   · 判据用**角色码白名单** `LOAD_VIEW_ROLES`（admin.system / planner / supervisor.workshop /
+ *     viewer.management）；34 个权限码里没有「看负荷视图」的专用码
+ *     （`aps.resource_calendar.view` 是资源日历**维护页**的码，PMC/车间计划员都不持 ⇒ 不能当判据）。
+ *   · `viewTab` 切到 'load' 时再兜一道：无权即退回 'gantt'，不留在不可达页签上。
+ *   · ⚠️ 本次**只动页签可见性**，不改数据口径（负荷行仍按既有授权部门标注规则显示）。
+ *
+ * 2026-11-25：「**甘特图**」（P04）与「**MES 衔接**」（P11）两个页签按**角色**显隐（同上甲方案第二批，
+ *   依据同手册 §7.4 / §7.12 与 §2 角色链）：
+ *   · **生产部门员工**（自建角色，§2 链路只有「P05→必要 P06」）⇒ 看不到甘特图、也看不到 MES 衔接，
+ *     进本页只剩「任务清单」页签（P06 任务详情抽屉从清单行点开，仍可用）⇒ 与手册链路一致。
+ *   · **生产部门班组长**（`aps.supervisor.teamlead`）⇒ 甘特图 / 任务清单 / MES 衔接 三个页签都在
+ *     （仍是 §2「P05→P06→P04→P11」，且**无**资源负荷页签）。
+ *   · 判据仍是**角色码白名单**：`GANTT_VIEW_ROLES`（admin.system / admin.aps / planner /
+ *     supervisor.workshop / supervisor.teamlead / viewer.management）、`MES_VIEW_ROLES`
+ *     （同上去掉 viewer.management —— §7.12 P11 使用者不含统计/管理者）。
+ *     采购担当（`aps.coordinator.material`）两处都看不到（§2 链路无 P04/P11）⇒ 进本页只剩任务清单。
+ *   · 兜底：`isTabVisible()` 统一判可见性；`fallbackTab()` 给退回落点（任务清单恒可见）；
+ *     `watch(viewTab)` 拦「停在不可达页签」，`refresh()` 首屏也按可见性归位（默认甘特 → 任务清单）。
+ *   · ⚠️ **页签隐藏 ≠ 不取数**：甘特体仍会加载（资源/部门筛选下拉的选项取自甘特体，
+ *     手册 §4.1 要求 P05 能按设备筛选）⇒ 无甘特页签的角色浏览器里仍有甘特数据，
+ *     但**行仍按其业务范围（域 + 部门）由后端收窄**，不构成越权。
+ *
+ * 2026-11-25：P11 读面后端**改挂 `aps.mes.view`**（R1：绑码 → 改码，同批）
+ *   （依据 APS_V1_3号位致5号位_三裁落码核证收执_PL2甲PL3甲OR3丙落码属实_OR2未落按裁_护栏154闭环_收执_v1.0_20261125.md
+ *    §五 R1「两行 `[Authorize]` 改 `aps.mes.view`（P11 读面）| 候 4号位 绑码完成知会 → 同日同批」；
+ *    及 5号位-2026-11-25-复函4号位-R1两条GET已改挂aps.mes.view_policy改码已完成_1件候提交_死码回告_mes.view转活_mes.dispatch有端点-给4号位抄3号位.md）：
+ *   - 本页 MES 页签的读面端点（`GET /api/mes/status` + `/status/batch`）**全站只有本文件一处调用**
+ *     ⇒ 后端一改 `[Authorize]`，`MES_VIEW_ROLES` 的 5 个角色**必须都持 `aps.mes.view`**，否则页签 403 断读。
+ *   - 4号位已把该码绑到 dev 运行库：admin.aps 20→21 码 / supervisor.workshop 6→7 码 / planner 9→10 码
+ *     （admin.system、supervisor.teamlead 本已持有）；采购担当与生产部门员工不在白名单 ⇒ 不绑。
+ *   - **后端已改挂并落码（r14450，`MesDispatchController.cs`；POST dispatch 仍挂 `aps.mes.dispatch`）**；
+ *     **dev 运行侧实测已是新码**：反例账号（持 `aps.plan.view`、**不持** `aps.mes.view`：`ws_proc01` 采购担当 /
+ *     `ws_emp01` 生产部门员工）调 `GET /api/mes/status?planVersionId=999473` ⇒ **403**；持 `aps.mes.view` 的
+ *     `ws_lead01`／`pmc` ⇒ **200** ⇒ 「先绑后改」红线在 dev **已闭环**。
+ *   - ✅ **前端零 403 暴露**：这两个读端点**只在 MES 页签激活时才发**（`watch(viewTab)` ＋ 换版本/换计划窗
+ *     三处均判 `viewTab === 'mes'`）⇒ 不持 `aps.mes.view` 的角色（采购担当/生产部门员工）**根本不会发这两个请求**。
+ *   - ⚠️ **页签判据仍用角色码白名单**（`MES_VIEW_ROLES`），**不改成 `aps.mes.view` 权限码**：
+ *     生产/验收环境的绑码归部署侧（我方只对 dev 运行库有写权），未全部绑齐前改判据会把页签藏掉
+ *     ⇒ 待各环境绑齐后再议（5号位 同意后置）。
+ *
+ * 2026-11-25：P12「资源负荷」页签的**行宇宙（PL5）**——5号位 复函确认 **乙′（并集）可落**，但**裁定权归 3号位**
+ *   （依据 5号位-2026-11-25-复函4号位-PC1PL5两前置明示_连接键存在系采样毛刺_344of345与485同物料对_A9可用时间列系写入缺口非漏投影_乙prime可落-给4号位抄3号位0号位.md）：
+ *   - 5号位 事实：乙′＝**设备归属在授权范围 ∪ 窗内有授权任务** ⇒ **722-16 保住**（纯乙会消失，我方不接受）、
+ *     **分母白名单自动跟随宇宙**（`additionalAllowedResourceIds = universe`）⇒ 闲机行的可用小时/负荷率直接可算；
+ *     后端侧 ≈半天。
+ *   - ⚠️ **我方零自决**：行集合由 `GET /api/schedule/resource-load/{planVersionId}` 决定 ⇒ 本页**只渲染端点返回的行**
+ *     （不造行、不补行、不按设备清单自行展开）；乙′ 落地前后**前端零改动**。
+ *   - 另请 3号位 裁乙′ 时**一并修订 PL3 分母纳入条件的口径文字**（现文字＝「窗内有授权任务（分子>0）」，
+ *     现实现＝「分母白名单＝设备宇宙」）——文字与实现的分叉在乙′ 下自然消除。
+ *   - 待 3号位 裁定后我方在**运行侧重建 ≥ r14414** 后复跑 V1/V2（车间计划员/管理员两账号逐位对拍）并附数字回告。
+ *
+ * 2026-11-25：P12「资源负荷」页签落 **PL1–PL4**（依据
+ *   APS_V1_3号位致4号位5号位_P12资源负荷部门口径_PL1裁两列都出_PL3裁甲分子分母同按任务执行部门_PL4显式清单过授权_PL2形状方向甲_回执_v1.0_20261124.md）：
+ *   - **PL1（两列都出）**：负荷表「部门」列改名**「设备归属部门」**（= `Resource.ProductionDepartmentId`，
+ *     回答「设备归谁管」），**另立「任务执行部门」列**（= `Task.ProductionDepartmentId`，回答「这批活是谁的」）
+ *     ⇒ 两个不同事实不再压进同一字段；行上 `executingDepartments[]`（PL2 甲多值）由 5号位 11-25 落码（r14409～r14414）。
+ *   - **PL1 §一.4（P04 一并裁）**：甘特泳道第三段的部门＝**设备归属部门** ⇒ 泳道悬停加「设备归属部门：」；
+ *     任务悬停卡把原来的「部门：」拆成「任务执行部门：」＋（两者不同时）「设备归属部门：」；
+ *     **P04 行级不新增列**（按裁）。
+ *   - **PL2 甲（多值）**：一行可跨多个执行部门 ⇒ 列内用「、」连接、悬停给全；空数组且当日无任务 ⇒「当日无排产」，
+ *     空数组但当日有任务 ⇒「未提供」（读面未投影该键）。
+ *   - **PL3 甲（分子分母同按任务执行部门）**：分母纳入条件＝该设备窗内有授权任务（分子>0）
+ *     ⇒ 车间计划员的 722-16（归属 720HL、跑 722HL 的活）分母**恢复可算**（dev 实测 11-25：可用 9 h／率 80.2%）；
+ *     `notApplicableReason` 由三类收为两类（「按授权范围剔除」在部门维已消失，工厂维仍在）。
+ *   - **PL4（显式 resourceIds 同过授权）**：前端「资源」多选会把越权设备**静默过滤掉**（整行不出、非报错）
+ *     ⇒ 页面不新增提示（那是授权事实，不是取数失败）。
+ *   - ⚠️ **部门级汇总分组键仍按「设备归属部门」**：任务执行部门是**多值**，前端拿不到「按执行部门拆分的工时」
+ *     ⇒ 按执行部门归组会把同一行工时**重复计到每个执行部门** ⇒ 该口径**待 3号位 裁**（我方 11-25 函 §四）。
+ *
+ * 2026-11-29：P05 任务清单补**工序服务端筛选**（依据
+ *   5号位-2026-11-23-复函4号位-九函逐项裁决_下批可落十件.md §一.6「`/tasks` 补 `operationCodes`
+ *   （逗号串，与 `stageCodes` 同形）；`total` 随过滤 —— `Task.OperationCode` 原生列」）：
+ *   - 清单筛选条加「全部工序」多选 ⇒ 请求带 `operationCodes=`（**服务端**过滤，计数随之变）。
+ *   - 选项取**已加载行的去重工序**（读面不给工序字典）⇒ 与阶段/部门同一取法，
+ *     并按 §二.4「取已加载行去重＝V1 口径（页面常驻注明即合规）」在控件 title 上注明。
+ *   - ⚠️ 与甘特工具栏的「只看工序」是**两套**：工具栏那个是**前端**过滤（已加载范围内），
+ *     这里这个是**服务端**过滤 ⇒ 口径不同，**不合并、不互相改名**。
+ *
+ * 2026-11-29：P11 MES 衔接页签补**设备 / MES 工单状态**两个服务端筛选（依据
+ *   5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单 §一.10「P11 H3 筛选：
+ *   `mes/status` 补 `resourceIds`（设备 Id 逗号）＋`workOrderStatuses`（四词逗号；批内任一工单命中）；
+ *   `total` 随过滤」）：
+ *   - 「设备」多选 ⇒ `resourceIds`（**只列设备**：生效时人工槽行整侧退出）；
+ *     选项取本页甘特体已见过的设备（MES 读面不给设备字典，同「取已加载行去重」口径）。
+ *   - 「工单状态」多选 ⇒ `workOrderStatuses`（四词表，已下发/生产中/已关闭/已删除；批内任一命中即入选）。
+ *   - dev 实测（计划版本 999473）：base 522 批全为 IN_PROGRESS；RELEASED/CLOSED/DELETED ⇒ 0 批；
+ *     设备 6487 ⇒ 19 批、"6487,6488" ⇒ 28 批 ⇒ 两个筛选都真过滤。
+ *
+ * 2026-11-29：P06 任务详情抽屉补 **Run 身份三键** ＋ **MES 实际执行事实块**（依据
+ *   5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单 §一.9 键 #8 / #9）：
+ *   - Run 身份（#9）：`sourceRunId`（源 = `PlanVersion.SourceScheduleRunId`，显「Run #id」）＋
+ *     `sourceRunType`（走 `RUN_TYPE_LABEL`）＋`runTriggeredBy`（走 `triggerSourceLabel`）；
+ *     **无源 Run ⇒ 三键整键省略** ⇒ 显「未提供」，**不拿计划版本号顶替 Run**。
+ *   - MES 实际执行（#8）：原「未提供（读面未提供 MES 工单状态 / 工序报工）」整块换成**逐项三态**：
+ *     工单状态（四词）＋报工状态 ＋ 计划/良品/报废/返工/剩余五个报工量 ＋ 最近报工时间。
+ *     ⚠️ **下发态 ≠ 执行态**（UI-22）：不拿 `mesDispatchStatus`（下发态）冒充执行态。
+ *     ⚠️ `mesReported=false` ＝ 该运行有效但**报工数为零** ⇒ 各量「未判定」，**不等于「未开工」**。
+ *   - dev 实测（计划版本 999473 / taskId 11838283）：已到 `sourceRunId`=999423、
+ *     `sourceRunType`=FULL_SCHEDULE、`runTriggeredBy`=Hangfire、`mesReported`、`mesPlannedQtyReported`、
+ *     `mesGoodQty`、`mesRemainingQty`；**未到** `mesWorkOrderStatus` / `mesScrapQty` / `mesReworkQty` /
+ *     `mesLastReportTime` ⇒ 这几项显「未提供」，**不拿 0 顶替**。
+ *
+ * 2026-11-29：P04 甘特补**服务端部门 / 订单定位**（P04 H2；依据
+ *   5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单.md §一.9 键 #4：
+ *   「`gantt` 补 `departmentIds`（逗号）＋`orderNo`（模糊 EXISTS 不扇出）；
+ *     `totalTasks` 随过滤（三消费点同一 `GanttUserFilterTail` 文本）」）：
+ *   - 工具栏「全部生产部门」多选**升级为服务端筛选**：所选部门的 Id 以 `departmentIds`（逗号串）发给后端
+ *     ⇒ 覆盖**整个计划窗口**（不再是「已加载的那批」），「共 N 条」随之变成**过滤后**的数。
+ *     ⚠️ 仍保留页面内过滤：所选部门**全部带 Id**时两层同口径（幂等）；一旦选中「未配置部门」分组
+ *       （无 Id、服务端表达不了）⇒ **不提交服务端**，只做页面内筛选（提交了反而丢行）。
+ *   - 工具栏新增「**订单号定位**」输入框 ⇒ `orderNo` 发后端（服务端筛选整个计划的该订单任务）；
+ *     与旁边那个「关键词搜索」框**不是一回事**（后者＝页面内过滤、已加载范围）⇒ 两框 title 分别注明。
+ *   - 切版本**清掉**服务端定位参数（同 `resourceIds`：新版本没有这些部门/订单 ⇒ 否则恒空）。
+ *   - 空态新增「**当前筛选条件下没有排程任务**」：服务端筛选生效时空是**被筛掉了**，
+ *     与「窗口空」给的建议不同（放宽筛选 vs 换时间窗）⇒ 不混说。
+ *   - dev 实测（计划版本 999473 / 2026-11-01～11-30）：`departmentIds=1083` ⇒ totalTasks 13729→163、
+ *     返回行全部落在该部门 ⇒ 服务端部门筛选生效。
+ *   - ⚠️ **服务端 `orderNo` 谓词有缺陷（5号位侧）**：实测传任务行自带的订单号（O20569995）⇒ totalTasks=0
+ *     （同窗基线 13729）⇒ 后端谓词写成 `og.OrderNo LIKE '% ' + @GanttOrderNo + '%'`（多一个空格）
+ *     ⇒ 真实订单号不含「空格+订单号」⇒ 该筛选**恒空**。前端按契约照传，待 5号位 修正谓词后即生效。
+ *   - ⚠️ 正式部署（8081）当前构建 ∈ [r14322, r14364)，**不含**本批键面 ⇒ 那里两个定位参数会被静默忽略
+ *     （页面内部门筛选仍生效 ⇒ 不会静默显示错数据，但「共 N 条」不是过滤后的数）⇒ 待重建后复验。
+ *
+ * 2026-11-29：P04 甘特接**人工能力槽成资源行**（P04 H3；依据
+ *   5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单.md §一.9 键 #5：
+ *   「`resources[]` 增 `resourceKind`（EQUIPMENT/MANUAL_SLOT）；**人工槽行 `resourceId = -ManualSlotId`**
+ *     （负数，与设备正 Id 空间天然分隔，泳道键不撞）；`resourceName`=SlotCode｜部门｜OperationName；
+ *     任务行 `manualSlotCode`」）：
+ *   - **资源多选下拉只列设备**：`resources[]` 现在混两类行，而 `resourceIds` 后端只对设备生效
+ *     （生效时人工槽行整侧退出）⇒ 人工槽行进下拉＝选中即 0 条（静默错数据）⇒ 按 `resourceKind` 过滤掉。
+ *   - **人工槽按槽成行**（不再「同部门合并成一行」）：组织方式②按资源、组织方式③的部门→资源子行，
+ *     行身份＝**负槽 Id**（与后端资源行同一身份）；取不到槽行才退回「按部门合并的人工行」兜底。
+ *     ⚠️ 两处泳道 id（`lanes` 与 `getTaskGroupKey`）**必须同源**，否则任务条找不到父行、静默丢数据。
+ *   - 悬停卡「资源」行对人工槽显**槽编码**（甘特体带 `manualSlotCode`）。
+ *   - dev 实测（计划版本 999473，2026-11-01～11-30）：`resources[]` 421 行＝设备 319 ＋ 人工槽 102
+ *     （槽行 `resourceId` 为负，如 -33511；`resourceName` =「线外捆包_SLOT_01 | 部门 | 线外捆包」）。
+ *
+ * 2026-11-29：P04 H3 收口——**人工槽泳道的悬停文案**不再写「设备名称 / 设备归属部门」
+ *   （依据同上 §一.9 键 #5；槽不是设备，写成设备＝口径错误）：
+ *   - 泳道行新增 `kind`（`EQUIPMENT` / `MANUAL_SLOT`，取后端 `resources[].resourceKind`）；
+ *     人工槽行悬停写「**人工槽：**…」「**所属部门：**…」，设备行文案**一字不动**
+ *     （PL1 §一.4 已冻结「设备归属部门」，不因本轮改动）。
+ *   - 任务悬停卡「资源」行对人工槽显槽编码（同上）。
+ *
+ * 2026-11-30：P04 收**深链接入参**（P03 订单结构页 → P04；依据
+ *   《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P03「深层节点检索」＋ §P04）：
+ *   - `?planVersionId=`：切到那一版（**只在可见版本列表里才切** ⇒ 不在就不动，
+ *     并由 `incomingVersionMissing` 如实提示「这一版看不到」，**不静默改看别的版本**）。
+ *     ⚠️ 必须排在 `loadVersions()` **之后** —— 它会把选中版本重置成「第一个 ACTIVE 版本」。
+ *   - `?stageCode=`：预置 P05「任务清单」的**阶段筛选**（服务端 `stageCodes`）并落到该页签。
+ *     ⚠️ 阶段筛选在本页**只有 P05 这一个落点**（甘特图本体没有阶段筛选控件）⇒ 不能只切维度。
+ *   - 本路由 `noCache: true` ⇒ 每次进入都是新实例 ⇒ `onMounted` 里读 query 即可。
  */
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import dayjs from 'dayjs'
 import { formatUtcDate, formatUtcDateTimeSec, formatLocalDateTimeSec } from '@/utils/datetime'
@@ -132,7 +387,13 @@ import { useScheduleStore } from '@/store/modules/aps/schedule'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
 import { useDomainStore } from '@/store/modules/aps/domain'
 import { useMesStatusStore } from '@/store/modules/aps/mesStatus'
-import { departmentLookupApi, domainApi, triggerBusinessEntry, scheduleApi } from '@/api/aps-v1'
+import {
+  departmentLookupApi,
+  domainApi,
+  triggerBusinessEntry,
+  businessEntryErrorText,
+  scheduleApi
+} from '@/api/aps-v1'
 import type { BusinessEntrySubmission } from '@/api/aps-v1'
 import DomainUnavailableBadge from './components/DomainUnavailableBadge.vue'
 import GanttAdjustDialog from './components/GanttAdjustDialog.vue'
@@ -156,6 +417,7 @@ import {
   type TaskDetailResultDto,
   type TaskListItemDto,
   type TaskShareDetailDto,
+  type TaskShareLine,
   type TaskStatus
 } from '@/api/aps-v1/types'
 import { SETUP_SOURCE_META, type SetupSource } from '@/api/aps-v1/types/setup'
@@ -163,17 +425,21 @@ import { reasonLabelOf } from '@/api/aps-v1/types/explanation'
 import { stageLabelOf } from '@/api/aps-v1/types/stage'
 import {
   MES_DISPATCH_STATUS_OPTIONS,
+  MES_WORK_ORDER_STATUSES,
   mesDispatchStatusLabel,
   mesFailureCodeLabel,
   mesWorkOrderStatusLabel,
   mesWorkOrderTypeLabel
 } from '@/api/aps-v1/types/mes'
-import { RUN_TYPE_LABEL } from '@/store/modules/aps/run'
+import { RUN_TYPE_LABEL, triggerSourceLabel } from '@/store/modules/aps/run'
 
 import {
   ElAlert,
   ElButton,
   ElCheckbox,
+  // 2026-11-21：任务清单「自选时间窗」用 <ElDatePicker>（v0.2 P05 第一屏）——
+  //   **本项目无 Element Plus 自动导入**，漏 import ⇒ 控件静默不渲染（选「自选」时没有日期选择器）。
+  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDivider,
@@ -304,12 +570,21 @@ const currentSpanDays = computed<number>(
 
 /** 当前可视窗 → 后端加载窗口
  *  2026-10-29 起**一律窗口加载**（不再整版本全量）：百万级版本整包会压死后端，
- *  且 5号位 新契约下裸调只返回 8000 条默认页。 */
-function currentGanttWindow(): { from: string; to: string; resourceIds: number[] } {
+ *  且 5号位 新契约下裸调只返回 8000 条默认页。
+ *  2026-11-29（P04 H2）：加服务端定位参数 `departmentIds`（逗号串）＋`orderNo`。 */
+function currentGanttWindow(): {
+  from: string
+  to: string
+  resourceIds: number[]
+  departmentIds?: number[]
+  orderNo?: string
+} {
   return {
     from: dateRange.value.from,
     to: dateRange.value.to,
-    resourceIds: selectedResourceIds.value
+    resourceIds: selectedResourceIds.value,
+    departmentIds: serverDepartmentIds.value,
+    orderNo: ganttOrderNoDebounced.value.trim() || undefined
   }
 }
 
@@ -323,8 +598,93 @@ function currentGanttWindow(): { from: string; to: string; resourceIds: number[]
  *  ⇒ 同页 Tab：默认甘特占满整屏，切过去才出现，零额外请求。 */
 const viewTab = ref<'gantt' | 'load' | 'tasks' | 'mes'>('gantt')
 
+/**
+ * P12「资源负荷」页签的可见角色（2026-11-25 甲方案收口）
+ *
+ * 依据：《APS_V1 P01-P13 业务故事线 分角色讲解与操作手册 v0.1》§7.13
+ *   「使用者：车间计划员、管理者、PMC 按授权」——班组长（`aps.supervisor.teamlead`）
+ *   与采购担当（`aps.coordinator.material`）**不是 P12 使用者**。
+ *   ⇒ 班组看设备负荷率（产能决策口径）易误判成「是我们班产能不够」；
+ *     采购看负荷热力图易误判成「设备忙所以该催单」。
+ *
+ * ⚠️ 为什么按**角色码**而不是权限码：34 个权限码里没有「看负荷视图」的专用码
+ *   （`aps.resource_calendar.view` 是资源日历**维护页**的码，PMC/车间计划员都不持 ⇒ 不能当判据）。
+ * ⚠️ 新增角色若需看 P12，往下面这一行加角色码即可（与 /aps/procurement 的白名单同源维护）。
+ */
+const LOAD_VIEW_ROLES: RoleKey[] = [
+  'aps.admin.system', // 系统管理员（排障/核对需要）
+  'aps.planner', // PMC 计划员
+  'aps.supervisor.workshop', // 生产部门计划员（车间计划员）
+  'aps.viewer.management' // 管理层查看（统计人员/部门管理者，获权 P02/P05/P12）
+]
+const canViewLoadTab = computed(() =>
+  apsAuth.roles.some((r: RoleKey) => LOAD_VIEW_ROLES.includes(r))
+)
+
+/**
+ * P04「甘特图」页签的可见角色（2026-11-25 甲方案收口 · 第二批）
+ *
+ * 依据：《APS_V1 P01-P13 业务故事线 分角色讲解与操作手册 v0.1》
+ *   - §7.4「使用者：PMC 与生产管理获权角色」
+ *   - §2 角色链含 P04 的：生产部门计划员/车间计划员、生产部门班组长、管理者与统计（获权 P04）
+ * 生产部门员工（§2「P05→必要 P06」）**不含 P04** ⇒ 员工看不到甘特图，只留任务清单 + 任务详情抽屉。
+ * ⚠️ 与 P12 一样按**角色码**白名单：34 个权限码里没有「看甘特图」的专用码
+ *   （`aps.plan.view` 同时是任务清单 P05 的读码 ⇒ 不能当判据）。
+ *
+ * ⚠️ 类型用 `string[]` 而不是 `RoleKey[]`：`RoleKey` 是 v1.2 DDL 的 7 个系统角色码联合，
+ *   而「生产部门班组长」`aps.supervisor.teamlead` 是**用户在「角色管理」页自建**的角色码
+ *   （后端 `/api/auth/me` 的 roles 就是登录时的角色 claim 原样下发，含自建角色码）
+ *   ⇒ 白名单必须能装下不在 DDL 联合里的角色码。
+ */
+const GANTT_VIEW_ROLES: string[] = [
+  'aps.admin.system', // 系统管理员
+  'aps.admin.aps', // 规则/参数管理员（核对排产结果）
+  'aps.planner', // PMC 计划员
+  'aps.supervisor.workshop', // 生产部门计划员（车间主管）
+  'aps.supervisor.teamlead', // 生产部门班组长（自建角色码）
+  'aps.viewer.management' // 查看员（统计人员/部门管理者，获权 P04）
+]
+
+/**
+ * P11「MES 衔接」页签的可见角色（2026-11-25 甲方案收口 · 第二批）
+ *
+ * 依据：同手册 §7.12「使用者：PMC/生产角色查看，管理员受控补发」
+ *   ⇒ 生产角色 = 车间计划员 + 班组长；统计人员/部门管理者（viewer.management）链路里没有 P11。
+ */
+const MES_VIEW_ROLES: string[] = [
+  'aps.admin.system', // 系统管理员（受控补发）
+  'aps.admin.aps', // 规则/参数管理员
+  'aps.planner', // PMC 计划员
+  'aps.supervisor.workshop', // 生产部门计划员（车间主管）
+  'aps.supervisor.teamlead' // 生产部门班组长
+]
+
+const canViewGanttTab = computed(() =>
+  apsAuth.roles.some((r: RoleKey) => GANTT_VIEW_ROLES.includes(r))
+)
+const canViewMesTab = computed(() => apsAuth.roles.some((r: RoleKey) => MES_VIEW_ROLES.includes(r)))
+
+/** 页签是否对当前角色可见（任务清单 P05 无角色门控：手册里所有生产侧角色都要它） */
+function isTabVisible(v: 'gantt' | 'load' | 'tasks' | 'mes'): boolean {
+  if (v === 'gantt') return canViewGanttTab.value
+  if (v === 'load') return canViewLoadTab.value
+  if (v === 'mes') return canViewMesTab.value
+  return true
+}
+
+/** 落到不可见页签时的退回落点（顺序＝优先级；任务清单恒可见 ⇒ 一定有落点） */
+function fallbackTab(): 'gantt' | 'load' | 'tasks' | 'mes' {
+  const order: Array<'gantt' | 'load' | 'tasks' | 'mes'> = ['tasks', 'gantt', 'load', 'mes']
+  return order.find((v) => isTabVisible(v)) ?? 'tasks'
+}
+
 // 切回甘特时让 dhtmlx 重算尺寸：隐藏期间容器宽高归零，不重算会留下一张缩成 0 宽的图
 watch(viewTab, (v) => {
+  // 落到角色不可见的页签（页签已隐藏，这里兜住"停在一个不可达页签"）
+  if (!isTabVisible(v)) {
+    viewTab.value = fallbackTab()
+    return
+  }
   if (v === 'gantt') nextTick(() => window.dispatchEvent(new Event('resize')))
   // 切到资源负荷 ⇒ 补取 P12 负荷率（首屏未取过 / 上次失败时重试；store 同键单飞）
   if (v === 'load') loadLoadRate()
@@ -366,6 +726,14 @@ const taskPaneKeywordDebounced = ref('')
 const taskPaneHasWorkOrder = ref<'all' | 'with' | 'without'>('all')
 /** 阶段多选（后端 `stageCodes` 逗号串） */
 const taskPaneStages = ref<string[]>([])
+/**
+ * 工序多选（后端 `operationCodes` 逗号串；5号位 2026-11-23 复函 §一.6 落码）。
+ *
+ * ⚠️ 与甘特工具栏那个「只看工序」是**两套**：工具栏那个是**前端**过滤（已加载范围内），
+ *   这里这个是**服务端**过滤（`GET /api/schedule/tasks` 的 `operationCodes`）⇒ 口径不同，不合并。
+ * 选项取**已加载行的去重工序**（读面不给工序字典，与阶段/部门同一取法）。
+ */
+const taskPaneOperations = ref<string[]>([])
 /**
  * 生产部门多选（后端 `departmentIds` 逗号串）。
  *
@@ -431,7 +799,6 @@ const TASK_PANE_OPTIONAL_COLUMNS = [
   { key: 'instructionNo', label: '生产指示号' },
   { key: 'taskId', label: 'Task.Id' },
   { key: 'planVersion', label: '计划版本' },
-  { key: 'isLocked', label: '锁定状态' },
   { key: 'mesWorkOrder', label: 'MES 工单号' },
   { key: 'mesDispatch', label: 'MES 下发' },
   { key: 'mesCategory', label: 'MES 衔接分类' }
@@ -445,7 +812,6 @@ const taskPaneOptionalColumns = ref<Record<TaskPaneOptionalColumnKey, boolean>>(
   instructionNo: true,
   taskId: true,
   planVersion: true,
-  isLocked: true,
   mesWorkOrder: true,
   mesDispatch: true,
   mesCategory: true
@@ -559,12 +925,22 @@ watch(
   { immediate: true }
 )
 
-/** 下拉选项：资源编码 + 名称（列表不显示内部 ID，见「列表不显示内部 ID」口径） */
+/**
+ * 下拉选项：资源编码 + 名称（列表不显示内部 ID，见「列表不显示内部 ID」口径）
+ *
+ * ⚠️ P04 H3（2026-11-29）：`resources[]` 现在**混两类行**——设备（`resourceKind=EQUIPMENT`）
+ *   与人工能力槽（`resourceKind=MANUAL_SLOT`，行身份＝负槽 Id）。
+ *   本下拉发的是 `resourceIds`，后端只对**设备**生效（`resourceIds` 生效时人工槽行整侧退出，
+ *   键名逐字清单 §一.9 键 #10 注）⇒ **人工槽行不能进这个下拉**（选中即 0 条，属静默错数据）。
+ *   判据用 `resourceKind`（不是负 Id 约定）——老构建没有该键 ⇒ 不过滤，行为不变。
+ */
 const resourceOptions = computed(() =>
-  knownResources.value.map((r) => ({
-    id: r.resourceId,
-    label: resourceCodeNameParts(r).join(' ')
-  }))
+  knownResources.value
+    .filter((r) => r.resourceKind !== 'MANUAL_SLOT')
+    .map((r) => ({
+      id: r.resourceId,
+      label: resourceCodeNameParts(r).join(' ')
+    }))
 )
 
 /** 资源筛选变化 ⇒ 重新按新过滤条件取数（甘特体 + 负荷桶，两端同过滤） */
@@ -607,7 +983,6 @@ const EXPORT_COLUMNS = [
   '计划加工量',
   '计划开始',
   '计划结束',
-  '计划工时(h)',
   'APS计划状态',
   'MES工单号',
   'MES下发状态',
@@ -648,8 +1023,7 @@ function exportTaskList(): void {
         t.plannedProcessQty ?? '未提供',
         start,
         end,
-        t.duration != null ? t.duration.toFixed(4) : '未提供',
-        TASK_STATUS_LABELS[sanitizeStatus(t.status)] ?? t.status,
+        taskStatusText(t),
         t.mesWorkOrderNo ?? '未关联MES工单',
         t.mesDispatchStatus ? mesDispatchStatusLabel(t.mesDispatchStatus) : '不在下发队列',
         '未提供',
@@ -694,17 +1068,27 @@ type GroupByKey =
   | 'orderChain'
   | 'material'
 const groupBy = ref<GroupByKey>('resource')
+/**
+ * 组织方式下拉（v0.2 稿 §4 P04「同一甘特支持三种组织方式，不做三套甘特系统」）
+ *
+ * ⚠️ **前 3 项＝稿 §4 P04 点名的三种组织方式**，按稿原句的层级命名并置顶：
+ *   ①按根订单 → Stage → 生产部门 → Operation Task（回答「这一订单按什么工艺时间接续」）
+ *   ②按资源（设备/人工能力槽）→ 时间顺序 Task（回答「同一设备/槽的产能占用与排序」）
+ *   ③按生产部门 → 资源 → Task（回答「本部门当前/未来生产安排」）
+ *   ⇒ 三者**共用同一张甘特、同一份数据、同一端点**，只是泳道层级不同（**不做三套甘特系统**）。
+ * ⚠️ 后 4 项是**同一张甘特里的补充视角**，稿未点名，保留不动
+ *   （「按订单」「按物料」是 2026-11-03 按现场清单 A1 落的；用户 2026-11-21 拍板「保留多余维度，
+ *   只把三种改名对齐稿」）。
+ * 「按 Domain」仍**不放出**：现网版本全部单域（实测 999432 全量 235,738 条任务同属 BJ_FAMILY_FRL），
+ * 按域分组恒只有一条泳道、无信息量。多域版本出现时再放开（domain 分支与域色板保留）。
+ */
 const GROUP_BY_OPTIONS: Array<{ value: GroupByKey; label: string }> = [
-  { value: 'resource', label: '按资源' },
-  // 「按 Domain」暂不放出：现网版本全部单域（实测 999432 全量 235,738 条任务同属 BJ_FAMILY_FRL），
-  // 按域分组恒只有一条泳道、无信息量。多域版本出现时再放开（domain 分支与域色板保留）。
+  { value: 'orderChain', label: '按根订单→大工艺→部门→任务' },
+  { value: 'resource', label: '按资源→时间顺序' },
+  { value: 'department', label: '按生产部门→资源→任务' },
   { value: 'stage', label: '按阶段' },
   { value: 'factory', label: '按工厂' },
-  { value: 'department', label: '按部门→资源' },
-  // 2026-11-03：排产员最常用的另两个视角（按订单看、按产品看）；数据已在手上（orderNo/materialCode）
   { value: 'order', label: '按订单' },
-  // 2026-11-20：v0.2 P04 组织方式①（根订单 → 大工艺 → 生产部门 → Task），三级泳道
-  { value: 'orderChain', label: '按订单链' },
   { value: 'material', label: '按物料' }
 ]
 
@@ -828,6 +1212,43 @@ function matchKeyword(t: GanttTaskDto, resourceMap: Map<number, GanttResourceDto
   return haystack.some((v) => v != null && String(v).toLowerCase().includes(kw))
 }
 
+/* ===== 订单号定位（服务端，P04 H2）=====
+ *
+ * ⚠️ 与上面那个**关键词搜索框是两件事**，页面必须分开说：
+ *   - 关键词搜索：纯前端，过滤**已加载**的那批任务（九路字段命中）；
+ *   - 订单号定位：**后端**过滤（甘特端点 `orderNo` 模糊参数），覆盖整个计划版本的任务，
+ *     被游标截断、尚未加载的行也一并算进来 ⇒ 「共 N 条」是过滤后的数。
+ *   依据：5号位 2026-11-23《九函批十件落码候提交·键名逐字清单》§一.9 键 #4
+ *     「`gantt` 补 `departmentIds`（逗号）＋`orderNo`（模糊 EXISTS 不扇出）」。
+ */
+const ganttOrderNo = ref('')
+
+/** 订单号防抖值（400ms，与任务清单面板的关键词防抖同一节奏） */
+const ganttOrderNoDebounced = ref('')
+let ganttOrderNoTimer: ReturnType<typeof setTimeout> | null = null
+watch(ganttOrderNo, () => {
+  if (ganttOrderNoTimer) clearTimeout(ganttOrderNoTimer)
+  ganttOrderNoTimer = setTimeout(() => {
+    ganttOrderNoTimer = null
+    ganttOrderNoDebounced.value = ganttOrderNo.value
+  }, 400)
+})
+
+/**
+ * 服务端定位参数的**稳定键**（部门 Id 排序 + 订单号）。
+ *
+ * 用它而不是直接 watch 两个 ref：数组/字符串每次新建都可能触发一次重取，
+ * 这里拼成字符串 ⇒ 只有**内容真的变了**才重取（store 内单飞键再兜一层）。
+ */
+const serverLocatorKey = computed(
+  () => `${(serverDepartmentIds.value ?? []).join(',')}|${ganttOrderNoDebounced.value.trim()}`
+)
+
+/** 服务端定位是否生效（用于空态与提示文案；部门筛选选了「未配置」分组时不生效） */
+const serverLocatorOn = computed(
+  () => serverDepartmentIds.value !== undefined || ganttOrderNoDebounced.value.trim() !== ''
+)
+
 /* ===== 快捷过滤（2026-11-03：主流排产系统的「只看延期 / 只看某工序」开关）=====
  *  - 「只看延期」用后端已给的 `isDelayed`（前端**不自己算**延期，延期判定归后端口径）；
  *  - 「只看工序」用后端已给的 `operationCode`；
@@ -850,6 +1271,84 @@ const availableOperations = computed<Array<{ value: string; label: string }>>(()
     .map(([code, count]) => ({ value: code, label: `${code}（${count} 条）` }))
 })
 
+/* ===== 生产部门筛选（v0.2 稿 §4 P04「按Domain、部门、资源、日期及订单定位」的「部门」）=====
+ *
+ * ⚠️ **口径与「只看工序」完全一致**：选项与过滤都发生在**本次已加载的任务**上。
+ *   工具栏右侧常驻「已加载 N 条 / 共 M 条」⇒ **不把「没筛到」说成「没有」**。
+ * - 部门口径与泳道**同源**（`deptRefOf`：任务自带部门名 → 资源行部门名 → 未配置），
+ *   避免筛出来的行在自己的泳道里找不到父行。
+ *
+ * ✅ 2026-11-29（P04 H2）：**服务端定位**已落地（5号位 2026-11-23 键名逐字清单 §一.9 键 #4）——
+ *   甘特端点补 `departmentIds`（逗号串）⇒ 所选部门**能提交服务端**（覆盖整个计划窗口，
+ *   不再只限于已加载的那批）⇒ `totalTasks`（共 M 条）随之变成**过滤后**的数。
+ *   本控件仍**保留页面内过滤**：
+ *     - 所选部门**全部带 Id** ⇒ 两层同口径（页面内那层此时是幂等的）；
+ *     - 选了「未配置部门」分组（无 Id，服务端表达不了）⇒ **不提交服务端**，只做页面内筛选
+ *       （提交了反而会把这些行筛掉、页面丢行）。
+ */
+const departmentFilter = ref<string[]>([])
+
+/**
+ * 所选部门 → **部门 Id 列表**（提交服务端 `departmentIds` 用）。
+ *
+ * 键格式（`deptRefOf` 定死）：`d<id>`=有部门 Id；`n<name>`=**没有部门 Id**的「未配置」分组。
+ * ⇒ 只要有一个选中项是 `n<name>`，就**不能**提交服务端（服务端只认 Id）⇒ 返回 undefined。
+ */
+const serverDepartmentIds = computed<number[] | undefined>(() => {
+  if (departmentFilter.value.length === 0) return undefined
+  const ids: number[] = []
+  for (const key of departmentFilter.value) {
+    if (!key.startsWith('d')) return undefined
+    const id = Number(key.slice(1))
+    if (!Number.isInteger(id)) return undefined
+    ids.push(id)
+  }
+  return ids
+})
+
+/** 部门键 → 名称缓存（服务端筛选生效后本页只加载了该部门的任务，选项若只取当前数据会塌成一个） */
+const deptLabelCache = new Map<string, string>()
+
+/** 可选生产部门清单（部门 + 当前任务条数；取自**已加载任务**，不铺全量部门空行） */
+const availableDepartments = computed<Array<{ value: string; label: string }>>(() => {
+  const map = ganttResourceMap.value
+  const counts = new Map<string, number>()
+  for (const t of ganttData.value?.tasks ?? []) {
+    const dept = deptRefOf(t, map.get(t.resourceId ?? -1))
+    deptLabelCache.set(dept.key, dept.label)
+    counts.set(dept.key, (counts.get(dept.key) ?? 0) + 1)
+  }
+  // 服务端部门筛选生效时：当前数据里只剩被选中的部门 ⇒ 选项用**见过的部门**并集，
+  // 否则用户清空筛选前再也选不到别的部门；条数是**过滤后**的数，此时不显示条数（免得误读）。
+  const serverFilterOn = serverDepartmentIds.value !== undefined
+  const keys = serverFilterOn ? [...deptLabelCache.keys()] : [...counts.keys()]
+  return keys
+    .sort((a, b) => a.localeCompare(b))
+    .map((key) => {
+      const label = deptLabelCache.get(key) ?? key
+      const c = counts.get(key)
+      return { value: key, label: serverFilterOn || c === undefined ? label : `${label}（${c} 条）` }
+    })
+})
+
+/** 本次已加载的任务条数（游标分页后前端手里的那一批） */
+const loadedTaskCount = computed(() => ganttData.value?.tasks.length ?? 0)
+
+/**
+ * 前端侧筛选是否生效（只看延期 / 工序 / 生产部门 / 关键词）。
+ *
+ * ⚠️ 这四项都发生在**已加载**的那一批任务上 ⇒ 生效时工具栏必须常驻
+ *   「命中 N 条 / 已加载 M 条」：**M > N 说明还有没加载进来的**，
+ *   **不把「没筛到」说成「没有」**（§0.2 三态：NULL/未知不得转 0）。
+ */
+const hasLocalFilter = computed(
+  () =>
+    onlyDelayed.value ||
+    operationFilter.value.length > 0 ||
+    departmentFilter.value.length > 0 ||
+    keywordKey() !== ''
+)
+
 /** 过滤后的任务（P5：受影响筛选 + 关键词搜索；AND 关系）
  *  域不再参与筛选：版本即域，域信息在版本下拉里。 */
 const filteredTasks = computed(() => {
@@ -859,6 +1358,12 @@ const filteredTasks = computed(() => {
   }
   if (operationFilter.value.length > 0) {
     tasks = tasks.filter((t) => operationFilter.value.includes(t.operationCode))
+  }
+  if (departmentFilter.value.length > 0) {
+    const map = ganttResourceMap.value
+    tasks = tasks.filter((t) =>
+      departmentFilter.value.includes(deptRefOf(t, map.get(t.resourceId ?? -1)).key)
+    )
   }
   tasks = applyImpactFilter(tasks)
   if (keywordKey()) {
@@ -936,8 +1441,23 @@ const taskListLocalRows = computed<TaskListItemDto[]>(() => {
 })
 /** 当前局部已筛数（= 表格实际渲染的行数） */
 const taskListLocalCount = computed(() => taskListLocalRows.value.length)
-/** 甘特图侧已加载条数（第三个口径：图上画出来的条数） */
-const ganttLoadedCount = computed(() => ganttData.value?.tasks?.length ?? 0)
+
+/**
+ * P05 第一屏身份三项（v0.2 P05「第一屏：真实Domain/PV/Cutoff」）。
+ *  - 域   = 当前版本所属域中文名（缺键显「未提供」）
+ *  - 版本 = 版本号（业务标识，不显内部自增 Id）
+ *  - Cutoff = 夜间计算数据截止（与 P11 同口径：后端原值直显，不做时区换算）
+ */
+const taskPaneDomainText = computed(() => {
+  const dom = scheduleStore.currentVersion?.domainKey
+  return dom ? domainLabel(dom) : '未提供'
+})
+const taskPaneVersionCodeText = computed(
+  () => scheduleStore.currentVersion?.versionCode ?? '未提供'
+)
+const currentVersionCutoffTime = computed<string | null>(
+  () => scheduleStore.currentVersion?.dataCutoffTime ?? null
+)
 
 /** 阶段选项：取「已加载甘特体 ∪ 当前页行」的去重阶段码（读面本身不给阶段字典） */
 const taskPaneStageOptions = computed<string[]>(() => {
@@ -945,6 +1465,24 @@ const taskPaneStageOptions = computed<string[]>(() => {
   for (const t of ganttData.value?.tasks ?? []) if (t.stageCode) set.add(t.stageCode)
   for (const t of taskListRows.value) if (t.stageCode) set.add(t.stageCode)
   return [...set].sort()
+})
+
+/**
+ * 工序选项：取已加载行的去重工序（工序码 + 工序名；工序名可空 ⇒ 只显编码，不猜译名）。
+ *
+ * ⚠️ 选项只反映**当前已加载**到哪些工序 —— 未加载到的工序选不到，属读面限制，不臆造。
+ */
+const taskPaneOperationOptions = computed<Array<{ value: string; label: string }>>(() => {
+  const map = new Map<string, string>()
+  for (const t of taskListRows.value) {
+    const code = t.operationCode?.trim()
+    if (!code) continue
+    const name = t.operationName?.trim()
+    if (!map.has(code)) map.set(code, name ? `${name}（${code}）` : code)
+  }
+  return [...map.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
 })
 
 /**
@@ -965,12 +1503,12 @@ const taskPaneDepartmentOptions = computed<Array<{ value: number; label: string 
     .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
 })
 
-/** APS 计划状态选项（后端原值；中文走 `TASK_STATUS_LABELS`） */
+/** APS 计划状态选项（后端原值；中文走 `TASK_STATUS_LABELS`，未知码原样透出、不归「计划中」） */
 const taskPaneStatusOptions = computed<Array<{ value: string; label: string }>>(() => {
   const set = new Set<string>()
   for (const t of taskListRows.value) if (t.status) set.add(t.status)
   return [...set]
-    .map((value) => ({ value, label: TASK_STATUS_LABELS[sanitizeStatus(value)] ?? value }))
+    .map((value) => ({ value, label: TASK_STATUS_LABELS[value as TaskStatus] ?? value }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
 })
 
@@ -986,6 +1524,7 @@ const taskPaneFilters = computed(() => ({
   to: taskPaneWindow.value.to,
   resourceIds: taskPaneResourceIds.value,
   stageCodes: taskPaneStages.value,
+  operationCodes: taskPaneOperations.value,
   departmentIds: taskPaneDepartments.value,
   keyword: taskPaneKeywordDebounced.value.trim() || undefined,
   status: taskPaneStatus.value || undefined,
@@ -1082,18 +1621,18 @@ function taskPaneVersionText(row: TaskListItemDto): string {
 }
 
 /**
- * 「锁定状态」列文案（v0.2 P05 第一屏「真实计划/锁定状态」；备案第 3 条）。
+ * 「APS计划状态」列文案（v0.2 P05「时间、数量、状态 NULL 是未知，不能转换为 0 / 待开工 / 正常」）。
  *
- * ⚠️ **与已撤除的 lockMarker 三态是两回事**：
- *   - lockMarker（EXECUTION/FIRM/FROZEN）＝ 甘特条上的锁定标记，5号位 10-31 D1-c 裁决
- *     「无落盘源、后端永不发键」⇒ 前端整块撤除；
- *   - 本列读的是**行级 `Task.IsLocked`**（A4 读面已投影）⇒ 真实列，可显示。
- * 三态渲染：true=已锁定 / false=未锁定 / 缺键=未提供（缺键不判「否」）。
+ * ⚠️ **不用 `sanitizeStatus`**：它把 null / 未知码强行归成 `PLANNED`（甘特条着色用），
+ *   放到清单里会把「没状态」显示成「计划中」= 替后端断言「正常」。
+ *   - 缺键 / 空串 → 「未提供」
+ *   - 已知码       → 中文表
+ *   - 未知码       → 原样透出（不猜中文）
  */
-function taskPaneLockText(row: TaskListItemDto): string {
-  if (row.isLocked === true) return '已锁定'
-  if (row.isLocked === false) return '未锁定'
-  return '未提供'
+function taskStatusText(row: TaskListItemDto): string {
+  const raw = row.status?.trim()
+  if (!raw) return '未提供'
+  return TASK_STATUS_LABELS[raw as TaskStatus] ?? raw
 }
 
 /* ===== 泳道（Y 轴；按 groupBy 维度动态生成） ===== */
@@ -1104,6 +1643,21 @@ interface Lane {
   textColor: string
   /** 资源名称（机型）。不上行标签，放悬停里看 */
   resourceName?: string
+  /**
+   * 泳道行的资源类别（后端 `resources[].resourceKind`）。
+   *
+   * ✅ P04 H3（2026-11-29）：设备行＝`EQUIPMENT`、人工能力槽行＝`MANUAL_SLOT`
+   *   ⇒ 悬停里人工槽行不能写「设备名称 / 设备归属部门」（槽不是设备），
+   *   设备行的文案一字不动（PL1 §一.4 已冻结「设备归属部门」）。
+   */
+  kind?: 'EQUIPMENT' | 'MANUAL_SLOT'
+  /**
+   * **设备归属部门**（`Resource.ProductionDepartmentId`，主数据）。
+   *
+   * 2026-11-25 补（PL1 §一.4：P04 甘特资源行一并裁同源错位）——泳道第三段就是它，
+   * 为免与「任务执行部门」混淆，泳道悬停里显式标注「设备归属部门」。
+   */
+  ownDeptName?: string
   /**
    * 上级泳道行 id（多级泳道用；一级泳道 = undefined ⇒ parent 取 0）。
    *
@@ -1134,9 +1688,25 @@ function isUnassignedTask(t: GanttTaskDto): boolean {
 function isLaborTask(t: GanttTaskDto): boolean {
   return t.resourceId == null && t.manualSlotId != null
 }
-/** 人工泳道 id：按**生产部门**成行（同一部门的人工槽合并；id 不嵌标签，标签可变） */
+/** 人工泳道 id：按**生产部门**成行（同一部门的人工槽合并；id 不嵌标签，标签可变）
+ *  ⚠️ 这是 P04 H3 之后的**兜底**行：人工能力槽已成资源行（身份＝负槽 Id）⇒ 正常路径走
+ *    `laborTaskLaneId`（按槽成行），这里只在取不到槽行时用。 */
 function laborLaneId(t: GanttTaskDto): string {
   return `lane-manual-${t.productionDepartmentId ?? 0}`
+}
+
+/**
+ * 人工槽任务的泳道 id（组织方式②「按资源」）。
+ *
+ * ✅ P04 H3（2026-11-29）：人工能力槽**已成资源行**（后端 `resources[]` 增 `resourceKind`，
+ *   槽行行身份＝**负槽 Id**，与设备正 Id 空间天然分隔）⇒ 人工槽**按槽成行**，
+ *   不再把整个部门的人工合成一行。
+ *   取不到槽行（槽不在本版本/本窗口的资源行里）⇒ 退回「按部门合并的人工行」（laborLaneId）。
+ */
+function laborTaskLaneId(t: GanttTaskDto, resourceMap: Map<number, GanttResourceDto>): string {
+  const slotId = t.manualSlotId
+  if (slotId != null && resourceMap.has(-slotId)) return `lane-${-slotId}`
+  return laborLaneId(t)
 }
 /** 三段式泳道标签：名称 | 工厂 | 部门（设备行与人工行同一格式） */
 function laneLabel(name: string, factory?: string | null, department?: string | null): string {
@@ -1154,18 +1724,28 @@ function laneLabel(name: string, factory?: string | null, department?: string | 
  */
 const deptFactoryName = ref(new Map<number, string>())
 async function loadDeptFactoryDict(): Promise<void> {
-  const [depts, factories] = await Promise.all([
-    departmentLookupApi.listDepartments(500),
-    domainApi.listFactories().catch(() => [] as Array<{ id: number; name: string }>)
-  ])
-  if (!depts.length) return
+  const factories = await domainApi
+    .listFactories()
+    .catch(() => [] as Array<{ id: number; name: string }>)
   const factoryById = new Map<number, string>(
     factories.map((f: { id: number; name: string }) => [f.id, f.name] as [number, string])
   )
   const map = new Map<number, string>()
-  for (const d of depts) {
-    const name = d.factoryId != null ? factoryById.get(d.factoryId) : undefined
-    if (name) map.set(d.masterId, name)
+  // ⚠️ 2026-11-24：部门 lookup 端点挂 **aps.setup.view**（SetupRuleController）——
+  //   只持排产权限的账号（车间计划员）会 403 ⇒ 无该码就**不发这个请求**，
+  //   部门→工厂改由资源行自映射兜底（见 resourceDeptFactoryName）。
+  if (!apsAuth.has('aps.setup.view')) {
+    deptFactoryName.value = map
+    return
+  }
+  try {
+    const depts = await departmentLookupApi.listDepartments(500)
+    for (const d of depts) {
+      const name = d.factoryId != null ? factoryById.get(d.factoryId) : undefined
+      if (name) map.set(d.masterId, name)
+    }
+  } catch (err) {
+    console.warn('[Gantt] 部门→工厂 lookup 取不到，改走资源行自映射', err)
   }
   deptFactoryName.value = map
 }
@@ -1253,14 +1833,16 @@ function deptRefOf(
  * 资源取值：{key, label}（组织方式③ 的第二级）
  *
  * - 设备 → `res<resourceId>`，标签「编码 名称」（与「按资源」维度同一写法）；
- * - 人工槽 → `ms`（**同部门内合并成一行**）：甘特体不带人工槽编码
- *   （`GanttTaskDto` 只有 `manualSlotId`），拆不开也起不了名 ⇒ 合并成「人工槽」一行；
+ * - 人工槽 → `ms<负槽Id>`（**按槽成行**，标签＝槽编码）：
+ *   ✅ P04 H3（2026-11-29）人工能力槽已成资源行（后端 `resources[]` 增 `resourceKind`，
+ *   槽行行身份＝**负槽 Id**）⇒ 槽编码/工序名从资源行取，不再把整个部门的人工合并成一行；
+ *   取不到槽行 ⇒ 退回 `ms`（同部门合并的「人工槽」兜底行）；
  * - 既无设备又无人工槽 → `unassigned`（实测 0 条，真出现也不静默丢）。
  */
 function resourceRefOf(
   t: GanttTaskDto,
   r: GanttResourceDto | undefined
-): { key: string; label: string; resourceName?: string } {
+): { key: string; label: string; resourceName?: string; kind?: 'MANUAL_SLOT' } {
   if (!isUnassignedTask(t)) {
     const code = r ? (resourceCodeNameParts(r)[0] ?? '') : ''
     const name = r?.resourceName?.trim() ?? ''
@@ -1271,7 +1853,24 @@ function resourceRefOf(
       : name || `资源 #${t.resourceId}`
     return { key: `res${t.resourceId}`, label, resourceName: name && name !== code ? name : '' }
   }
-  if (isLaborTask(t)) return { key: 'ms', label: '人工槽' }
+  if (isLaborTask(t)) {
+    // ✅ P04 H3：人工能力槽成资源行 ⇒ 资源子行按**槽**成行（身份＝负槽 Id）
+    const slotId = t.manualSlotId
+    if (slotId != null) {
+      const slot = ganttResourceMap.value.get(-slotId)
+      if (slot) {
+        const code = (slot.resourceCode ?? '').trim() || `人工槽 #${slotId}`
+        const name = (slot.resourceName ?? '').trim()
+        return {
+          key: `ms${-slotId}`,
+          label: code,
+          resourceName: name && name !== code ? name : '',
+          kind: 'MANUAL_SLOT'
+        }
+      }
+    }
+    return { key: 'ms', label: '人工槽', kind: 'MANUAL_SLOT' }
+  }
   return { key: 'unassigned', label: '未分配资源' }
 }
 
@@ -1322,6 +1921,11 @@ const lanes = computed<Lane[]>(() => {
     for (const t of data.tasks) {
       if (t.resourceId != null && t.resourceId !== UNASSIGNED_RESOURCE_ID) {
         loadedResourceIds.add(t.resourceId)
+      } else if (isLaborTask(t) && t.manualSlotId != null) {
+        // ✅ P04 H3（2026-11-29）：人工能力槽**已成资源行**（后端 `resources[]` 增 `resourceKind`，
+        //   槽行行身份＝**负槽 Id**，与设备正 Id 空间天然分隔）⇒ 人工槽按**槽**成行，
+        //   不再把整个部门的人工合成一行（部门合并行只留作「取不到槽行」时的兜底）。
+        loadedResourceIds.add(-t.manualSlotId)
       }
     }
     const rows: Lane[] = data.resources
@@ -1331,17 +1935,29 @@ const lanes = computed<Lane[]>(() => {
         // 写在行标签里只占宽度、把工厂/部门挤成半截 ⇒ 名称移到悬停
         const identity = resourceCodeNameParts(r)[0] ?? ''
         const name = (r.resourceName ?? '').trim()
+        // 人工槽行**没有工厂**（槽挂部门，非设备域事实 ⇒ 后端 FactoryName 恒 null），
+        //   工厂段取「部门→工厂」字典（与人工行同一取法），取不到就显「—」（不伪造）
+        const factory =
+          r.resourceKind === 'MANUAL_SLOT'
+            ? deptFactoryName.value.get(r.productionDepartmentId ?? 0) || null
+            : r.factoryName
         return {
           id: `lane-${r.resourceId}`,
-          label: laneLabel(identity, r.factoryName, r.productionDepartmentName),
+          label: laneLabel(identity, factory, r.productionDepartmentName),
           color: '#e2e8f0',
           textColor: '#1e293b',
-          resourceName: name && name !== identity ? name : ''
+          resourceName: name && name !== identity ? name : '',
+          // P04 H3：设备行 / 人工槽行分别标注（槽不是设备 ⇒ 悬停文案不同）
+          kind: r.resourceKind === 'MANUAL_SLOT' ? 'MANUAL_SLOT' : 'EQUIPMENT',
+          // PL1 §一.4：泳道第三段是**设备归属部门** ⇒ 悬停里显式标注，避免与任务执行部门混淆
+          ownDeptName: r.productionDepartmentName ?? ''
         }
       })
-    // 人工槽任务（无设备）按生产部门成行：
+    // 人工槽任务（无设备）：**按槽成行**（槽行已在上面的 rows 里）⇒
+    //   这里只收「**取不到槽行**」的人工任务，按生产部门合并成兜底行。
     //   实测无设备任务全部挂 manualSlotId（1 天窗口 7,199 条 / 38 个部门）⇒「未分配资源」是错标。
     //   人工行与设备行一起按任务流首现序排（见函数末尾），不再固定置顶。
+    const slotRowIds = new Set(data.resources.map((r) => r.resourceId))
     const laborByDept = new Map<number, { dept: string; factory: string }>()
     let hasTrueUnassigned = false
     for (const t of data.tasks) {
@@ -1350,6 +1966,7 @@ const lanes = computed<Lane[]>(() => {
         hasTrueUnassigned = true
         continue
       }
+      if (t.manualSlotId != null && slotRowIds.has(-t.manualSlotId)) continue
       const deptId = t.productionDepartmentId ?? 0
       if (!laborByDept.has(deptId)) {
         const dept = t.departmentName?.trim() || ''
@@ -1376,10 +1993,14 @@ const lanes = computed<Lane[]>(() => {
     // 后端已改按计划开始时刻穿插（5号位 2026-11-06 裁决），再置顶人工就与任务流错位。
     // 只排**显示行序**，不动任务流：任务条仍按后端返回序追加，不本地重排。
     const firstSeenOrder = new Map<string, number>()
+    const resourceRowsMap = new Map<number, GanttResourceDto>(
+      data.resources.map((r) => [r.resourceId, r])
+    )
     data.tasks.forEach((t: GanttTaskDto, i: number) => {
+      // ⚠️ 与 `getTaskGroupKey` 同源：人工槽按**槽**成行（P04 H3），取不到槽行才退回部门合并行
       const id = isUnassignedTask(t)
         ? isLaborTask(t)
-          ? laborLaneId(t)
+          ? laborTaskLaneId(t, resourceRowsMap)
           : UNASSIGNED_LANE_ID
         : `lane-${t.resourceId}`
       if (!firstSeenOrder.has(id)) firstSeenOrder.set(id, i)
@@ -1455,7 +2076,13 @@ const lanes = computed<Lane[]>(() => {
     //   ⚠️ 只列**已加载任务里出现过**的部门与资源（与「按资源」维度同一取法，不铺全量资源空行）。
     const byDept = new Map<
       string,
-      { label: string; subs: Map<string, { label: string; count: number; resourceName?: string }> }
+      {
+        label: string
+        subs: Map<
+          string,
+          { label: string; count: number; resourceName?: string; kind?: 'MANUAL_SLOT' }
+        >
+      }
     >()
     for (const t of tasks) {
       const r = resourceMap.get(t.resourceId ?? -1)
@@ -1468,7 +2095,7 @@ const lanes = computed<Lane[]>(() => {
       }
       let s = d.subs.get(sub.key)
       if (!s) {
-        s = { label: sub.label, count: 0, resourceName: sub.resourceName }
+        s = { label: sub.label, count: 0, resourceName: sub.resourceName, kind: sub.kind }
         d.subs.set(sub.key, s)
       }
       s.count++
@@ -1491,7 +2118,8 @@ const lanes = computed<Lane[]>(() => {
           label: `${s.label}（${s.count} 条）`,
           color: '#e2e8f0',
           textColor: '#1e293b',
-          resourceName: s.resourceName
+          resourceName: s.resourceName,
+          kind: s.kind
         })
       }
     }
@@ -1501,11 +2129,14 @@ const lanes = computed<Lane[]>(() => {
   if (groupBy.value === 'orderChain') {
     // 组织方式①（v0.2 P04）：**根订单 → 大工艺 → 生产部门 → Task** 三级泳道。
     //   回答「这一订单按什么工艺时间接续」；大工艺名走冻结文档 StageDict（`stageLabelOf`）。
-    //   ⚠️ 共享 Task 的跨订单份额在 P06 详情里逐行给（`shares[]`），本泳道不猜份额归属。
+    //   共享 Task：一条工序**只画一条**（不按共担订单各画一遍 ⇒ 不重复占资源），
+    //   份额在悬停卡逐行给（`taskShare`），本泳道行名再标「共担 N 条」提示这里有跨订单工序。
     const orders = new Map<
       string,
       {
         stages: Map<string, { label: string; depts: Map<string, { label: string; count: number }> }>
+        /** 本订单下**由多个订单共担**的工序条数 */
+        sharedCount: number
       }
     >()
     for (const t of tasks) {
@@ -1513,9 +2144,10 @@ const lanes = computed<Lane[]>(() => {
       const p = orderChainParts(t, r)
       let o = orders.get(p.orderKey)
       if (!o) {
-        o = { stages: new Map() }
+        o = { stages: new Map(), sharedCount: 0 }
         orders.set(p.orderKey, o)
       }
+      if (t.taskShare && t.taskShare.length > 1) o.sharedCount++
       let s = o.stages.get(p.stageKey)
       if (!s) {
         s = { label: p.stageLabel, depts: new Map() }
@@ -1537,7 +2169,9 @@ const lanes = computed<Lane[]>(() => {
       )
       rows.push({
         id: orderId,
-        label: `${orderKey}（${orderCount} 条）`,
+        label: `${orderKey}（${orderCount} 条${
+          o.sharedCount > 0 ? ` · 共担 ${o.sharedCount} 条` : ''
+        }）`,
         color: '#e2e8f0',
         textColor: '#1e293b'
       })
@@ -1869,8 +2503,20 @@ function getTaskGroupKey(task: GanttTaskDto, resourceMap: Map<number, GanttResou
     case 'resource':
     default:
       if (!isUnassignedTask(task)) return `lane-${task.resourceId}`
-      return isLaborTask(task) ? laborLaneId(task) : UNASSIGNED_LANE_ID
+      return isLaborTask(task) ? laborTaskLaneId(task, resourceMap) : UNASSIGNED_LANE_ID
   }
+}
+
+/**
+ * 一行订单份额的文本（v0.2 稿 §4 P04 视图①「共享Task的跨订单份额须正确解释」）。
+ *
+ * ⚠️ `shareRatio` 口径＝**同任务内归一**（5号位 2026-10-31 A2：ShareQty / Σ 同任务份额），
+ *   不是「除以任务数量」⇒ 展示按 0–1 换算成百分比；缺键就只给数量，不推算。
+ */
+function shareLineText(s: TaskShareLine, uom?: string): string {
+  const qty = s.shareQty != null ? `${s.shareQty}${uom ? ` ${uom}` : ''}` : '份额数量未提供'
+  const ratio = s.shareRatio != null ? `${Math.round(s.shareRatio * 100)}%` : ''
+  return ratio ? `${s.orderNo}：${qty}（${ratio}）` : `${s.orderNo}：${qty}`
 }
 
 /**
@@ -1886,13 +2532,31 @@ function buildTooltipLines(t: GanttTaskDto, resource: GanttResourceDto | undefin
   lines.push(`任务：${t.taskNo}`)
   if (t.mtS_InstructionNo) lines.push(`生产指示号：${t.mtS_InstructionNo}`)
   if (t.orderNo) lines.push(`订单：${t.orderNo}`)
+  // 共享 Task 的跨订单份额（v0.2 稿 §4 P04 视图①「共享Task的跨订单份额须正确解释，不重复占资源」）：
+  //   ⚠️ **`taskShare` 缺键 = 后端未下发**，不是「本任务只有一个订单」——不写占位句，不替后端断言。
+  //   有值才逐行给（订单号 + 份额数量 + 占比）；占比缺键只给数量，不猜。
+  const share = t.taskShare
+  if (share && share.length > 0) {
+    if (share.length === 1) {
+      lines.push(`订单份额：${shareLineText(share[0], t.uom)}`)
+    } else {
+      lines.push(`订单份额：本工序由 ${share.length} 个订单共担`)
+      for (const s of share) lines.push(`  · ${shareLineText(s, t.uom)}`)
+    }
+  }
   // 大工艺（2026-11-20 补；A3 悬停卡补项）：中文名走**全站唯一**字典 `stageLabelOf`
   //   （冻结文档 07 §1.9 StageDict；未收录码原样透出，不臆造中文名）。
   if (t.stageCode) lines.push(`大工艺：${stageLabelOf(t.stageCode)}`)
   // 部门（2026-11-20 补；A3）：任务自带部门名 → 资源行上的部门名 → 都没有就不显示这一行
   //   （不写「未提供」占位：悬停卡是给现场看的说明，多一行空话反而挤）。
-  const deptName = t.departmentName?.trim() || resource?.productionDepartmentName?.trim()
-  if (deptName) lines.push(`部门：${deptName}`)
+  // ⚠️ 2026-11-25（PL1 §一.4 裁「两列都出」）：这两个是两个**不同事实**，拆开标注：
+  //   · 任务执行部门＝`Task.ProductionDepartmentId`（这批活是谁的；业务范围也按它判定）；
+  //   · 设备归属部门＝`Resource.ProductionDepartmentId`（这台设备归谁管；主数据固定）。
+  //   二者可能不同（如 722-16 归 720HL、当日跑 722HL 的活）⇒ 只有二者不同时才补设备归属部门行。
+  const execDeptName = t.departmentName?.trim()
+  const ownDeptName = resource?.productionDepartmentName?.trim()
+  if (execDeptName) lines.push(`任务执行部门：${execDeptName}`)
+  if (ownDeptName && ownDeptName !== execDeptName) lines.push(`设备归属部门：${ownDeptName}`)
   if (t.materialName) {
     lines.push(`物料：${t.materialName}${t.materialCode ? `（${t.materialCode}）` : ''}`)
   }
@@ -1905,7 +2569,10 @@ function buildTooltipLines(t: GanttTaskDto, resource: GanttResourceDto | undefin
       resource?.resourceCode ||
       resource?.resourceName ||
       // 无设备但挂人工槽 ⇒ 人工作业，不是「未分配」
-      (t.manualSlotId != null ? '人工' : '未分配')
+      // ✅ P04 H3：人工槽已成资源行 ⇒ 显**槽编码**（甘特体带 manualSlotCode / 槽行带 resourceCode）
+      (t.manualSlotId != null
+        ? `人工槽 ${t.manualSlotCode ?? ''}`.trim() || '人工'
+        : '未分配')
     }`
   )
   lines.push(`工序：${t.operationCode}（第 ${t.operationSeq} 道）`)
@@ -2030,7 +2697,18 @@ const dhxTasks = computed<DhxGanttTask[]>(() => {
       tooltipLines: [
         `维度：${GROUP_BY_OPTIONS.find((o) => o.value === groupBy.value)?.label ?? groupBy.value}`,
         `泳道：${lane.label}`,
-        ...(lane.resourceName ? [`设备名称：${lane.resourceName}`] : []),
+        // P04 H3：人工槽行不是设备 ⇒ 悬停写「人工槽 / 所属部门」；设备行文案一字不动
+        ...(lane.resourceName
+          ? [lane.kind === 'MANUAL_SLOT' ? `人工槽：${lane.resourceName}` : `设备名称：${lane.resourceName}`]
+          : []),
+        // PL1 §一.4（2026-11-25）：泳道第三段的部门是**设备归属部门**，与任务执行部门分列标注
+        ...(lane.ownDeptName
+          ? [
+              lane.kind === 'MANUAL_SLOT'
+                ? `所属部门：${lane.ownDeptName}`
+                : `设备归属部门：${lane.ownDeptName}`
+            ]
+          : []),
         laneTasks.length && spanStart && spanEnd
           ? `占用：${formatDate(spanStart)} ~ ${formatDate(spanEnd)}`
           : '占用：当前时间窗内无任务',
@@ -2085,7 +2763,6 @@ const dhxTasks = computed<DhxGanttTask[]>(() => {
       isCritical: !!t.isCriticalPath,
       laneName: resource?.resourceName,
       domainKey: t.domainKey,
-      shareCount: t.taskShare?.length ?? 1,
       // U14 跨 Domain 阻挡字段不再往下传（B4 展示位已撤；DhxGantt 侧本就未消费该字段）
       // 任务号标签：一律写在条内（条宽不足由组件省略号截断）
       barLabel: barLabelOf(t),
@@ -2371,11 +3048,28 @@ const loadRateKeyword = ref('')
 /**
  * 部门筛选（2026-11-20 补；F1：5号位 r14322 起负荷行带部门三列）。
  *
+ * ⚠️ 2026-11-25（PL1 裁「两列都出」）：本筛选按**设备归属部门**（行上 `departmentCode`）收窄；
+ *   任务执行部门另有一个筛选（见 `loadRateExecDeptFilter`）⇒ 页面上两个下拉分开标注，不混。
+ *
  * v0.2 P12「按 Domain→生产部门→设备资源→单个日期 查询、展示」⇒ 部门可筛。
  * 纯前端过滤（同一批行内筛选），**不重发请求**。
  */
 const loadRateDeptFilter = ref('')
-/** 部门下拉选项（取自当前窗口的行；列表不显示内部 Id ⇒ 用部门名/编码） */
+/**
+ * 任务执行部门筛选（2026-11-25 补；PL1 两列都出 + PL2 甲多值投影）。
+ *
+ * 候选源＝当前窗口各行 `executingDepartments[]` 的去重并集（读面只给行内投影、不给部门字典）。
+ * 命中语义：**一行含任一匹配的执行部门即入选**（一行可能跨多个执行部门 ⇒ 取「任一命中」）。
+ */
+const loadRateExecDeptFilter = ref('')
+/**
+ * 日期筛选（2026-11-23 补；v0.2 P12「可按日期/设备/部门查询」）。
+ *
+ * 行 = 设备×业务日（当前窗口内）；这里按 `businessDate` 在**同一批行内**收窄（与设备关键词/部门
+ * 同法：纯前端过滤、不重发请求）。空 = 不限。取窗口外的日期 ⇒ 0 行（计数照实，不伪造）。
+ */
+const loadRateDateFilter = ref('')
+/** 设备归属部门下拉选项（取自当前窗口的行；列表不显示内部 Id ⇒ 用部门名/编码） */
 const loadRateDeptOptions = computed(() => {
   const map = new Map<string, string>()
   for (const r of loadRateRows.value) {
@@ -2387,11 +3081,32 @@ const loadRateDeptOptions = computed(() => {
     .map(([value, label]) => ({ value, label }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'))
 })
+/** 任务执行部门下拉选项（PL2 甲多值投影的去重并集） */
+const loadRateExecDeptOptions = computed(() => {
+  const map = new Map<string, string>()
+  for (const r of loadRateRows.value) {
+    for (const d of r.executingDepartments ?? []) {
+      const key = d.departmentCode || d.departmentName || ''
+      if (!key) continue
+      map.set(key, d.departmentName || d.departmentCode || key)
+    }
+  }
+  return [...map.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'))
+})
 const loadRateFiltered = computed(() => {
   const kw = loadRateKeyword.value.trim().toLowerCase()
   const dept = loadRateDeptFilter.value
+  const execDept = loadRateExecDeptFilter.value
+  const date = loadRateDateFilter.value
   return loadRateRows.value.filter((r) => {
     if (dept && (r.departmentCode || r.departmentName || '') !== dept) return false
+    if (execDept) {
+      const list = r.executingDepartments ?? []
+      if (!list.some((d) => (d.departmentCode || d.departmentName || '') === execDept)) return false
+    }
+    if (date && String(r.businessDate).slice(0, 10) !== date) return false
     if (!kw) return true
     return `${r.resourceCode ?? ''} ${r.resourceName ?? ''} ${r.resourceId}`
       .toLowerCase()
@@ -2408,9 +3123,12 @@ const loadRatePaged = computed(() => {
   const start = (loadRatePage.value - 1) * LOAD_RATE_PAGE_SIZE
   return loadRateFiltered.value.slice(start, start + LOAD_RATE_PAGE_SIZE)
 })
-watch([loadRateKeyword, () => loadRateRows.value.length], () => {
-  loadRatePage.value = 1
-})
+watch(
+  [loadRateKeyword, loadRateDeptFilter, loadRateDateFilter, () => loadRateRows.value.length],
+  () => {
+    loadRatePage.value = 1
+  }
+)
 
 /** ①日历负荷率：**不适用 / 未判定 都不是 0**；0% 是「有可用小时、当日无排产」的明确零 */
 function loadRateCalendarText(row: ResourceLoadRowDto): string {
@@ -2464,8 +3182,58 @@ function loadRateResourceText(row: ResourceLoadRowDto): string {
 }
 
 /** 部门显示名（2026-11-20；F1：缺键＝该设备无归属部门 ⇒ 显「未提供」） */
+/**
+ * 授权部门码集合（`/api/auth/me` 的 `departments`；**空 = 该维未配置 ⇒ 不标注**）。
+ *
+ * ⚠️ 2026-11-24：P12 负荷行的「部门」取的是**设备归属部门**（Resource→ProductionDepartment），
+ *   而业务范围按**任务执行部门**（`Task.ProductionDepartmentId`）判定 ⇒ 会出现
+ *   「设备归属部门不在授权范围、但它跑的是你部门的活」的行 ⇒ 显式标注，避免被误读成越权。
+ */
+const authorizedDeptCodes = computed(() => {
+  const codes = apsAuth.dataScope.departmentCodes ?? []
+  return new Set(codes.map((c: string) => (c ?? '').trim().toUpperCase()).filter(Boolean))
+})
+
+/** 非授权设备归属部门的标注后缀（授权维未配 / 取不到部门码 ⇒ 空串＝不标注） */
+function deptScopeNote(departmentCode?: string | null): string {
+  const code = (departmentCode ?? '').trim().toUpperCase()
+  if (!code || authorizedDeptCodes.value.size === 0) return ''
+  if (authorizedDeptCodes.value.has(code)) return ''
+  return '（设备归属部门，不在你的授权范围）'
+}
+
 function loadRateDeptText(row: ResourceLoadRowDto): string {
-  return row.departmentName || row.departmentCode || '未提供'
+  const name = row.departmentName || row.departmentCode || '未提供'
+  return `${name}${deptScopeNote(row.departmentCode)}`
+}
+
+/**
+ * 任务执行部门文案（2026-11-25 补；PL1 另立列 + PL2 甲 多值投影）。
+ *
+ * ⚠️ 与 `loadRateDeptText`（**设备归属部门**）是**两个不同事实**，页面上分列展示：
+ *   - 设备归属部门＝`Resource.ProductionDepartmentId`（主数据，回答「这台设备归谁管」）；
+ *   - 任务执行部门＝`Task.ProductionDepartmentId`（排产事实，回答「这批活是谁的」）。
+ *   例：722-16 归 720HL、当日跑 722HL 的活 ⇒ 两列不同。
+ * - 多值用「、」连接（后端已按任务数降序）；
+ * - 空数组 + 当日有任务 ⇒ 「未提供」（读面未投影该键）；
+ * - 空数组 + 当日无任务 ⇒ 「当日无排产」（真实状态，不是缺源）。
+ */
+function loadRateExecDeptText(row: ResourceLoadRowDto): string {
+  const list = row.executingDepartments ?? []
+  if (!list.length) return (row.taskCount ?? 0) > 0 ? '未提供' : '当日无排产'
+  return list.map((d) => d.departmentName || d.departmentCode || '未提供').join('、')
+}
+
+/** 任务执行部门悬停全文（多值时给全，不截断） */
+function loadRateExecDeptTitle(row: ResourceLoadRowDto): string {
+  const list = row.executingDepartments ?? []
+  if (!list.length) return ''
+  return list
+    .map(
+      (d) =>
+        `${d.departmentName || d.departmentCode || '未提供'}（${d.departmentCode ?? '无编码'}）`
+    )
+    .join('\n')
 }
 
 /** 部门级汇总一行（F1） */
@@ -2615,6 +3383,42 @@ const mesKeyword = ref('')
 const mesPiNo = ref('')
 const mesWorkOrderNo = ref('')
 const mesDispatchStatus = ref('')
+/** 阶段 / 生产部门筛选（v0.2 §4.11.3「查询：…生产部门…Stage/工序…」；后端已支持 `stageCodes`/`departmentCodes`） */
+const mesStages = ref<string[]>([])
+const mesDepartments = ref<string[]>([])
+/**
+ * MES 工单状态多选（四词表；2026-11-29 补，5号位 11-23 键面清单 §一.10「P11 H3 筛选」）。
+ *
+ * ⚠️ 批内**任一工单**命中即入选（不是「全部工单都要命中」）。
+ */
+const mesWorkOrderStatuses = ref<string[]>([])
+/**
+ * 设备多选（2026-11-29 补，同上：`resourceIds` = 设备 Id 逗号串）。
+ *
+ * ⚠️ 生效时**人工槽行整侧退出**（设备过滤器不误显人工行）⇒ 选项只列**设备**
+ *   （`resourceKind === 'EQUIPMENT'`），人工槽不进这个筛选。
+ * 选项取**本页甘特体已见过的设备**（MES 读面不给设备字典，同「取已加载行去重」口径）。
+ */
+const mesDeviceIds = ref<number[]>([])
+/** 可选设备（编码 + 名称；列表不显示内部 Id） */
+const mesDeviceOptions = computed(() =>
+  knownResources.value
+    .filter((r) => r.resourceKind === 'EQUIPMENT')
+    .map((r) => ({ id: r.resourceId, label: resourceCodeNameParts(r).join(' ') }))
+)
+
+/** 阶段选项：取已加载批行的去重 `stageCode`（读面不给字典 ⇒ 与 P05 同法，只反映已加载到的阶段） */
+const mesStageOptions = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const r of mesStore.rows) if (r.stageCode) set.add(r.stageCode)
+  return [...set].sort()
+})
+/** 生产部门选项：取已加载批行的去重 `deptCode`（读面只给部门码，不给部门名） */
+const mesDepartmentOptions = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const r of mesStore.rows) if (r.deptCode) set.add(r.deptCode)
+  return [...set].sort()
+})
 
 /** 计划窗（与甘特时间轴同窗同源；`to` 为右开轴末端） */
 const mesWindow = computed(() => ({ from: dateRange.value.from, to: dateRange.value.to }))
@@ -2664,7 +3468,11 @@ function applyMesFilter(): void {
     keyword: mesKeyword.value.trim(),
     piNo: mesPiNo.value.trim(),
     workOrderNo: mesWorkOrderNo.value.trim(),
-    dispatchStatus: mesDispatchStatus.value
+    dispatchStatus: mesDispatchStatus.value,
+    stageCodes: mesStages.value.join(','),
+    departmentCodes: mesDepartments.value.join(','),
+    workOrderStatuses: mesWorkOrderStatuses.value.join(','),
+    resourceIds: mesDeviceIds.value.join(',')
   })
   loadMesStatus()
 }
@@ -2781,6 +3589,13 @@ let taskDetailAbort: AbortController | null = null
 /** A5 行（服务端读面）；A5 不可读时整块不渲染，不拿甘特体顶替 */
 const detailRow = computed<TaskListItemDto | null>(() => taskDetail.value?.task ?? null)
 
+/** P06 计划状态是否「已知码」（决定用有色标签还是中性原码标签；缺键/空串 → 未提供） */
+const detailStatusKnown = computed(
+  () =>
+    !!detailRow.value?.status &&
+    TASK_STATUS_LABELS[detailRow.value.status as TaskStatus] !== undefined
+)
+
 /** 排程域：A5 顶层优先，甘特体兜底（两个读面都有该字段） */
 const detailDomainKey = computed<string | null>(
   () => taskDetail.value?.domainKey ?? selectedTask.value?.domainKey ?? null
@@ -2801,6 +3616,74 @@ const detailVersionStatus = computed<PlanVersionStatus | null>(
   () => taskDetail.value?.planVersionStatus ?? null
 )
 const detailDataCutoffTime = computed<string | null>(() => taskDetail.value?.dataCutoffTime ?? null)
+
+/**
+ * P06 H4 Run 身份（5号位-2026-11-23《键名逐字清单》§一.9 键 #9）
+ *
+ * ⚠️ **无源 Run ⇒ 三键整键省略** ⇒ 显「未提供」，
+ *   **禁拿计划版本号顶替 Run**（PV 不再是 Run 的唯一代理）。
+ */
+const detailSourceRunText = computed<string | null>(() => {
+  const id = taskDetail.value?.sourceRunId
+  return id != null ? `Run #${id}` : null
+})
+const detailRunTypeText = computed<string | null>(() => {
+  const t = taskDetail.value?.sourceRunType
+  if (!t) return null
+  return RUN_TYPE_LABEL[t as RunType] ?? t
+})
+const detailRunTriggerText = computed<string | null>(() => {
+  const b = taskDetail.value?.runTriggeredBy
+  return b ? triggerSourceLabel(b) : null
+})
+
+/**
+ * P06 H3 MES 实际执行（键名清单 §一.9 键 #8）：**逐项独立三态**
+ *
+ * ⚠️ `mesReported=false` ＝ 该运行有效但**报工数为零** ⇒ 各量**未判定**，
+ *   **不等于「未开工」**（UI-22：下发态 ≠ 执行态）。
+ * ⚠️ `mesReported` 整键省略 ＝ **无源运行未提供** ⇒ 各量「未提供」（不是「未报工」）。
+ * ⚠️ `mesWorkOrderStatus` 缺键 ⇒ 「未提供」，**不拿 `mesDispatchStatus`（下发态）冒充**。
+ */
+const detailMesRows = computed(() => {
+  const d = taskDetail.value
+  if (!d) return []
+  const reported = d.mesReported
+  const qty = (v: number | null | undefined): string => {
+    if (reported === false) return '未判定'
+    if (reported !== true) return '未提供'
+    return v == null ? '未提供' : String(v)
+  }
+  return [
+    {
+      label: 'MES 工单状态',
+      value: d.mesWorkOrderStatus
+        ? mesWorkOrderStatusLabel(d.mesWorkOrderStatus)
+        : '未提供（后端未投影工单状态）'
+    },
+    {
+      label: '报工状态',
+      value:
+        reported === true
+          ? '有报工'
+          : reported === false
+            ? '本次运行无报工（未判定，不等于未开工）'
+            : '未提供（无源运行未提供）'
+    },
+    { label: '报工计划量', value: qty(d.mesPlannedQtyReported) },
+    { label: '报工良品量', value: qty(d.mesGoodQty) },
+    { label: '报工报废量', value: qty(d.mesScrapQty) },
+    { label: '报工返工量', value: qty(d.mesReworkQty) },
+    { label: '剩余量', value: qty(d.mesRemainingQty) },
+    {
+      label: '最近报工时间',
+      value:
+        reported === true && d.mesLastReportTime
+          ? formatLocalDateTimeSec(d.mesLastReportTime)
+          : '未提供'
+    }
+  ]
+})
 
 function detailErrorText(err: unknown): string {
   const msg = (err as { message?: string } | null)?.message
@@ -3098,7 +3981,13 @@ const versionTotalTasks = computed(
   () => versions.value.find((v) => v.id === currentVersionId.value)?.totalTasks ?? null
 )
 
-type EmptyKind = 'scope-denied' | 'version-missing' | 'no-tasks' | 'window-empty' | null
+type EmptyKind =
+  | 'scope-denied'
+  | 'version-missing'
+  | 'no-tasks'
+  | 'window-empty'
+  | 'filter-empty'
+  | null
 const emptyKind = computed<EmptyKind>(() => {
   if (loading.value || error.value) return null
   const d = ganttData.value
@@ -3106,6 +3995,9 @@ const emptyKind = computed<EmptyKind>(() => {
   if (!d.isEmpty && d.tasks.length > 0) return null
   if (d.scopeDenied) return 'scope-denied'
   if (d.versionExists === false || !d.versionCode) return 'version-missing'
+  // ⚠️ P04 H2：服务端定位（部门/订单号）生效时，空是**被筛掉了**，不是「窗口空」——
+  //   两者给的建议完全不同（放宽筛选 vs 换时间窗），不能混说。
+  if (d.totalTasks === 0 && serverLocatorOn.value) return 'filter-empty'
   // 5号位 2026-10-29 起带过滤口径 `totalTasks`：窗口内 0 条但版本有任务 ⇒ 是「窗口空」不是「版本空」
   if (d.totalTasks === 0 && (versionTotalTasks.value ?? 0) > 0) return 'window-empty'
   return 'no-tasks'
@@ -3127,6 +4019,10 @@ const EMPTY_TEXT = computed<Record<Exclude<EmptyKind, null>, { title: string; hi
     'window-empty': {
       title: '当前时间范围没有排程任务',
       hint: `该版本共 ${versionTotalTasks.value ?? 0} 条任务，当前时间窗（${windowLabel.value}）内没有任务。`
+    },
+    'filter-empty': {
+      title: '当前筛选条件下没有排程任务',
+      hint: '服务端已按所选生产部门 / 订单号筛选，当前时间窗内没有匹配的任务（放宽筛选再试）。'
     }
   })
 )
@@ -3258,19 +4154,76 @@ function loadMoreGantt(): void {
   void scheduleStore.loadMore()
 }
 
+/* ===== 深链接入参（P03 → P04；2026-11-30 增）=====
+ *
+ * 依据 稿 v0.2 §4 P03「深层节点检索」＋ §P04「甘特图」：从订单结构页跳到甘特时
+ *   要**带着上下文**过去（哪一版、哪一个大工艺），否则用户落地看到的是「默认那一版的全部」。
+ *
+ * - `?planVersionId=`：切到那一版（**只在可见版本列表里才切** ⇒ 不在就不动，不静默看别的版本）
+ * - `?stageCode=`：预置 P05「任务清单」的**阶段筛选**（服务端 `stageCodes`）
+ *   ⇒ 阶段筛选在本页只有这一个落点（甘特图本体没有阶段筛选控件）⇒ 落到「任务清单」页签。
+ */
+const incomingVersionId = computed<number | null>(() => {
+  const raw = route.query.planVersionId
+  const s = Array.isArray(raw) ? raw[0] : raw
+  if (!s) return null
+  const n = Number(s)
+  return Number.isFinite(n) && n > 0 ? n : null
+})
+
+/** 深链带来的大工艺码（P03 的 Stage 表跳过来时带） */
+const incomingStageCode = computed<string>(() => {
+  const raw = route.query.stageCode
+  const s = Array.isArray(raw) ? raw[0] : raw
+  return typeof s === 'string' ? s.trim() : ''
+})
+
+/**
+ * 深链带来的版本在**可见版本列表**里找不到（超出列表上限 / 不在授权范围）时如实说明，
+ * 不静默改看别的版本（与 P08「运行页带来的版本不在可见列表里」同一口径）。
+ */
+const incomingVersionMissing = computed(
+  () =>
+    incomingVersionId.value != null &&
+    !versions.value.some((v: PlanVersionSummaryDto) => v.id === incomingVersionId.value)
+)
+
 /* ===== 加载 =====
  * 2026-10-27 用户要求撤掉工具栏的「刷新」按钮：它会走 loadVersions()，
  * 而 loadVersions() 会把选中版本重置成「第一个 ACTIVE 版本」⇒ 手选的版本被冲掉。
  * 数据更新仍有两条路径：切版本下拉（拉该版本甘特）、整页重载。
  */
 async function refresh() {
-  // 部门→工厂字典：与甘特取数并行，不阻塞首屏；拿到后人工泳道标签自行补全工厂段
-  void loadDeptFactoryDict()
   // P0：先加载用户信息（决定按钮可见性 Section 18 角色门控）
   if (!apsAuth.userInfo) {
     await apsAuth.loadUserInfo()
   }
+  // 深链带来的**大工艺**：预置 P05 阶段筛选（服务端 `stageCodes`）+ 落到「任务清单」页签
+  // ⚠️ 阶段筛选在本页只有 P05 这一个落点（甘特图本体没有阶段筛选控件）
+  //   ⇒ 先设筛选再切页签，取数才带上这个阶段
+  const urlStage = incomingStageCode.value
+  if (urlStage) {
+    taskPaneStages.value = [urlStage]
+    viewTab.value = 'tasks'
+  }
+  // 页签按角色白名单显隐（2026-11-25）⇒ 首屏别停在不可见页签：
+  // 默认是「甘特图」，无该页签权（生产部门员工等）⇒ 退到「任务清单」。
+  if (!isTabVisible(viewTab.value)) viewTab.value = fallbackTab()
+  // 部门→工厂字典：与甘特取数并行，不阻塞首屏；拿到后人工泳道标签自行补全工厂段
+  // ⚠️ 2026-11-24：判权限码（aps.setup.view）要用 userInfo ⇒ 必须排在 loadUserInfo 之后
+  void loadDeptFactoryDict()
   await scheduleStore.loadVersions()
+  // 深链带来的**版本**：loadVersions() 会把选中版本重置成「第一个 ACTIVE 版本」⇒ 这里改回来。
+  // ⚠️ **只在可见版本列表里才切**：不在（超上限 / 不在授权范围）就保持默认版，
+  //   并由 `incomingVersionMissing` 如实提示，不静默看别的版本。
+  const urlVersionId = incomingVersionId.value
+  if (
+    urlVersionId != null &&
+    urlVersionId !== scheduleStore.currentVersionId &&
+    versions.value.some((v: PlanVersionSummaryDto) => v.id === urlVersionId)
+  ) {
+    await scheduleStore.selectVersion(urlVersionId, currentGanttWindow())
+  }
   if (scheduleStore.currentVersionId !== null) {
     await scheduleStore.loadCurrent(currentGanttWindow())
     // 负荷带与甘特本体是两个端点、两条独立取数链（store 内各自单飞/可中止）
@@ -3288,6 +4241,15 @@ watch(currentVersionId, (id) => {
   // ⚠️ 切版本必须**清掉资源多选**：resourceIds 直接发给后端，新版本没有这些资源 ⇒ 后端回 0 条。
   //   （排程域筛选已于 2026-11-04 撤销，不再需要清理；域信息在版本下拉里。）
   selectedResourceIds.value = []
+  // ⚠️ P04 H2 同理：服务端定位参数（部门 Id / 订单号）也直接发给后端 ⇒ 新版本没有这些部门/订单
+  //   ⇒ 一并清掉（否则切版本后甘特恒空）。清完再取数，取数用的就是清空后的窗口。
+  departmentFilter.value = []
+  ganttOrderNo.value = ''
+  ganttOrderNoDebounced.value = ''
+  if (ganttOrderNoTimer) {
+    clearTimeout(ganttOrderNoTimer)
+    ganttOrderNoTimer = null
+  }
   void scheduleStore.loadCurrent(currentGanttWindow())
   void scheduleStore.loadBuckets(currentBucketWindow())
   loadLoadRate()
@@ -3311,6 +4273,19 @@ watch(ganttWindow, () => {
     void scheduleStore.loadCurrent(currentGanttWindow())
     void scheduleStore.loadBuckets(currentBucketWindow())
     loadLoadRate()
+  }
+})
+
+/**
+ * P04 H2：服务端定位参数变了（部门 / 订单号）→ 按同一时间窗重取甘特。
+ *
+ * ⚠️ 这两个是**后端**筛选（页面内那层覆盖不到未加载的行）⇒ 必须重取，
+ *   不能只做前端过滤（否则「共 N 条」仍是未过滤的数，与所见不符）。
+ * ⚠️ 与上面的切窗/切版本 watch 可能同时触发 ⇒ store 内按窗口键单飞，不会双发。
+ */
+watch(serverLocatorKey, () => {
+  if (currentVersionId.value !== null) {
+    void scheduleStore.loadCurrent(currentGanttWindow())
   }
 })
 
@@ -3385,6 +4360,8 @@ onMounted(refresh)
 
 /* ===== MANUAL_RESCHEDULE（文档第 6 节最后一句 / Section 12 / Section 17 审计） ===== */
 const router = useRouter()
+/** 深链接入参（`?planVersionId=` / `?stageCode=`；见上方「深链接入参」段） */
+const route = useRoute()
 
 /** PMC 及以上才可发起重排（v1.2 §23.1 权限码门控）
  *  - aps.reschedule.manual：dev seed 下 aps.planner + aps.admin.system 持有
@@ -3435,14 +4412,14 @@ const canPlanRun = computed(() => apsAuth.has('aps.plan.run'))
  *   PMC 仍持 `aps.reschedule.manual`（场景5/6 的 LOCAL+MANUAL_ADJUSTMENT 技术组合要用它），
  *   故 PMC 在甘特页仍会看到场景7～9 入口 ⇒ 服务端按稿 §8 Q11 落码后再收口。
  */
-const canWorkshopScenario = computed(
-  () => canPlanRun.value && apsAuth.has('aps.reschedule.manual')
-)
+const canWorkshopScenario = computed(() => canPlanRun.value && apsAuth.has('aps.reschedule.manual'))
 const canDomainManualScenario = computed(
   () => canPlanRun.value && apsAuth.hasRole('aps.admin.system')
 )
 /** 下拉里是否还有任何可见入口（一个都没有 ⇒ 整颗按钮禁用） */
-const canAnyDaytimeEntry = computed(() => canWorkshopScenario.value || canDomainManualScenario.value)
+const canAnyDaytimeEntry = computed(
+  () => canWorkshopScenario.value || canDomainManualScenario.value
+)
 
 /**
  * §10A 四个入口的域选项。
@@ -3572,7 +4549,7 @@ async function submitBusinessEntry(payload: BusinessEntrySubmission): Promise<vo
       }
     })
   } catch (err) {
-    ElMessage.error(`发起重排失败：${(err as Error)?.message ?? '未知错误'}`)
+    ElMessage.error(businessEntryErrorText(err, '发起重排'))
   } finally {
     entrySubmitting.value = false
   }
@@ -3888,6 +4865,16 @@ function triggerRescheduleForResource(): void {
           基线 {{ baseVersionLabel }}
         </ElTag>
 
+        <!-- 深链接入参提示（2026-11-30 增；P03 → P04）
+             · 大工艺：任务清单已按该阶段收窄（服务端 stageCodes）⇒ 说清「为什么只剩这些行」
+             · 版本：带来的版本不在可见列表里 ⇒ 如实说「看不到这一版」，不静默改看别的版本 -->
+        <ElTag v-if="incomingStageCode" type="warning" size="default" effect="plain">
+          从订单结构页跳来：只看大工艺 {{ stageLabelOf(incomingStageCode) }}
+        </ElTag>
+        <span v-if="incomingVersionMissing" class="toolbar-note">
+          带来的版本 #{{ incomingVersionId }} 不在可见版本列表里（可能超出显示上限或不在授权范围）
+        </span>
+
         <!-- 时间尺度：一档 = 一个 (看多少天, 一格多长) 组合 ⇒ 窗口与刻度合并成一个控件 -->
         <span class="label">时间尺度</span>
         <ElSelect
@@ -3908,7 +4895,12 @@ function triggerRescheduleForResource(): void {
         <span class="window-label" :title="'当前时间窗：' + windowLabel">{{ windowLabel }}</span>
 
         <span class="label">维度</span>
-        <ElSelect v-model="groupBy" size="default" style="width: 130px">
+        <ElSelect
+          v-model="groupBy"
+          size="default"
+          style="width: 190px"
+          :title="`当前组织方式：${GROUP_BY_OPTIONS.find((o) => o.value === groupBy)?.label ?? groupBy}`"
+        >
           <ElOption
             v-for="opt in GROUP_BY_OPTIONS"
             :key="opt.value"
@@ -3940,6 +4932,30 @@ function triggerRescheduleForResource(): void {
           />
         </ElSelect>
 
+        <!-- 生产部门筛选（稿 §4 P04「按Domain、部门、资源、日期及订单定位」的「部门」）
+             ✅ 2026-11-29（P04 H2）：所选部门**可提交服务端**（甘特端点 departmentIds）⇒ 覆盖整个计划窗口，
+                不再只限于已加载的那批，「共 N 条」随之变成过滤后的数。
+                选了「未配置部门」分组（无部门 Id、服务端表达不了）⇒ 只在已加载范围内筛选。 -->
+        <ElSelect
+          v-model="departmentFilter"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="default"
+          style="width: 190px"
+          placeholder="全部生产部门"
+          :disabled="availableDepartments.length === 0"
+          aria-label="生产部门筛选"
+          title="按生产部门定位：所选部门由服务端筛选（覆盖整个计划窗口）；「未配置部门」只能在已加载范围内筛选"
+        >
+          <ElOption
+            v-for="opt in availableDepartments"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </ElSelect>
+
         <!-- 只看延期：后端已给 isDelayed（前端不再自己算延期） -->
         <ElCheckbox v-model="onlyDelayed" class="gantt-filter-check">只看延期</ElCheckbox>
 
@@ -3963,7 +4979,25 @@ function triggerRescheduleForResource(): void {
           />
         </ElSelect>
 
-        <!-- 关键词搜索：甘特图 / 泳道 / 任务清单三处同源过滤 -->
+        <!-- 订单号定位（服务端，P04 H2）：与左边那个关键词搜索框**不是一回事**
+             ⚠️ 关键词搜索＝页面内过滤（已加载范围，九路字段命中）；
+                这里＝**服务端**筛选（甘特端点 orderNo），覆盖整个计划版本的任务。 -->
+        <ElInput
+          v-model="ganttOrderNo"
+          class="gantt-search"
+          size="default"
+          clearable
+          placeholder="订单号定位"
+          aria-label="按订单号定位"
+          title="按订单号定位：由服务端筛选整个计划版本的该订单任务（不是只查已加载的那批）"
+        >
+          <template #prefix>
+            <Icon icon="vi-ep:tickets" />
+          </template>
+        </ElInput>
+
+        <!-- 关键词搜索：甘特图 / 泳道 / 任务清单三处同源过滤
+             ⚠️ 口径＝**已加载范围**内的页面内过滤；整个计划版本的订单定位用上面那个「订单号定位」框。 -->
         <ElInput
           v-model="keyword"
           class="gantt-search"
@@ -3971,12 +5005,21 @@ function triggerRescheduleForResource(): void {
           clearable
           placeholder="任务号 / 指示号 / 订单号 / 物料 / 资源"
           aria-label="搜索任务"
+          title="在本次已加载的任务里搜索（任务号/指示号/订单号/物料/资源）；要定位整个计划的订单请用「订单号定位」"
         >
           <template #prefix>
             <Icon icon="vi-ep:search" />
           </template>
         </ElInput>
-        <span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>
+        <span
+          v-if="hasLocalFilter || serverLocatorOn"
+          class="search-hint"
+          :title="`前端筛选后命中 ${filteredTasks.length} 条；本次已加载 ${loadedTaskCount} 条。尚未加载（被游标截断）的部分筛不到 ⇒ 「没筛到」不等于「没有」。${
+            serverLocatorOn ? '（服务端已按部门/订单号筛选，「共 N 条」是过滤后的数。）' : ''
+          }`"
+        >
+          命中 {{ filteredTasks.length }} 条 / 已加载 {{ loadedTaskCount }} 条
+        </span>
 
         <!-- 业务按钮跟在搜索框之后：与筛选控件同一行流式排布（窄屏只多换行，不再独占一行）。
              插单入口已撤（2026-11-05 用户要求）—— 该功能仍可在 /aps/ctp 页选用途触发。 -->
@@ -4044,7 +5087,11 @@ function triggerRescheduleForResource(): void {
                 资源日历调整后重排（多资源）
               </ElDropdownItem>
               <!-- 场景10 = 仅系统管理员 -->
-              <ElDropdownItem v-if="canDomainManualScenario" command="DOMAIN_MANUAL_RESCHEDULE" divided>
+              <ElDropdownItem
+                v-if="canDomainManualScenario"
+                command="DOMAIN_MANUAL_RESCHEDULE"
+                divided
+              >
                 整排程域人工重排
               </ElDropdownItem>
             </ElDropdownMenu>
@@ -4058,6 +5105,7 @@ function triggerRescheduleForResource(): void {
     <div class="view-bar">
       <div class="view-tabs" role="tablist" aria-label="甘特图视图切换">
         <button
+          v-if="canViewGanttTab"
           type="button"
           role="tab"
           class="view-tab"
@@ -4068,6 +5116,7 @@ function triggerRescheduleForResource(): void {
           甘特图
         </button>
         <button
+          v-if="canViewLoadTab"
           type="button"
           role="tab"
           class="view-tab"
@@ -4094,6 +5143,7 @@ function triggerRescheduleForResource(): void {
           >
         </button>
         <button
+          v-if="canViewMesTab"
           type="button"
           role="tab"
           class="view-tab"
@@ -4326,6 +5376,8 @@ function triggerRescheduleForResource(): void {
             ①日历负荷率＝当日已排 ÷
             当日可用日历小时（分母按设备/部门/工厂三级继承，见「日历依据」）； ②16h 负荷率＝当日已排
             ÷ 16 小时（固定口径，不等于实际可用时间）； ③Setup 换型损失率暂无数据条件。
+            「设备归属部门」＝这台设备归哪个课室管（主数据固定）；
+            「任务执行部门」＝当日在这台设备上干活的课室（一行可能有多个，用「、」分隔）。
             <strong class="load-rate-drill-hint"
               >点任意一行可回到甘特图看当天该设备的实际排产</strong
             >
@@ -4340,14 +5392,16 @@ function triggerRescheduleForResource(): void {
             size="small"
             style="width: 220px"
           />
-          <!-- 部门筛选（2026-11-20；F1）：v0.2 P12「可按日期/设备/部门查询」 -->
+          <!-- 设备归属部门筛选（2026-11-20；F1）：v0.2 P12「可按日期/设备/部门查询」
+               ⚠️ 2026-11-25（PL1 两列都出）：本下拉按**设备归属部门**收窄，
+               任务执行部门另有独立下拉（PL2 甲多值，任一命中即入选）⇒ 两个下拉分开标注。 -->
           <ElSelect
             v-model="loadRateDeptFilter"
-            placeholder="全部部门"
+            placeholder="全部设备归属部门"
             clearable
             size="small"
-            style="width: 200px"
-            aria-label="负荷表部门筛选"
+            style="width: 190px"
+            aria-label="负荷表设备归属部门筛选"
           >
             <ElOption
               v-for="d in loadRateDeptOptions"
@@ -4356,6 +5410,33 @@ function triggerRescheduleForResource(): void {
               :value="d.value"
             />
           </ElSelect>
+          <!-- 任务执行部门筛选（2026-11-25；PL1 两列都出 + PL2 甲多值投影） -->
+          <ElSelect
+            v-model="loadRateExecDeptFilter"
+            placeholder="全部任务执行部门"
+            clearable
+            size="small"
+            style="width: 190px"
+            aria-label="负荷表任务执行部门筛选"
+          >
+            <ElOption
+              v-for="d in loadRateExecDeptOptions"
+              :key="d.value"
+              :label="d.label"
+              :value="d.value"
+            />
+          </ElSelect>
+          <!-- 日期筛选（2026-11-23；v0.2 P12「可按日期/设备/部门查询」）：本窗口内按业务日收窄 -->
+          <ElDatePicker
+            v-model="loadRateDateFilter"
+            type="date"
+            size="small"
+            value-format="YYYY-MM-DD"
+            placeholder="全部日期"
+            clearable
+            style="width: 160px"
+            aria-label="负荷表日期筛选"
+          />
           <span class="load-rate-count">
             共 {{ loadRateFiltered.length }} 行
             <template v-if="loadRateRows.length !== loadRateFiltered.length">
@@ -4421,13 +5502,18 @@ function triggerRescheduleForResource(): void {
         <template v-else>
           <!-- 部门级汇总（2026-11-20 补；F1）
                v0.2 P12：「设备资源按设备分别计算，部门级如需汇总只能以可信同口径的分子分母重算
-               且不跨Domain，不允许直接平均百分比」⇒ 本表＝Σ已排工时 ÷ Σ可用日历小时（页面重算）。 -->
+               且不跨Domain，不允许直接平均百分比」⇒ 本表＝Σ已排工时 ÷ Σ可用日历小时（页面重算）。
+               ⚠️ 2026-11-25（PL1 两列都出）：分组键＝**设备归属部门**（与行表主列一致）；
+               「任务执行部门」是**多值**且前端拿不到「按执行部门拆分的工时」⇒ 不能在前端按执行部门汇总
+               （按多值归组会把同一行工时重复计到每个执行部门）⇒ 该口径待 3号位 裁（见我方 11-25 函）。 -->
           <div class="load-rate-dept-summary">
             <div class="load-rate-dept-summary-head">
-              <span class="load-rate-dept-summary-title">部门级汇总（按当前筛选范围重算）</span>
+              <span class="load-rate-dept-summary-title"
+                >部门级汇总（按设备归属部门分组 · 当前筛选范围重算）</span
+              >
               <span
                 class="load-rate-count"
-                title="部门负荷率＝部门已排工时合计 ÷ 部门可用日历小时合计（把各设备的分子分母分别相加后再相除，不是把各设备的百分率求平均）。分母只算分母已判定的设备行；分母未判定的行其已排工时仍计入分子。"
+                title="部门负荷率＝部门已排工时合计 ÷ 部门可用日历小时合计（把各设备的分子分母分别相加后再相除，不是把各设备的百分率求平均）。分母只算分母已判定的设备行；分母未判定的行其已排工时仍计入分子。分母纳入条件＝该设备窗内有授权任务（PL3 甲：分子分母同按任务执行部门判定）。"
               >
                 分子分母重算，非各设备百分率平均
               </span>
@@ -4439,8 +5525,10 @@ function triggerRescheduleForResource(): void {
               max-height="240"
               style="width: 100%"
             >
-              <ElTableColumn label="部门" min-width="190" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.departmentName }}</template>
+              <ElTableColumn label="设备归属部门" min-width="190" show-overflow-tooltip>
+                <template #default="{ row }">
+                  {{ row.departmentName }}{{ deptScopeNote(row.departmentCode) }}
+                </template>
               </ElTableColumn>
               <ElTableColumn label="设备数" width="90" align="right">
                 <template #default="{ row }">{{ row.deviceCount }}</template>
@@ -4461,8 +5549,9 @@ function triggerRescheduleForResource(): void {
               </ElTableColumn>
             </ElTable>
             <p class="load-rate-dept-note">
-              「分母未判定的行」＝该设备当日没有合法可用日历（含日历当天休息、设备被日历剔除或未登记）；
-              这些行的已排工时仍计入分子，因此部门负荷率可能超过 100%。
+              「分母未判定的行」＝该设备当日没有合法可用日历（含日历当天休息、设备无日历登记，
+              或工厂维不在授权范围被剔除）；这些行的已排工时仍计入分子，因此部门负荷率可能超过
+              100%。
             </p>
           </div>
           <!-- 点行 = P12 → P04 回钻（同一版本、窗口收到该日、资源收窄到该设备） -->
@@ -4480,9 +5569,17 @@ function triggerRescheduleForResource(): void {
                 {{ loadRateResourceText(row) }}
               </template>
             </ElTableColumn>
-            <!-- 部门（2026-11-20 补；F1：5号位 r14322 起负荷行带部门三列） -->
-            <ElTableColumn label="部门" min-width="170" show-overflow-tooltip>
+            <!-- 设备归属部门（2026-11-20 补；F1：5号位 r14322 起负荷行带部门三列）
+                 ⚠️ 2026-11-25（PL1 裁「两列都出」）：本列＝**设备归属部门**（主数据，回答「设备归谁管」），
+                 任务执行部门另立一列（回答「这批活是谁的」）⇒ 两列不可再压进同一字段。 -->
+            <ElTableColumn label="设备归属部门" min-width="170" show-overflow-tooltip>
               <template #default="{ row }">{{ loadRateDeptText(row) }}</template>
+            </ElTableColumn>
+            <!-- 任务执行部门（2026-11-25 补；PL1 两列都出 + PL2 甲多值投影） -->
+            <ElTableColumn label="任务执行部门" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span :title="loadRateExecDeptTitle(row)">{{ loadRateExecDeptText(row) }}</span>
+              </template>
             </ElTableColumn>
             <ElTableColumn label="日期" width="110">
               <template #default="{ row }">
@@ -4626,6 +5723,27 @@ function triggerRescheduleForResource(): void {
             :value="code"
           />
         </ElSelect>
+        <!-- 工序（2026-11-29 补；5号位 11-23 复函 §一.6）：服务端 operationCodes（逗号串）
+             ⚠️ 与甘特工具栏那个「只看工序」是两套：那个是前端过滤，这个是服务端过滤 -->
+        <ElSelect
+          v-model="taskPaneOperations"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="small"
+          style="width: 180px"
+          placeholder="全部工序"
+          :disabled="taskPaneOperationOptions.length === 0"
+          aria-label="工序筛选"
+          title="工序选项取已加载任务的去重工序（读面不给工序字典；工序名缺失时只显示工序编码）"
+        >
+          <ElOption
+            v-for="opt in taskPaneOperationOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </ElSelect>
         <!-- 生产部门（2026-11-20 补；v0.2 P05「第一屏：…授权部门…」）：服务端 departmentIds -->
         <ElSelect
           v-model="taskPaneDepartments"
@@ -4703,9 +5821,22 @@ function triggerRescheduleForResource(): void {
           <ElOption label="降序" value="desc" />
         </ElSelect>
         <span class="task-list-muted">
-          上方工具栏的「只看延期 / 只看工序 / 搜索」只作用于甘特图；本面板的时间窗与资源筛选
-          只作用于本面板；「锁定状态」取任务的不可移动标志，不代表现场真的锁死
+          上方工具栏的「只看延期 / 只看工序 / 搜索」只作用于甘特图；本面板的时间窗、资源与部门筛选
+          只作用于本面板
         </span>
+      </div>
+
+      <!-- 第一屏身份（v0.2 P05「真实Domain/PV/Cutoff」）：排程域 / 计划版本 / 数据截至 -->
+      <div class="task-list-identity">
+        <span
+          >排程域 <strong>{{ taskPaneDomainText }}</strong></span
+        >
+        <span
+          >计划版本 <strong>{{ taskPaneVersionCodeText }}</strong></span
+        >
+        <span
+          >数据截至 <strong>{{ mesTime(currentVersionCutoffTime) }}</strong></span
+        >
       </div>
 
       <!-- 三个数分列（§0.2 ③ + v0.2 P05「服务端总命中数 / 已加载数 / 当前局部已筛数」必须分列） -->
@@ -4714,8 +5845,7 @@ function triggerRescheduleForResource(): void {
         <span class="task-list-counts">
           服务端总命中 <strong>{{ taskListTotalText }}</strong> ｜ 已加载
           <strong>{{ taskListLoadedCount }}</strong> ｜ 当前局部已筛
-          <strong>{{ taskListLocalCount }}</strong> ｜ 甘特图已加载
-          <strong>{{ ganttLoadedCount }}</strong>
+          <strong>{{ taskListLocalCount }}</strong>
         </span>
         <!-- 列开关（2026-11-20 补；A6）：只控制本面板哪些列显示，不改取数、不改甘特图 -->
         <span class="task-list-head-actions">
@@ -4835,16 +5965,10 @@ function triggerRescheduleForResource(): void {
             row.plannedEndTime ? formatUtcDateTimeSec(row.plannedEndTime) : '未提供'
           }}</template>
         </ElTableColumn>
-        <!-- 计划工时：取后端 duration（小时），不用「结束−开始」重算 -->
-        <ElTableColumn label="计划工时" width="100" align="right">
-          <template #default="{ row }">{{
-            row.duration != null ? row.duration.toFixed(2) + ' h' : '未提供'
-          }}</template>
-        </ElTableColumn>
+        <!-- APS 计划状态（v0.2 P05「时间、数量、状态 NULL 是未知，不能转换为 0 / 待开工 / 正常」）：
+             缺键 / 空串 ⇒ 「未提供」；已知码走中文表；未知码原样透出，不冒充「计划中」 -->
         <ElTableColumn label="APS计划状态" width="110">
-          <template #default="{ row }">{{
-            TASK_STATUS_LABELS[sanitizeStatus(row.status)] ?? row.status
-          }}</template>
+          <template #default="{ row }">{{ taskStatusText(row) }}</template>
         </ElTableColumn>
         <!-- MES 工单号（源=Task.MESWorkOrderNo，JSON 键 mesWorkOrderNo）
              缺键 = **未关联 MES 工单**；它不表示「无需 MES」也不表示「不可下发」 -->
@@ -4922,14 +6046,6 @@ function triggerRescheduleForResource(): void {
           show-overflow-tooltip
         >
           <template #default="{ row }">{{ taskPaneVersionText(row) }}</template>
-        </ElTableColumn>
-        <ElTableColumn v-if="taskPaneColVisible('isLocked')" label="锁定状态" width="100">
-          <template #default="{ row }">
-            <ElTag v-if="row.isLocked === true" size="small" type="warning">{{
-              taskPaneLockText(row)
-            }}</ElTag>
-            <span v-else class="task-list-muted">{{ taskPaneLockText(row) }}</span>
-          </template>
         </ElTableColumn>
         <ElTableColumn label="操作" width="90" align="center" fixed="right">
           <template #default="{ row }">
@@ -5039,6 +6155,40 @@ function triggerRescheduleForResource(): void {
           @keyup.enter="applyMesFilter"
           @clear="applyMesFilter"
         />
+        <!-- 阶段 / 生产部门（v0.2 §4.11.3「查询：…生产部门…Stage/工序…」；服务端 stageCodes/departmentCodes） -->
+        <ElSelect
+          v-model="mesStages"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="small"
+          placeholder="全部阶段"
+          :disabled="mesStageOptions.length === 0"
+          aria-label="阶段筛选"
+          title="阶段选项取已加载批行的去重阶段码（读面不给字典）"
+          style="width: 170px"
+        >
+          <ElOption
+            v-for="code in mesStageOptions"
+            :key="code"
+            :label="stageLabelOf(code)"
+            :value="code"
+          />
+        </ElSelect>
+        <ElSelect
+          v-model="mesDepartments"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="small"
+          placeholder="全部部门"
+          :disabled="mesDepartmentOptions.length === 0"
+          aria-label="生产部门筛选"
+          title="部门选项取已加载批行的去重部门码（读面只给部门码）"
+          style="width: 170px"
+        >
+          <ElOption v-for="code in mesDepartmentOptions" :key="code" :label="code" :value="code" />
+        </ElSelect>
         <ElSelect
           v-model="mesDispatchStatus"
           size="small"
@@ -5053,6 +6203,45 @@ function triggerRescheduleForResource(): void {
             :key="code"
             :label="mesDispatchStatusLabel(code)"
             :value="code"
+          />
+        </ElSelect>
+        <!-- MES 工单状态（2026-11-29 补；5号位 11-23 键面清单 §一.10）：四词表，批内任一工单命中即入选 -->
+        <ElSelect
+          v-model="mesWorkOrderStatuses"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="small"
+          placeholder="全部工单状态"
+          aria-label="MES 工单状态筛选"
+          title="按批内 MES 工单状态筛选（批内任一工单命中即入选；四词表：已下发/生产中/已关闭/已删除）"
+          style="width: 170px"
+        >
+          <ElOption
+            v-for="code in MES_WORK_ORDER_STATUSES"
+            :key="code"
+            :label="mesWorkOrderStatusLabel(code)"
+            :value="code"
+          />
+        </ElSelect>
+        <!-- 设备（2026-11-29 补；同 §一.10）：只列设备；生效时人工槽行整侧退出 -->
+        <ElSelect
+          v-model="mesDeviceIds"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          size="small"
+          placeholder="全部设备"
+          :disabled="mesDeviceOptions.length === 0"
+          aria-label="MES 设备筛选"
+          title="按批内任务所在设备筛选（只列设备；人工槽行不参与这个筛选）"
+          style="width: 190px"
+        >
+          <ElOption
+            v-for="opt in mesDeviceOptions"
+            :key="opt.id"
+            :label="opt.label"
+            :value="opt.id"
           />
         </ElSelect>
         <ElButton size="small" type="primary" @click="applyMesFilter">查询</ElButton>
@@ -5506,6 +6695,21 @@ function triggerRescheduleForResource(): void {
                     <ElDescriptionsItem label="快照数据截止">
                       {{ detailDataCutoffTime ?? '未提供' }}
                     </ElDescriptionsItem>
+                    <!-- P06 H4 Run 身份（5号位-2026-11-23《键名逐字清单》§一.9 键 #9）：
+                         PV 不再是 Run 的唯一代理；**无源 Run ⇒ 三键整键省略** ⇒ 显「未提供」，
+                         **不拿计划版本号顶替 Run**。 -->
+                    <ElDescriptionsItem label="来源排程运行">
+                      <span v-if="detailSourceRunText">{{ detailSourceRunText }}</span>
+                      <span v-else class="muted-text">未提供</span>
+                    </ElDescriptionsItem>
+                    <ElDescriptionsItem label="运行类型">
+                      <span v-if="detailRunTypeText">{{ detailRunTypeText }}</span>
+                      <span v-else class="muted-text">未提供</span>
+                    </ElDescriptionsItem>
+                    <ElDescriptionsItem label="触发来源">
+                      <span v-if="detailRunTriggerText">{{ detailRunTriggerText }}</span>
+                      <span v-else class="muted-text">未提供</span>
+                    </ElDescriptionsItem>
                     <ElDescriptionsItem label="物料">
                       <span>{{ detailRow?.materialCode ?? '未提供' }}</span>
                       <span v-if="detailRow?.materialName" class="muted-text">
@@ -5577,14 +6781,33 @@ function triggerRescheduleForResource(): void {
                     <ElDescriptionsItem label="前后依赖">
                       <span class="muted-text">未提供（后端未投影依赖关系）</span>
                     </ElDescriptionsItem>
+                    <!-- 锁定与连续性（v0.2 §4 P06 要求「锁定与连续性」）：
+                         ⚠️ 锁定位 `Task.IsLocked` 实库恒 false（写方写死）⇒ 显「未锁定」= 替系统断言
+                            「这条不是不可移动」⇒ 只显「未提供」并写明原因；连续性后端无字段。
+                            （与 P05 同判：5号位 2026-10-31 D1-c；已出函 5号位问真值来源） -->
+                    <ElDescriptionsItem label="锁定与连续性">
+                      <span class="muted-text"
+                        >未提供（锁定状态实库恒 false、无真值；连续性后端未投影）</span
+                      >
+                    </ElDescriptionsItem>
+                    <!-- APS 计划状态（v0.2 P05「状态 NULL 是未知」同一口径：缺键/空串 → 未提供，
+                         未知码原样透出，不归「计划中」） -->
                     <ElDescriptionsItem label="APS 计划状态">
                       <ElTag
-                        v-if="detailRow"
+                        v-if="detailRow && detailStatusKnown"
                         :color="STATUS_COLORS[sanitizeStatus(detailRow.status)]"
                         size="small"
                         style="color: #fff"
                       >
-                        {{ TASK_STATUS_LABELS[sanitizeStatus(detailRow.status)] }}
+                        {{ taskStatusText(detailRow) }}
+                      </ElTag>
+                      <ElTag
+                        v-else-if="detailRow && detailRow.status"
+                        size="small"
+                        type="info"
+                        effect="plain"
+                      >
+                        {{ taskStatusText(detailRow) }}
                       </ElTag>
                       <span v-else class="muted-text">未提供</span>
                     </ElDescriptionsItem>
@@ -5598,6 +6821,20 @@ function triggerRescheduleForResource(): void {
                          不得由「无工单号」反推成「无需 MES」（矩阵 A4 明确禁等同） -->
                     <ElDescriptionsItem label="MES 衔接分类">
                       <span class="muted-text">未提供</span>
+                    </ElDescriptionsItem>
+                    <!-- MES 实际执行（工单状态 / 工序报工）—— v0.2 §4 P06「MES工单与真实执行事实…」：
+                         5号位-2026-11-23《键名逐字清单》§一.9 键 #8 已补执行事实位
+                         （`mesWorkOrderStatus` 四词 ＋ `mesReported` 三态 ＋ 五个报工量 ＋ `mesLastReportTime`）。
+                         ⚠️ **下发态 ≠ 执行态**（UI-22）：不拿 `mesDispatchStatus`（下发态）冒充执行态；
+                           ⚠️ `mesReported=false` ＝ 该运行有效但报工数为零 ⇒ 各量「未判定」，**不等于「未开工」**。 -->
+                    <ElDescriptionsItem label="MES 实际执行">
+                      <div v-if="detailMesRows.length" class="detail-mes-rows">
+                        <div v-for="r in detailMesRows" :key="r.label" class="detail-mes-row">
+                          <span class="detail-mes-k">{{ r.label }}</span>
+                          <span class="detail-mes-v">{{ r.value }}</span>
+                        </div>
+                      </div>
+                      <span v-else class="muted-text">未提供（读面未提供 MES 工单状态 / 工序报工）</span>
                     </ElDescriptionsItem>
                     <ElDescriptionsItem label="生产指示号">
                       {{ detailRow?.mtsInstructionNo ?? '未提供' }}
@@ -6244,6 +7481,12 @@ function triggerRescheduleForResource(): void {
     white-space: nowrap;
   }
 
+  /* 深链提示（2026-11-30 增）：带来的版本看不到时说清楚 */
+  .toolbar-note {
+    font-size: 12px;
+    color: #b45309;
+  }
+
   /* 关键词搜索框 */
   .gantt-search {
     width: 220px;
@@ -6519,6 +7762,29 @@ function triggerRescheduleForResource(): void {
   padding: 40px 0;
   color: #94a3b8;
   text-align: center;
+}
+
+/* P06 H3：MES 实际执行事实（工单状态 / 报工三态 / 五个报工量） */
+.detail-mes-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-mes-row {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.detail-mes-k {
+  flex: 0 0 96px;
+  color: #94a3b8;
+}
+
+.detail-mes-v {
+  color: #475569;
 }
 
 /* U05：净需求 vs 计划加工 */
@@ -7480,7 +8746,17 @@ function triggerRescheduleForResource(): void {
     gap: 6px;
   }
 
-  /* 三个数分列：服务端全量命中 / 本页已加载 / 甘特图已加载（§0.2 ③） */
+  /* 第一屏身份：排程域 / 计划版本 / 数据截至（v0.2 P05「真实Domain/PV/Cutoff」） */
+  .task-list-identity {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-size: 12px;
+    color: #64748b;
+    margin-bottom: 8px;
+  }
+
+  /* 三个数分列：服务端全量命中 / 本页已加载 / 当前局部已筛（§0.2 ③ + v0.2 P05） */
   .task-list-counts {
     flex: 1;
     margin-left: 16px;

@@ -47,6 +47,37 @@
  *     字典缺码 ⇒ 后端给 null ⇒ **整键省略 = 「未提供」**，前端不造译名）。
  *   · `ResourceLoadRowDto` 增 `productionDepartmentId` / `departmentCode` / `departmentName`
  *     （源 = Resource→ProductionDepartment 直连；**缺键 = 该设备无归属部门** ⇒ 显「未提供」）。
+ *
+ * 2026-11-25：补 PL1–PL4 落码投影（依据 APS_V1_3号位致4号位5号位_P12资源负荷部门口径_PL1裁两列都出_
+ *   PL3裁甲分子分母同按任务执行部门_PL4显式清单过授权_PL2形状方向甲_回执_v1.0_20261124.md）：
+ *   · `ResourceLoadRowDto` 增 **`executingDepartments[]`**（PL2 甲；5号位 11-25 收执 3号位 落码 r14409～r14414）：
+ *     元素 = `{productionDepartmentId, departmentCode, departmentName}`，取自**该设备×该日窗内全部 Task 的
+ *     **执行部门**（`Task.ProductionDepartmentId`），去重、**按任务数降序**；行粒度不变（设备×日）。
+ *     ⇒ 与行上 `departmentCode`/`departmentName`（**设备归属部门**，PL1 主列）是**两个不同事实**。
+ *   · PL3 甲（分母纳入＝该设备窗内存在授权任务 ⇒ 分子>0 的设备不再按归属部门剔除分母）；
+ *     `notApplicableReason` 的第三类语义随之收窄（见该字段注释）。
+ *
+ * 2026-11-29：`GanttResourceDto` 补 `resourceKind`（依据 5号位-2026-11-23-复函4号位-九函批十件落码候提交
+ *   §一.2/§一.5：后端 `resources[]` 增**人工能力槽行**并给资源类别位）。
+ *   dev 实测（计划版本 999473，443 行资源）：EQUIPMENT 326 行 / MANUAL_SLOT 117 行。
+ *   ⇒ P11 的「设备」筛选据此**只列设备**（生效时人工槽行整侧退出）。
+ *
+ * 2026-11-29：`TaskDetailResultDto` 补 **Run 身份三键** ＋ **MES 执行事实块**
+ *   （依据 5号位-2026-11-23-复函4号位-九函批十件落码候提交·键名逐字清单 §一.9 键 #8 / #9）：
+ *   · #9 Run 身份：`sourceRunId`（源 = `PlanVersion.SourceScheduleRunId`）＋`sourceRunType` ＋`runTriggeredBy`；
+ *     **无源 Run ⇒ 整键省略** ⇒ 页面显「未提供」，**禁拿计划版本号顶替 Run**。
+ *   · #8 MES 执行事实：`mesWorkOrderStatus`（四词）＋`mesReported`（三态）＋五个报工量
+ *     ＋`mesLastReportTime`；键 = SrcRun+工单号 / SrcRun+PI+Stage（与 P11 同构）。
+ *   ⚠️ **下发态 ≠ 执行态**（UI-22）：`mesWorkOrderStatus` 是执行事实位，不拿下发状态冒充。
+ *   ⚠️ `mesReported=false` ＝ 该运行有效但报工数为零 ⇒ **未判定**，**不等于「未开工」**。
+ *   dev 实测（计划版本 999473 / taskId 11838283，2026-11-29）：**已到** `sourceRunId`=999423、
+ *     `sourceRunType`=`FULL_SCHEDULE`、`runTriggeredBy`=`Hangfire`、`mesReported`、`mesPlannedQtyReported`、
+ *     `mesGoodQty`、`mesRemainingQty`；**未到** `mesWorkOrderStatus` / `mesScrapQty` / `mesReworkQty` /
+ *     `mesLastReportTime` ⇒ 缺键一律显「未提供」，不拿 0 顶替。
+ *
+ * 2026-11-29：`GanttTaskDto` 补 `manualSlotCode`（依据 5号位-2026-11-23-复函4号位-九函批十件落码候提交
+ *   §一.9 键 #5「任务行 `manualSlotCode`」——人工能力槽成资源行后，任务行自带槽编码）。
+ *   ⚠️ 缺键 = 后端未下发（≠「没有人工槽」）⇒ 前端按缺键处理，不自造槽名。
  */
 
 import type {
@@ -124,6 +155,14 @@ export interface GanttResourceDto {
   resourceId: number
   resourceCode: string
   resourceName: string
+  /**
+   * 资源类别（5号位 2026-11-23 复函 §一.5 P04 H3 落码；dev 实测有）
+   *
+   * - `EQUIPMENT` = 设备；`MANUAL_SLOT` = 人工能力槽（`resourceId` 为**负 Id**）
+   * ⚠️ **缺键 = 旧版本数据**（未投影该键）⇒ 判「是不是人工槽」用
+   *   `resourceKind === 'MANUAL_SLOT'`，**不要**用 `resourceId < 0` 反推（负 Id 约定另说）。
+   */
+  resourceKind?: 'EQUIPMENT' | 'MANUAL_SLOT' | string
   /** 适用 Domain（U01：多 Domain 时按 Domain 染色/分组） */
   domainKey: DomainKey
   /** 所属工厂 */
@@ -192,6 +231,15 @@ export interface GanttTaskDto {
   pathId?: number
   /** 人工槽 Id（Task.ManualSlotId；有值=人工作业行，资源侧与设备互斥） */
   manualSlotId?: number
+  /**
+   * 人工槽编码（ManualCapacitySlot.SlotCode；P04 H3 落码，2026-11-29）
+   *
+   * ✅ 依据 5号位-2026-11-23《九函批十件落码候提交·键名逐字清单》§一.9 键 #5：
+   *   「任务行 `manualSlotCode`」⇒ 人工能力槽成资源行后，任务行自带槽编码
+   *   （甘特体 SQL：`ms.SlotCode AS ManualSlotCode`）。
+   * ⚠️ 缺键 = 后端未下发（≠「没有人工槽」）⇒ 前端按缺键处理，不自造槽名。
+   */
+  manualSlotCode?: string
   /** 生产指示号（Task.MTS_InstructionNo；⚠ JSON 键名是 mtS_InstructionNo，不是 mts_） */
   mtS_InstructionNo?: string
   /** 执行批内部键（Task.StageExecutionBatchDraftKey，GUID 句柄，仅追溯/分组用） */
@@ -636,6 +684,20 @@ export interface ResourceLoadResultDto {
   setupHoursAvailable?: boolean
 }
 
+/**
+ * 任务执行部门（P12 负荷行；PL2 甲，5号位 11-25 落码 r14409～r14414）
+ *
+ * 一行 = 某个 (设备, 业务日) 上**窗内全部 Task 的执行部门**去重并集（按任务数降序）。
+ */
+export interface ResourceLoadExecutingDepartmentDto {
+  /** 生产部门 Id（`Task.ProductionDepartmentId`） */
+  productionDepartmentId?: number
+  /** 部门编码（缺键 = 未提供） */
+  departmentCode?: string
+  /** 部门名称（如「BJ组立_制造5-1课722HL」；缺键 = 未提供） */
+  departmentName?: string
+}
+
 /** 一行 = 一个 (设备, 业务日) */
 export interface ResourceLoadRowDto {
   resourceId: number
@@ -645,12 +707,22 @@ export interface ResourceLoadRowDto {
    * 生产部门 Id（5号位 2026-11-20 复函 F1 / r14322 已落码；Resource→ProductionDepartment 直连）。
    *
    * ⚠️ 缺键 = **该设备无归属部门**（不是「没投影」）⇒ 前端显「未提供」。
+   * ⚠️ 源 = **设备归属部门**（`Resource.ProductionDepartmentId`，主数据固定、不随排产变）
+   *   ⇒ 与下面的 `executingDepartments`（**任务执行部门**）是**两个不同事实**，页面上分列展示。
    */
   productionDepartmentId?: number
-  /** 部门编码（缺键 = 未提供） */
+  /** 部门编码（缺键 = 未提供）—— **设备归属部门** */
   departmentCode?: string
-  /** 部门名称（如「BJ机加_制造2-7课920HL」；缺键 = 未提供） */
+  /** 部门名称（如「BJ机加_制造2-7课920HL」；缺键 = 未提供）—— **设备归属部门** */
   departmentName?: string
+  /**
+   * **任务执行部门**多值投影（PL2 甲；3号位 11-24 PL1 裁「两列都出」＋5号位 11-25 落码 r14409～r14414）。
+   *
+   * - 元素 = 该设备×该日**窗内 Task 的执行部门**去重并集（按任务数降序）；
+   * - **空数组 = 当日无排产**（不是「缺源」）；缺键 = 读面未投影（旧运行侧）⇒ 前端显「未提供」；
+   * - 与 `departmentName`（设备归属部门）**可不同**：如 722-16 归 720HL、跑 722HL 的活。
+   */
+  executingDepartments?: ResourceLoadExecutingDepartmentDto[]
   /** 业务日（naive，00:00:00） */
   businessDate: IsoDateTime
   /** 当日已排工时（跨午夜按日切片，秒级） */
@@ -683,10 +755,13 @@ export interface ResourceLoadRowDto {
    */
   calendarSource?: string | null
   /**
-   * 该行**不适用**的原因（非空 ⇒ 该率显「不适用」，**禁显 0**）。三类：
-   *  - 当日合法可用小时=0（日历当日 OFF / 无 WORK 片）
-   *  - 当日未解析出合法 Calendar 窗口（**严禁按 8h/全天假设**）
-   *  - 该设备被日历解析件按授权范围剔除或无登记 ⇒ 分母未判定
+   * 该行**不适用**的原因（非空 ⇒ 该率显「不适用」，**禁显 0**）。
+   *
+   * ⚠️ 2026-11-25（PL3 甲，3号位 11-24 裁定 §三.3）：分母纳入条件＝**该设备窗内存在授权任务（分子>0）**
+   *   ⇒ 原三类语义收为**两类真实语义**：
+   *   - 当日合法可用小时=0（日历当日 OFF / 无 WORK 片）
+   *   - 当日未解析出合法 Calendar 窗口（无登记；**严禁按 8h/全天假设**）
+   *   （「按授权范围剔除」一类在**部门维**已因口径一致而消失；**工厂维**仍会剔除 ⇒ 该句仍可能出现。）
    */
   notApplicableReason?: string | null
 }
@@ -881,6 +956,53 @@ export interface TaskDetailResultDto {
   shares?: TaskShareDetailDto[]
   /** 份额是否由后端下发（false = 未提供；true = 已下发，即使为空数组） */
   sharesProvided?: boolean
+  /**
+   * 来源排程运行 Id（P06 H4；5号位-2026-11-23《键名逐字清单》§一.9 键 #9）
+   *
+   * 源 = `PlanVersion.SourceScheduleRunId` ⇒ **PV 不再是 Run 的唯一代理**。
+   * ⚠️ **无源 Run ⇒ 整键省略**（`WhenWritingNull`）⇒ 页面显「未提供」，
+   *   **禁拿计划版本号顶替 Run**。
+   */
+  sourceRunId?: number
+  /**
+   * 来源排程运行类型（P06 H4；键 #9）
+   *
+   * 实测值域含 `FULL_SCHEDULE`；未知码前端原样透出（不臆造中文）。
+   */
+  sourceRunType?: string
+  /**
+   * 来源排程运行触发来源（P06 H4；键 #9）
+   *
+   * 实测值 `Hangfire`（系统定时触发）；未知值原样透出。
+   */
+  runTriggeredBy?: string
+  /**
+   * MES 报工三态位（P06 H3；键名清单 §一.9 键 #8）
+   *
+   * - `true` ＝ **有报工**
+   * - `false` ＝ 该运行有效但**报工数为零** ⇒ **未判定**，**不等于「未开工」**（UI-22）
+   * - 整键省略 ＝ **无源运行未提供** ⇒ 页面显「未提供」，**不是「未报工」**
+   */
+  mesReported?: boolean
+  /** MES 报工·计划量（`mesReported=true` 时才有意义；缺键＝未提供） */
+  mesPlannedQtyReported?: number | null
+  /** MES 报工·良品量 */
+  mesGoodQty?: number | null
+  /** MES 报工·报废量 */
+  mesScrapQty?: number | null
+  /** MES 报工·返工量 */
+  mesReworkQty?: number | null
+  /** MES 报工·剩余量 */
+  mesRemainingQty?: number | null
+  /**
+   * MES 工单状态（P06 H3；键 #8）
+   *
+   * 实库四词：`CLOSED` / `DELETED` / `IN_PROGRESS` / `RELEASED`。
+   * ⚠️ **下发态 ≠ 执行态**（UI-22）：该位是执行事实，不拿下发状态冒充。
+   */
+  mesWorkOrderStatus?: string | null
+  /** MES 最近报工时间（缺键＝未提供） */
+  mesLastReportTime?: IsoDateTime
 }
 
 /**

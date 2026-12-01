@@ -18,13 +18,15 @@
  *   - 登录一次即可（dev 登录限流 5 次/分钟）
  *   - 随机端口 + 随机 URL 标记，只认带标记的 target（避免 attach 到上一轮残留 Chrome）
  *   - --no-proxy-server：系统代理会把请求绕到已部署那套，读到的就不是本地页面了
+ * 2026-11-25：Chrome 收尾统一走 lib/cdpCleanup.mjs（按 profile 目录匹配进程杀干净 + 删目录带重试；旧写法按 launcher PID 杀打不干净 ⇒ 每轮漏进程漏目录，11-25 实测累计 174 个残留 profile ≈ 15 GB）。
  */
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import http from 'node:http'
+import { cleanupChrome } from './lib/cdpCleanup.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -117,14 +119,7 @@ const chrome = spawn(
 )
 
 function killChrome() {
-  try {
-    execFileSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' })
-  } catch {}
-  // 2026-11-13: 顺手删掉本轮 Chrome 临时 profile —— 以前只杀进程不删目录，
-  // 每跑一次实看就在 C:\Users\...\Temp 留 ~0.2 GB，攒几十次就把 C 盘撑爆了。
-  try {
-    rmSync(profileDir, { recursive: true, force: true })
-  } catch {}
+  cleanupChrome(profileDir, chrome.pid)
 }
 
 const watchdog = setTimeout(() => {

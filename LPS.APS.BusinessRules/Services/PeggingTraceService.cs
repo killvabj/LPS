@@ -83,6 +83,35 @@ public async Task<List<PeggingTraceDto>> QueryAsync(
             ct: ct, allowedFactories: allowedFactories);
     }
 
+    /// <summary>P07-R4（11-30）：未闭合结果列表（独立读面；take 上限 500 同主列表纪律）。</summary>
+    public async Task<List<UnresolvedSupplyResultDto>> QueryUnresolvedAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? category = null,
+        int skip = 0,
+        int take = 100,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
+        if (take <= 0) take = 100;
+        if (take > 500) take = 500;
+        return await _repository.QueryUnresolvedAsync(
+            planVersionId, materialCode, category, skip, take, ct, allowedFactories);
+    }
+
+    /// <summary>P07-R4：未闭合结果总数（与列表同参数、同 WHERE）。</summary>
+    public async Task<int> CountUnresolvedAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? category = null,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
+        return await _repository.CountUnresolvedAsync(planVersionId, materialCode, category, ct, allowedFactories);
+    }
+
     /// <summary>
     /// 按订单查询Pegging分配
     /// </summary>

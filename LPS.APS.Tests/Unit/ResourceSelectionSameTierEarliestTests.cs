@@ -90,6 +90,31 @@ public class ResourceSelectionSameTierEarliestTests
     }
 
     /// <summary>
+    /// **G3 裁决（0号位 r14511 审核 §六）**：按期最优先，Priority 只是 L4 软偏好。
+    /// 高偏好资源 Day+48h 才可用（完成已晚于交期上界 Day+24h 当日 23:59），低偏好资源今天可用 ⇒ 必须选**低偏好但按期**的那台。
+    /// 这不推翻「两者都能按期时按 Priority」——那一条由下面的反例 1 继续锁。
+    /// </summary>
+    [Fact]
+    public async Task 高优先资源晚于交期_必须选低优先但按期的资源()
+    {
+        var result = await _solver.SolveAsync(Build(
+            resources: new[]
+            {
+                new ResSpec(30051, Priority: 1, FromOffset: TimeSpan.FromHours(48), ToOffset: TimeSpan.FromHours(72)),
+                new ResSpec(30052, Priority: 100, FromOffset: TimeSpan.Zero, ToOffset: TimeSpan.FromHours(8))
+            },
+            demands: new[]
+            {
+                new DemSpec("D1", MaterialId: 8951, Qty: 1m, DurationMinutes: 60m, Seq: 1)
+            }));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var task = Assert.Single(result.FinalTasks);
+        Assert.Equal(30052, task.ResourceId);
+        Assert.Equal(Day.AddHours(1), task.PlannedEndTime);
+    }
+
+    /// <summary>
     /// **反例 1（Priority 不得被时点降级）**：R1 是高优先层（Priority=1）但 Day+2h 才可用；
     /// R2 是低优先层（Priority=100）Day 起可用、完成更早。
     /// ⇒ 必须选 R1。若选 R2，说明实现退化成了「任何场景最早完成」——正是 0号位 禁止的口径。

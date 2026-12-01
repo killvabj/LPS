@@ -16,17 +16,42 @@
  *
  * 2026-11-18：新增 `getPool()`（P09 选单池）——依据 5号位 2026-11-18《知会C2-P09选单池pool已落码》
  *   （r14268～r14270）；新老判据=ACTIVE PV 参与关系，**禁按创建时间/单号前缀猜**。
+ *
+ * 2026-11-21（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P02）：
+ *   `OrderQuery` 补 `riskLevel` 后，订单页开始用**交付判定筛选**（按期/延期/未判定）
+ *   ⇒ 列表与 `delivery-kpi` 共用同一套 `query`，两边口径天然一致。
+ *
+ * 2026-11-23（依据 5号位《2026-11-23 复函4号位-P02四缺》A5/A6）：
+ *   `orderType` / `materialType` 两筛参已由后端补进**列表/COUNT/summary/facets/delivery-kpi 同一 WHERE**
+ *   ⇒ `OrderQuery` 补两参后 `{ ...query }` 原样透传即可，分区卡（PI/SO、FG/WIP）可**精确回筛**；
+ *   列表行另增 `materialType`（A6）。
+ *
+ * 2026-11-23：新增 `getFacets()`（`GET /api/order-query/facets`，dev 实测 200）
+ *   ⇒ 订单页「产品族」筛选下拉按 `productFamilyCodes` 收窄（不再列主数据 53 项全量）。
+ *
+ * 2026-11-29（依据 5号位《知会4号位-需求与供给页物料大分类改仓库类型…》§一，落码 r14512）：
+ *   `getDeliveryKpi` 增第二个参 `partitionBy`（`material` 默认 ／ `warehouse` 仓库类型分区）
+ *   ⇒ 交付 KPI 的分区维度由「物料大分类」改为「仓库类型」；后端未落该批时该参被忽略、响应无回显。
+ *
+ * 2026-11-30：`getTree` 增 **`skipNodes` / `takeNodes`**（R6-② 节点分页）
+ *   —— 依据 5号位-2026-11-30-复函4号位-订单树500回归认账已热修_逐字串字面n确系我方错_
+ *      同批落R6-2节点分页按识字形状_R3R4接回告收讫_4件候提交.md §二（落码 r14542～r14544）：
+ *   分页**只作用于 `nodes[]`**（深度序 depth, taskId；takeNodes ≤500，0/不传＝首页 500）；
+ *   `edges[]`/`demands[]` 仍一次给全（caps 照旧）⇒ 边表的节点号解析必须由面板**跨页累积**。
  */
 
 import { apsHttp } from './http'
 import type {
   DeliveryKpiResultDto,
+  KpiPartitionBy,
   OrderDetailDto,
+  OrderFacetsDto,
   OrderListItemDto,
   OrderListPageResult,
   OrderPoolQuery,
   OrderPoolResultDto,
   OrderQuery,
+  OrderStagePlanResultDto,
   OrderSummaryDto,
   OrderTreeResultDto
 } from './types'
@@ -84,20 +109,56 @@ export const orderApi = {
   /**
    * 交付 KPI 分区聚合（5号位 2026-11-17 B2，r14250～r14255 已落码；dev 实测 11-17）
    *
-   * `GET /api/order-query/delivery-kpi?planVersionId=…&<与列表同名同义的筛选参数>`
+   * `GET /api/order-query/delivery-kpi?planVersionId=…&<与列表同名同义的筛选参数>[&partitionBy=…]`
    *
-   * ⚠️ **筛选参数与列表端点同名同义**（多了个 `riskLevel`，本页不用）⇒
+   * ⚠️ **筛选参数与列表端点同名同义**（含 `riskLevel`）⇒
    *   「统计随筛选走」是端点自带的语义，前端把同一套 `query` 原样传下去即可。
-   * ⚠️ **不支持按订单类型筛选**（实测传 `orderType` 被静默忽略）⇒
-   *   SO / PI 两个分区只是**读数**，不是可点回列表的筛选项（列表端点没有该筛选维度）。
+   *   2026-11-21：订单页开始用 `riskLevel`（交付判定：按期/延期/未判定）⇒
+   *   列表与 KPI 用同一套 `query`，两边口径天然一致。
+   * ✅ 2026-11-23（5号位 复函 A5）：`orderType` / `materialType` 两筛参已落码（与本端点同一 WHERE）
+   *   ⇒ SO/PI 分区卡与 FG/WIP 分区卡的数字可**精确回筛**列表（点卡与 KPI 同集合）。
    * ⚠️ 越权校验同规：`factoryCode` / `domainKey` 越界 ⇒ 403（与列表一致）。
+   *
+   * ✅ 2026-11-29（5号位 知会 §一，落码 r14512）：增参 **`partitionBy`**
+   *   （`material` 默认＝原 FG/WIP 口径 ／ `warehouse`＝仓库类型分区；非法值后端 400），
+   *   响应回显 `partitionBy`；`partitionBy=warehouse` 时行分区键落 `warehouseCategory`。
+   *   ⚠️ 后端**未落该批**时（运行侧未重建）该参被忽略、响应无回显 ⇒ 页面据此判「维度不可用」。
    */
-  async getDeliveryKpi(query: OrderQuery): Promise<DeliveryKpiResultDto> {
+  async getDeliveryKpi(
+    query: OrderQuery,
+    partitionBy?: KpiPartitionBy
+  ): Promise<DeliveryKpiResultDto> {
     return apsHttp.get<DeliveryKpiResultDto>({
       url: '/api/order-query/delivery-kpi',
-      params: { ...query },
+      params: { ...query, partitionBy },
       silent: true,
       // 聚合失败只让 KPI 整块空态（store 侧处理），不整页跳 /500
+      noErrorRedirect: true
+    })
+  },
+
+  /**
+   * 筛选候选（`GET /api/order-query/facets`）
+   *
+   * 用途 = **筛选框候选**（产品族下拉按它收窄），不是统计面板。
+   *
+   * ⚠️ **随筛选走**（dev 实测 2026-11-23）：带 `productFamilyCode=CYL` ⇒ 六维全空；
+   *   带 `orderType=SALES_ORDER` ⇒ 计数 10247 → 2646。
+   *   ⇒ 调用方取「产品族候选」时须**剔除自身那一维的筛选**，否则选中即塌缩成只剩自己。
+   *
+   * ⚠️ `productFamilyCodes` 的值 = `ProductFamily.Code` 真族码（`FRL` 等），
+   *   与 RBAC 业务范围字典那套占位大族（`INJECTION`/`ASSEMBLY`/`TEST`）**不是同一套值**。
+   *
+   * 2026-11-29：facets 增两维（5号位回执 §三 R3，落码 r14533～r14535）——
+   *   `orderTypes`（PRODUCTION_INSTRUCTION／SALES_ORDER）与 `warehouseCategories`（**显示串**）。
+   *   ⚠️ 调用方取这两维候选时须**剔除自身那一维的筛选**（自锁），已在 store `loadFacets` 里做。
+   */
+  async getFacets(query: OrderQuery): Promise<OrderFacetsDto> {
+    return apsHttp.get<OrderFacetsDto>({
+      url: '/api/order-query/facets',
+      params: { ...query },
+      silent: true,
+      // 候选取不到只让下拉退回主数据全量，不整页跳 /500
       noErrorRedirect: true
     })
   },
@@ -111,13 +172,55 @@ export const orderApi = {
    * ⚠️ `planVersionId` 必填（漏传 ⇒ 真 400「planVersionId 必填」）。
    * ⚠️ 200 体内有**两个分态**，别当错误处理：
    *   `found=false`（订单不在该 PV）／`scopeDenied=true`（域外/工厂外，越权 fail-closed）。
+   *
+   * 2026-11-29：补 `keyword`（**服务端深层检索**，5号位 2026-11-23 复函 §一.3）：
+   *   服务端**全闭包**匹配任务号 / 物料码名 / 部门 / 单据号，**不受 500/1500/500 三段截断**影响
+   *   ⇒ 命中数 `keywordHitCount` 与命中行 `keywordHits[]` 是**全范围**口径，
+   *   与页面上「已加载 N（上限…）」那一段**不是同一个数**，两者都要摆出来。
+   *
+   * 2026-11-30：补 **R6-② 节点分页** `skipNodes`/`takeNodes`（5号位-2026-11-30-复函4号位
+   *   《订单树500回归认账已热修_同批落R6-2节点分页按识字形状…》§二，落码 r14542～r14544）：
+   *   - 只对 **`nodes[]`** 按**深度序（depth, taskId）**切页；`takeNodes ≤ 500`，0/不传＝首页 500；
+   *   - `nodesTotal` 恒为**全闭包计数**（不随页码变）；`nodesTruncated` 语义变为「**本页之外仍有节点**」；
+   *   - `edges[]` / `demands[]` 及各自 Total/旗位**不随节点页码变化**（caps 照旧一次给全）
+   *     ⇒ 边表跨页解析节点号要靠前端**跨页累积索引**（面板里做），不能只看当前页。
    */
-  async getTree(orderId: number, planVersionId: number): Promise<OrderTreeResultDto> {
+  async getTree(
+    orderId: number,
+    planVersionId: number,
+    keyword?: string,
+    skipNodes?: number,
+    takeNodes?: number
+  ): Promise<OrderTreeResultDto> {
     return apsHttp.get<OrderTreeResultDto>({
       url: `/api/order-query/${orderId}/tree`,
-      params: { planVersionId },
+      params: {
+        planVersionId,
+        keyword: keyword || undefined,
+        skipNodes: skipNodes || undefined,
+        takeNodes: takeNodes || undefined
+      },
       silent: true,
       // 取不到在面板里就地说明（分态/截断/空树各有各的说法），不整页跳 /500
+      noErrorRedirect: true
+    })
+  },
+
+  /**
+   * **Stage 级计划**（P02/P03 的 Stage 表；2026-11-30 新增）
+   *
+   * `GET /api/order-query/{orderId}/stage-plan?planVersionId=`
+   * 依据 5号位-2026-11-30-复函4号位《结构收口五问回执》§一（落码 r14545～r14549）。
+   *
+   * ⚠️ 粒度＝**大工艺 × 生产部门**；计划起止由**后端聚合**（min/max）——
+   *   前端**不把 Task 聚合成 Stage**（稿 v0.2 §P02 第 170 行绝对边界）。
+   * ⚠️ 与 tree **同 Scope 校验**（域/工厂 fail-closed）：`scopeDenied` / `found=false` 是业务分态，不是错误。
+   */
+  async getStagePlan(orderId: number, planVersionId: number): Promise<OrderStagePlanResultDto> {
+    return apsHttp.get<OrderStagePlanResultDto>({
+      url: `/api/order-query/${orderId}/stage-plan`,
+      params: { planVersionId },
+      silent: true,
       noErrorRedirect: true
     })
   },

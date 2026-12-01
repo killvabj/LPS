@@ -26,6 +26,11 @@
   Emits：
    - update:modelValue  关闭
    - submit             ids: number[]（已去重 + 按勾选顺序）
+
+  2026-11-23：加「无候选项」空态
+    （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_…_回执_v1.0_20261123.md Q1-Q6：
+     范围候选全部来自「业务范围维护」字典 ⇒ 字典空（尚未建档）时弹窗原本是一块空白，
+     用户无从判断是没数据还是页面坏了）。
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -176,6 +181,9 @@ const handleSubmit = async (): Promise<void> => {
 
     <div v-loading="loadingPrecheck" element-loading-text="正在加载当前分配…">
       <ElScrollbar max-height="50vh">
+        <div v-if="allOptionCount === 0" class="assign-empty">
+          暂无可分配的{{ dimension }}。请先到「角色与权限」下的对应维护页新建，再回到这里勾选。
+        </div>
         <div v-for="group in groups" :key="group.key" class="assign-group">
           <div class="assign-group-header">
             <span class="assign-group-label">{{ group.label }}</span>
@@ -252,6 +260,12 @@ const handleSubmit = async (): Promise<void> => {
   padding: 12px;
   background: var(--el-fill-color-light);
   border-radius: 4px;
+}
+.assign-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
 }
 .assign-group-header {
   display: flex;

@@ -45,6 +45,30 @@
  *   ① 4号位 在「角色管理→分配权限」把 `aps.admin.run` 绑到 `aps.admin.system`；
  *   ② `canRecoverRun` 改判 `apsAuth.has('aps.admin.run')`。
  *   ⚠️ 在该码落库前不得先改判（页面会全员禁用）。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P10｜运行与PlanVersion管理** 逐条核对：
+ *   - 已对齐、无需改码：admin-only 门控；运行列表含类型/状态/**期望Domain集合**、数据截止、错误信息；
+ *     **域详情分列「本次新版本 / 当前生效版本」**（不把旧 ACTIVE 标成本次成功版）；失败原因码区分「根因/被拖累」；
+ *     人工恢复=新建 Run、原 FAILED 保持失败；**无**强制激活/回滚/重新发布（稿「不做」项均无）；
+ *     Candidate 经 P09 候选页看 Base/状态，P10 不复制 Diff。
+ *   - **运行列表行内「产生的计划版本」取不到**（`ScheduleRunGovDto` 无 per-run PV 码；PV 只在选中批次的域详情里）
+ *     ⇒ 列表行**不加**该列，只在表头写明「各家产生的计划版本见上方域详情」；已出函 5号位
+ *     （@see docs/4号位致5号位_函_P10运行与版本管理_运行列表行缺产生的计划版本_请回执_v1.0_20261123.md）。
+ *
+ * 2026-11-23：按 3号位《P01-P13收口v0.2回执 H1-H10》**H3** 修「人工恢复」：
+ *   - recover 端点**零请求体**、受影响域由后端按原失败 Run 的 `ExpectedDomainKeysJson` 继承
+ *     ⇒ 不再发 `domainKeys/reason/actor`；弹窗由「填恢复原因（写入审计）」改**纯确认框**
+ *     （后端不消费 reason ⇒ 原「写入审计」是假承诺，已撤）。
+ *   - 本地仍保留：范围的 scope 断言 + `validate-domain-keys` 预校验（避免空恢复 400）。
+ *   - H1（`aps.admin.run`）/H4（放弃=不激活）/H6（scope 走 governance-query）/H10（manual-eta 按码收敛）核对已满足，未改。
+ *
+ * 2026-11-24：H1 甲案**第②步落地** —— `canRecoverRun` 改判 `apsAuth.has('aps.admin.run')`。
+ *   依据：0号位 2026-11-21 裁决 G-01（lps/LPS.APS.Core/Authorization/PermissionCodes.cs:18 RunAdmin）
+ *   + 3号位 2026-11-23 落码并部署（权限行 id=87；dev 实测 admin 调 recover 端点
+ *   得 400「ScheduleRun 不存在」⇒ 端点侧策略已注册并通过授权，pmc 同端点得 403）
+ *   + 4号位 2026-11-24 以覆盖式 PUT 绑定到 `aps.admin.system`（45 → 46 码）。
+ *   ⇒ 端点侧（recover 挂 RunAdmin）与前端判定**同一个码** ⇒ 不再依赖角色判定。
+ *   ⚠️ 改判后**须重新登录**：权限码随会话下发，旧会话里没有该码 ⇒ 「人工恢复」按钮不显示。
  */
 
 import { computed, onMounted } from 'vue'
@@ -57,6 +81,7 @@ import {
   RUN_STATUS_LABEL,
   RUN_STATUS_TAG,
   RUN_TYPE_LABEL,
+  triggerSourceLabel,
   type RunListItem
 } from '@/store/modules/aps/run'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
@@ -187,22 +212,11 @@ function runDuration(r: { startedAt: string; completedAt?: string | null }): str
 }
 
 /* ===== 触发来源：内部码翻中文 =====
+ * 2026-11-21：词表提到 store/modules/aps/run.ts（P01 首页块① 也要显示触发来源，两页共用一份）
+ *   依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P01 逐页核对。
  * 后端 `ScheduleRunGovDto.TriggeredBy` 声明域：'Hangfire' / UserId / 'API' / 'Agent'
  * ⇒ 除三个固定码外，其余取值都是**触发人标识**（自由文本，如 admin / 用户名 / 备注）。
  */
-const TRIGGER_SOURCE_LABEL: Record<string, string> = {
-  Hangfire: '系统定时触发',
-  API: '接口触发',
-  Agent: '智能体触发'
-}
-
-function triggerSourceLabel(raw?: string | null): string {
-  const v = (raw ?? '').trim()
-  if (!v) return '—'
-  if (TRIGGER_SOURCE_LABEL[v]) return TRIGGER_SOURCE_LABEL[v]
-  if (v === 'UserId' || v.startsWith('UserId')) return '人工触发'
-  return `人工触发（${v}）`
-}
 
 /* ===== 策略包版本：Id → 版本码（数据面 ④） ===== */
 function strategyProfileVersionCode(id?: number | null): string | null {
@@ -578,8 +592,10 @@ function goCandidate(planVersionId?: number | null): void {
  * 2026-11-21（H1 甲案待落地）：3号位 将新增 `aps.admin.run`（运行治理管理员，计划员不持）。
  *   该码落库 + 4号位 绑定到 `aps.admin.system` 后，本判定改 `apsAuth.has('aps.admin.run')`；
  *   在此之前保持角色判定（避免挂了没有的码 ⇒ 全员禁用）。
+ *
+ * 2026-11-24：H1 甲案第②步已落地 ⇒ 本判定**改按权限码** `aps.admin.run`（端点 recover 同码）。
  */
-const canRecoverRun = computed(() => apsAuth.isAdmin)
+const canRecoverRun = computed(() => apsAuth.has('aps.admin.run'))
 
 async function handleRecoverFailedRun(row: {
   id: number
@@ -594,35 +610,26 @@ async function handleRecoverFailedRun(row: {
     ElMessage.warning('这条排产记录没有登记排程域，无法发起恢复')
     return
   }
-  let reason = ''
+  // 3号位 2026-11-20 H3：recover 端点**零请求体**、受影响域由后端按原失败 Run 的
+  //   ExpectedDomainKeysJson 继承 ⇒ 不再让用户填「恢复原因」（后端不消费、不当审计写入口）。
   try {
-    const res = await ElMessageBox.prompt(
+    await ElMessageBox.confirm(
       `将对失败的排产记录 #${row.id} 发起人工恢复。\n` +
-        `排程域：${row.expectedDomainKeys.map(humanLabel).join(' / ')}\n` +
+        `受影响排程域（由后端按该批冻结的域集合继承）：${row.expectedDomainKeys
+          .map(humanLabel)
+          .join(' / ')}\n` +
         `原错误：${row.errorMessage ?? '-'}\n\n` +
-        `恢复会新建一次排产运行，原记录状态保持失败。\n` +
-        `请填写恢复原因（写入审计）：`,
+        `恢复会新建一次排产运行，原记录状态保持失败。`,
       '人工恢复失败的排产记录',
-      {
-        confirmButtonText: '确认恢复',
-        cancelButtonText: '取消',
-        inputType: 'textarea',
-        inputPlaceholder: '例如：生产指示位置数据已补齐，重新触发排程',
-        inputValidator: (val: string) => (val && val.trim().length >= 4 ? true : '至少 4 个字符'),
-        inputErrorMessage: '至少 4 个字符'
-      }
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消', type: 'warning' }
     )
-    reason = (res.value ?? '').trim()
   } catch {
     return
   }
-  const actor = apsAuth.userInfo?.userCode ?? 'unknown'
   try {
     const result = await runStore.recoverFailedRun({
       originalRunId: row.id,
-      domainKeys: row.expectedDomainKeys,
-      reason,
-      actor
+      domainKeys: row.expectedDomainKeys
     })
     ElMessage.success(
       `已发起恢复 → 新记录 #${result.newRunId}（原记录 #${result.originalRunId} 仍为失败）。列表已刷新。`
@@ -795,7 +802,8 @@ async function handleRecoverFailedRun(row: {
         <div class="panel-header">
           <span> 最近排产记录 </span>
           <span class="hint-text"
-            >点一行即可在上方查看那一批的各域进展；人工恢复会新建一次运行，原失败运行状态保持失败</span
+            >点一行即可在上方查看那一批的各域「本次新版本 /
+            当前生效版本」；人工恢复会新建一次运行，原失败运行状态保持失败</span
           >
         </div>
       </template>

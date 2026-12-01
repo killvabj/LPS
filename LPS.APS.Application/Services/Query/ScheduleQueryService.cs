@@ -124,8 +124,12 @@ public class ScheduleQueryService : IScheduleQueryService
     /// 三消费点（资源行/COUNT/任务体）同一文本——"totalTasks 随过滤变化"即由此结构保证。</summary>
     private const string GanttUserFilterTail = @"
                 AND (@HasUserDepts = 0 OR t.ProductionDepartmentId IN @UserDeptIds)
-                AND (@GanttOrderNo IS NULL OR EXISTS (SELECT 1 FROM [Order] og
-                     WHERE og.Id = t.OrderId AND og.OrderNo LIKE '% ' + @GanttOrderNo + '%'))";
+                AND (@HasGanttOrderNo = 0 OR EXISTS (SELECT 1 FROM [Order] og
+                     WHERE og.PlanVersionId = @Id AND og.Id = t.OrderId
+                       AND og.OrderNo LIKE '%' + @GanttOrderNo + '%'))";
+    // P04 H2 修（11-29 4号位件）：①原 '% ' 含前导空格＝笔误（恒空实证：真单号与不存在串同为 0、'%' 亦 0）；改 '%'。
+    // ②OR @X IS NULL 包裹→Has 标志（消除常量折叠盲区）；③补 og.PlanVersionId=@Id —— 模糊匹配限定本 PV 订单集（万行级扫描），
+    // 免全 [Order] 表扫描（45~60s/请求实证；四消费点同文本各自一次）。
 
     private const string GanttWindowPredicate = @"
                 AND (@From IS NULL OR t.PlannedEndTime IS NULL OR t.PlannedEndTime >= @From)
@@ -782,6 +786,7 @@ OPTION (MAXRECURSION 40)";
                 ResourceIds = resourceIds,
                 HasUserDepts = hasUserDepts,
                 UserDeptIds = departmentIds,
+                HasGanttOrderNo = ganttOrderNo is not null,
                 GanttOrderNo = ganttOrderNo
             }, departmentCodes),
             db: DatabaseId.APS);
@@ -807,6 +812,7 @@ OPTION (MAXRECURSION 40)";
                 ResourceIds = resourceIds,
                 HasUserDepts = hasUserDepts,
                 UserDeptIds = departmentIds,
+                HasGanttOrderNo = ganttOrderNo is not null,
                 GanttOrderNo = ganttOrderNo
             }, departmentCodes),
             db: DatabaseId.APS);
@@ -901,6 +907,7 @@ OPTION (MAXRECURSION 40)";
                 ResourceIds = resourceIds,
                 HasUserDepts = hasUserDepts,
                 UserDeptIds = departmentIds,
+                HasGanttOrderNo = ganttOrderNo is not null,
                 GanttOrderNo = ganttOrderNo,
                 Fetch = effectiveLimit + 1,          // 多取1行判溢出：hasMore 零额外查询、永不撒谎
                 HasCursor = hasCursor,
@@ -1027,6 +1034,7 @@ OPTION (MAXRECURSION 40)";
                     To = to,
                     HasUserDepts = hasUserDepts,
                     UserDeptIds = departmentIds,
+                    HasGanttOrderNo = ganttOrderNo is not null,
                     GanttOrderNo = ganttOrderNo
                 }, departmentCodes),
                 db: DatabaseId.APS)).ToList();

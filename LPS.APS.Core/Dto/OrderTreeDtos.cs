@@ -38,10 +38,21 @@ public sealed class OrderTreeResultDto
     public List<OrderTreeNodeDto> Nodes { get; init; } = new();
     public List<OrderTreeEdgeDto> Edges { get; init; } = new();
     public List<OrderTreeDemandDto> Demands { get; init; } = new();
+    /// <summary>R8（11-30 4号位件）：本次分组维度回显（null=未分组请求）。JSON: nodeGroupBy</summary>
+    public string? NodeGroupBy { get; init; }
+    /// <summary>R8：各分组「已加载 / 共 M / 还有下一页」三件套（`total`=服务端**全闭包**计数，不受分页影响）。JSON: nodeGroups</summary>
+    public List<OrderTreeNodeGroupDto> NodeGroups { get; init; } = new();
     /// <summary>H2：关键词命中的闭包全量前 200 行（keyword 未传=空数组）。JSON: keywordHits</summary>
     public List<OrderTreeHitDto> KeywordHits { get; init; } = new();
     /// <summary>H2：服务端全量命中总数（keyword 未传=键省略 null≠0——三态纪律）。JSON: keywordHitCount</summary>
     public int? KeywordHitCount { get; init; }
+
+    /// <summary>R6（11-29）：三段**全闭包总数**（不设上限；与截断旗位并存——「已加载/总数」两态可分）。JSON: nodesTotal</summary>
+    public int NodesTotal { get; init; }
+    /// <summary>JSON: edgesTotal</summary>
+    public int EdgesTotal { get; init; }
+    /// <summary>JSON: demandsTotal（本根订单 PSA 行全量计数）</summary>
+    public int DemandsTotal { get; init; }
 
     public bool NodesTruncated { get; init; }
     public bool EdgesTruncated { get; init; }
@@ -52,6 +63,16 @@ public sealed class OrderTreeResultDto
 
     /// <summary>根订单无任何 Task/份额行时的如实位（树空=未排/无承接，≠接口失败）。</summary>
     public bool RootHasOwnTasks { get; init; }
+
+    // ① 交付结论（11-30 4号位件）：与 OrderListItemDto 同名同义——P03 独立页只调 tree 即得。
+    /// <summary>APS 预计生产完成＝同 PV Task MAX(PlannedEndTime)。JSON: plannedCompletionTime</summary>
+    public DateTime? PlannedCompletionTime { get; init; }
+    /// <summary>自然小时差（前端折天，A4 已裁口径）。JSON: delayHours</summary>
+    public decimal? DelayHours { get; init; }
+    /// <summary>DELAYED/ON_TRACK；无任务或交期缺 ⇒ 键省略。JSON: riskLevel</summary>
+    public string? RiskLevel { get; init; }
+    /// <summary>主因码（15 码白名单、ImpactHours 最大）。JSON: primaryReasonCode</summary>
+    public string? PrimaryReasonCode { get; init; }
 }
 
 /// <summary>树节点=一个 Operation Task（P06 详情可直接以 taskId 跳）。</summary>
@@ -59,6 +80,8 @@ public sealed class OrderTreeNodeDto
 {
     public long TaskId { get; init; }
     public string? TaskNo { get; init; }
+    /// <summary>R4（11-29）：生产依据单据原值（Task.MTS_InstructionNo；出口组装合法=出荷指示号、空=无——**类型判据未定，发布方不猜**）。JSON: instructionNo</summary>
+    public string? InstructionNo { get; init; }
     public int MaterialId { get; init; }
     public string? MaterialCode { get; init; }
     public string? MaterialName { get; init; }
@@ -77,6 +100,9 @@ public sealed class OrderTreeNodeDto
     public string? ResourceName { get; init; }
     public int? ManualSlotId { get; init; }
     public string? ManualSlotCode { get; init; }
+    /// <summary>R8（11-30 4号位件）：物料大类（`Material.MaterialType` 原值；不可关联=null）——
+    /// 供页面按「成品／半成品(WIP)／原材料」分组而不必二次取数。JSON: materialType</summary>
+    public string? MaterialType { get; init; }
     public decimal Quantity { get; init; }
     public string Uom { get; init; } = string.Empty;
     public DateTime? PlannedStart { get; init; }
@@ -162,4 +188,52 @@ public sealed class OrderTreeDemandDto
     public string? NextRequiredStageCode { get; init; }
     /// <summary>剩余路径 JSON 原文透传（结构归 2号位 写侧；前端如需展开按原文解析，后端不二次定义）。</summary>
     public string? RemainingStagePathJson { get; init; }
+}
+
+/// <summary>R8（11-30 4号位件）：树分组三件套。「已加载 N / 共 M / 还有下一页」=loaded/total/hasMore。
+/// **total 取服务端全闭包计数**（不受 nodeLimit/边 cap/分页影响）；loaded=按深度序前缀的**累计**已返回数；
+/// groupKey=材料大类 / Stage 码 / 闭包深度（按请求 nodeGroupBy）；属性缺失组（如无 Material 行）groupKey=null。</summary>
+public sealed class OrderTreeNodeGroupDto
+{
+    public string? GroupKey { get; init; }
+    public int Total { get; init; }
+    public int Loaded { get; init; }
+    public bool HasMore { get; init; }
+}
+
+/// <summary>④ Stage 表行（11-30）：后端聚合 min/max 计划起止——**前端不聚合 Task 成 Stage**（稿第 170 行绝对边界）。
+/// 粒度=大工艺×生产部门（同 Stage 跨部门时分行，如实）；单据**原号多值**（不判类型，类型待 0 裁）。</summary>
+public sealed class StagePlanRowDto
+{
+    public string? StageCode { get; init; }
+    /// <summary>JSON: productionDepartmentId（页面只显示名）</summary>
+    public int? ProductionDepartmentId { get; init; }
+    public string? ProductionDepartmentName { get; init; }
+    /// <summary>生产依据单据**原号**去重集（可为空=无单据；**documentType 待 0 裁，未裁前不提供**）。JSON: instructionNos</summary>
+    public List<string> InstructionNos { get; init; } = new();
+    public DateTime? PlannedStart { get; init; }
+    public DateTime? PlannedEnd { get; init; }
+    /// <summary>SCHEDULED／DELAYED／UNSCHEDULED（判据=MaxEnd 日期级 vs 订单交期；全部无计划=UNSCHEDULED）。JSON: scheduleStatus</summary>
+    public string? ScheduleStatus { get; init; }
+    public int TaskCount { get; init; }
+    /// <summary>R2（11-30 4号位件）：**行来源**——`TASK`=已排 Task 聚合；`DEMAND_CHAIN`=demand-stage 事实
+    /// （与 demand-reconciliation 同一 `UnscheduledSource` 三族谓词；两 PV 实测 Task 阶段集 ⊆ 该族）。
+    /// 链上未排 Stage：plannedStart/PlannedEnd=null、scheduleStatus=UNSCHEDULED、taskCount=0。JSON: stageSource</summary>
+    public string? StageSource { get; init; }
+    /// <summary>R2：**生产部门来源**——`TASK`=任务行原值；`MATERIAL_STAGE_CONTEXT`=物料×Stage 默认部门映射
+    /// （MaterialStageDeptContext.IsCurrent=1，是维护口径**不是排程事实**）；null=未提供（不猜）。JSON: departmentSource</summary>
+    public string? DepartmentSource { get; init; }
+    /// <summary>R3（11-30 4号位件）：触及本 Stage 的 demand 键（`LogicalDemandKey`，与 demand-reconciliation 同
+    /// 命名空间；实测一单内同 Stage 最多 6 个）——**多值数组**，不用单值 demandKey 以免把多对多压成一对一。JSON: demandKeys</summary>
+    public List<string> DemandKeys { get; init; } = new();
+}
+
+/// <summary>Stage 计划响应（GET /api/order-query/{orderId}/stage-plan）。</summary>
+public sealed class StagePlanResultDto
+{
+    public int PlanVersionId { get; init; }
+    public long OrderId { get; init; }
+    public bool Found { get; init; }
+    public bool ScopeDenied { get; init; }
+    public List<StagePlanRowDto> Rows { get; init; } = new();
 }

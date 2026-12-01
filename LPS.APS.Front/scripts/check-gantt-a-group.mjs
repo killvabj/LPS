@@ -21,13 +21,15 @@
  *   - 登录一次即可（dev 登录限流 5 次/分钟）
  *   - ⚠️ 必须 --no-proxy-server：本机系统代理会把 Chrome 绕到**已部署那套** ⇒ 假绿
  *     （见记忆 feedback_e2e_proxy_misroute）；并加「页面脚本来自本机 dev」的守卫
+ * 2026-11-25：Chrome 收尾统一走 lib/cdpCleanup.mjs（按 profile 目录匹配进程杀干净 + 删目录带重试；旧写法按 launcher PID 杀打不干净 ⇒ 每轮漏进程漏目录，11-25 实测累计 174 个残留 profile ≈ 15 GB）。
  */
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
 import http from 'node:http'
+import { cleanupChrome } from './lib/cdpCleanup.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -80,14 +82,7 @@ const chrome = spawn(CHROME, [
 ], { stdio: 'ignore' })
 
 function killChrome() {
-  try {
-    execFileSync('taskkill', ['/pid', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' })
-  } catch {}
-  // 2026-11-13: 顺手删掉本轮 Chrome 临时 profile —— 以前只杀进程不删目录，
-  // 每跑一次实看就在 C:\Users\...\Temp 留 ~0.2 GB，攒几十次就把 C 盘撑爆了。
-  try {
-    rmSync(profileDir, { recursive: true, force: true })
-  } catch {}
+  cleanupChrome(profileDir, chrome.pid)
 }
 const watchdog = setTimeout(() => { console.error('WATCHDOG 超时'); killChrome(); process.exit(2) }, 300000)
 
@@ -333,6 +328,17 @@ async function main() {
       && dimOptions.length === 7,
     `选项=${JSON.stringify(dimOptions)}`)
 
+  // 2026-11-21：v0.2 稿 §4 P04「同一甘特支持三种组织方式」⇒ 前 3 项按稿原句命名并置顶
+  //   （「按根订单→大工艺→部门→任务」／「按资源→时间顺序」／「按生产部门→资源→任务」）。
+  //   ⚠️ 这三项**仍是同一张甘特**（同一份数据、同一端点），只换泳道层级 ⇒ 断言「三项都在 + 顺序对」。
+  judge('① P04 三种组织方式按稿命名并置顶（同 7 项，其余 4 项保留）',
+    Array.isArray(dimOptions)
+      && dimOptions.length === 7
+      && dimOptions[0] === '按根订单→大工艺→部门→任务'
+      && dimOptions[1] === '按资源→时间顺序'
+      && dimOptions[2] === '按生产部门→资源→任务',
+    `选项=${JSON.stringify(dimOptions)}`)
+
   // 裁剪区域：工具栏（含「维度」下拉）+ 甘特左侧行名列（放大 2 倍才看得清文案）
   const CLIP = { x: 220, y: 150, width: 1000, height: 620 }
   await shot('01-by-resource', CLIP)
@@ -360,7 +366,8 @@ async function main() {
     `维度=${byMaterial.dim} 泳道文案=${JSON.stringify(materialLabel)} 泳道行=${byMaterial.laneRows}`)
 
   // 回到按资源（下面 A3 的基线）
-  await pickSelect(dimExpr, '按资源')
+  // ⚠️ 2026-11-21：选项名按 v0.2 稿 §4 P04 改为「按资源→时间顺序」
+  await pickSelect(dimExpr, '按资源→时间顺序')
   await sleep(2500)
 
   /* ---------- ② A3 只看延期 / 只看工序 ---------- */

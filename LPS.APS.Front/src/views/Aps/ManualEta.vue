@@ -58,6 +58,17 @@
  *     物料候选按该 PO 行自动收窄（组合档自带仓库）⇒ 采购担当不用再从 258 个仓库里挑。
  *   - ⚠️ 权限不变：仍是 `aps.manual_eta.edit` 才能新增/编辑，`aps.manual_eta.cancel` 才能取消。
  *
+ * 2026-11-25：修「新增」按钮点击回调的类型错误（依据 2026-11-25 菜单 RBAC 收口时 `pnpm ts:check` 报出的既有 TS2322）。
+ *   - `@click="openCreate"` 会把 MouseEvent 当第一个实参传给 `openCreate(prefill?: { poNo?: string; lineNo?: number })`
+ *     ⇒ 改成 `@click="openCreate()`，**零行为变化**（原来也吃不下这个事件）。
+ *
+ * 2026-11-29：物料候选的**单号检索只剩采购订单号一路**（依据
+ *   APS_V1_20261124_5号位致4号位_知会-ERP收货视图停用_供给事实行已收货档与人工到货单号检索第三路移除_v1.0_20261124.md §一②）：
+ *   - 原两路（`SupplyFact_Pipeline` ＋ ERP 收货视图）⇒ 后一路随 `ERP_Received_ByDocument_View` 停用**移除**
+ *     ⇒ **输入真 PO 号照旧命中；输入 PI 号（生产指示号）查无返空**（那一路本来语义就错——拿 PI 号当 PO 号用）。
+ *   - 抽屉「采购订单」位加一句提示「只填采购订单号（PO）；生产指示号（PI）查不出物料」，
+ *     物料搜不到时的空态文案同步补这一句 ⇒ 用户知道自己填错单号类型，不是系统坏了。
+ *
  * RBAC（@see 审核报告 P1-14/15）：
  *  - aps.manual_eta.view：只读
  *  - aps.manual_eta.edit：新增 / 编辑
@@ -1100,7 +1111,7 @@ onMounted(() => {
               <Icon icon="vi-ep:refresh" />
               刷新
             </ElButton>
-            <ElButton size="small" type="primary" :disabled="!canWrite" @click="openCreate">
+            <ElButton size="small" type="primary" :disabled="!canWrite" @click="openCreate()">
               <Icon icon="vi-mdi:plus" />
               新增
             </ElButton>
@@ -1253,8 +1264,12 @@ onMounted(() => {
             <ElInput
               v-model="form.poNo"
               :disabled="drawerMode === 'edit'"
-              placeholder="例如：PO-2026-1001"
+              placeholder="例如：PO-2026-1001（只支持采购订单号）"
             />
+            <!-- 2026-11-29（5号位-2026-11-24《ERP 收货视图停用》知会 §一②）：
+                 单号检索原有两路（SupplyFact_Pipeline ＋ ERP 收货视图），后一路已随视图停用移除
+                 ⇒ **输入真 PO 号照旧命中；输入 PI 号（生产指示号）查无返空**。 -->
+            <span class="muted small">只填采购订单号（PO）；生产指示号（PI）查不出物料。</span>
           </ElFormItem>
           <ElFormItem label="行号" prop="lineNo">
             <ElInput
@@ -1297,7 +1312,7 @@ onMounted(() => {
                 按订单收窄的供货组合接口暂时取不到（后端可能还没部署新版本）；请核对采购订单号与行号，或清空采购订单号按关键字搜索。
               </template>
               <template v-else>
-                没查到物料：该采购订单在供货数据里没有对应的物料，请核对采购订单号与行号；也可清空采购订单号，按关键字搜索全部物料。
+                没查到物料：该采购订单在供货数据里没有对应的物料，请核对采购订单号与行号（这里只认采购订单号 PO，填生产指示号 PI 查不到）；也可清空采购订单号，按关键字搜索全部物料。
               </template>
             </span>
             <span

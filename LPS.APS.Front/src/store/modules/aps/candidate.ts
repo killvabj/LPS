@@ -11,12 +11,21 @@
  *
  * 权限码门控（v1.2 §23.1）：aps.candidate.confirm / aps.candidate.activate，
  * 可激活性一律以后端 CandidateBriefDto.canActivate 为准，前端不自行推断。
+ *
+ * 2026-11-27：新增「最近一次失败的候选运行」（BL2 显式空态的可读原因）
+ *  （依据《3号位致4号位·局部插单候选BOM批次身份按需求侧来源解析_BL1裁甲_BL2裁乙_BL3收执_回执_v1.0_20261126.md》BL2 裁乙：
+ *    「批次身份不可用等真实失败场景仍落 FAILED 候选 PlanVersion，前端按『本次候选未生成，原因：…』显式空态展示」）。
+ *  - 候选列表端点只列 `Status='CANDIDATE'`（5号位 `OverviewQueryRepository.cs:274`），
+ *    失败的候选版本（Status=FAILED）**不进列表** ⇒ 列表拿不到失败原因；
+ *  - 故原因取自 3号位 Run 列表端点（`errorMessage` 随 Run 可读），并**只取本人发起的候选类运行**
+ *    （后端把 `ScheduleRun.TriggeredBy` 写当前登录人工号 ⇒ 不会显示他人的失败）。
  */
 
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
   candidateApi,
+  runApi,
   ApiError,
   type CandidateActionAck,
   type CandidateActivateInput,
@@ -24,7 +33,8 @@ import {
   type CandidateComparisonView,
   type CandidateConfirmInput,
   type DomainKey,
-  type RunScopeDto
+  type RunScopeDto,
+  type ScheduleRunGovDto
 } from '@/api/aps-v1'
 import { useApsAuthStore } from './auth'
 import { useDomainStore } from './domain'
@@ -79,6 +89,23 @@ function toListItem(b: CandidateBriefDto): CandidateListItem {
   }
 }
 
+/**
+ * 最近一次失败的候选运行（只取**本人发起**的候选类运行）
+ *  - 三个字段全部来自后端 Run 行；前端不加工文案、不补任何后端没给的字段
+ */
+export interface CandidateFailureBrief {
+  runType: string
+  /** 后端 `ScheduleRun.ErrorMessage`（FAILED 时可读；缺失时为空串） */
+  errorMessage: string
+  startedAt: string
+}
+
+/**
+ * 非候选类运行 —— 夜批全量与仿真不是「本次候选」，
+ * 不进候选页的失败提示（否则用户会看到与自己无关的夜批失败）。
+ */
+const NON_CANDIDATE_RUN_TYPES = new Set(['FULL_SCHEDULE', 'SIMULATION'])
+
 export const useCandidateStore = defineStore('aps.candidate', () => {
   // ===== state =====
   const list = ref<CandidateListItem[]>([])
@@ -95,6 +122,9 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
   const scope = ref<RunScopeDto | null>(null)
   const scopeLoading = ref(false)
   const scopeError = ref<string | null>(null)
+  /** 本人最近一次失败的候选运行（BL2 显式空态的可读原因；取不到时为 null） */
+  const latestFailure = ref<CandidateFailureBrief | null>(null)
+  const failureLoading = ref(false)
 
   // ===== getters =====
   const currentCandidateId = computed(
@@ -171,6 +201,55 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
       handleError(err)
     } finally {
       listLoading.value = false
+    }
+  }
+
+  /**
+   * 取「本人最近一次失败的候选运行」——BL2 显式空态的**可读原因**来源（2026-11-27）
+   *
+   *  - 数据源：3号位 Run 列表（分页端点优先，取不到降级数组端点）
+   *  - 三重过滤：① 候选类运行（排除夜批全量/仿真）② `status === 'FAILED'`
+   *    ③ `TriggeredBy` = 当前登录人工号（后端写入的是**登录人工号**，不是请求体 ⇒ 可作身份依据）
+   *  - **失败不写页面级 error**：取不到原因时页面退回普通空态，不让整页变红
+   */
+  async function loadLatestFailure(): Promise<void> {
+    failureLoading.value = true
+    try {
+      const paged = await runApi
+        .listRunsPaged({ page: 1, pageSize: 50, status: 'FAILED' })
+        .catch(() => null)
+      const rows: ScheduleRunGovDto[] = paged
+        ? paged.items
+        : await runApi.listRuns(50, { silent: true })
+      const me = new Set(
+        [
+          apsAuth.userInfo?.userCode,
+          apsAuth.userInfo?.userId != null ? String(apsAuth.userInfo.userId) : ''
+        ].filter((x): x is string => !!x)
+      )
+      const mine = rows
+        .filter(
+          (r) =>
+            r.status === 'FAILED' &&
+            !NON_CANDIDATE_RUN_TYPES.has(r.runType) &&
+            !!r.triggeredBy &&
+            me.has(r.triggeredBy)
+        )
+        .sort((a, b) =>
+          a.startedAt === b.startedAt ? b.id - a.id : a.startedAt < b.startedAt ? 1 : -1
+        )
+      const top = mine[0]
+      latestFailure.value = top
+        ? {
+            runType: top.runType,
+            errorMessage: top.errorMessage ?? '',
+            startedAt: top.startedAt
+          }
+        : null
+    } catch {
+      latestFailure.value = null
+    } finally {
+      failureLoading.value = false
     }
   }
 
@@ -345,6 +424,8 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
     scope,
     scopeLoading,
     scopeError,
+    latestFailure,
+    failureLoading,
     currentCandidateId,
     currentHeader,
     canConfirm,
@@ -356,6 +437,7 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
     roleAllowedToActivate,
     humanLabel,
     loadList,
+    loadLatestFailure,
     loadComparison,
     loadScope,
     confirm,

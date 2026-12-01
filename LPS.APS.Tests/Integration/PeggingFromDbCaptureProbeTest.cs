@@ -108,7 +108,7 @@ public class PeggingFromDbCaptureProbeTest
         // ── 1) 生产同一份上下文装载（反射调用 private，避免改生产代码）──────────────
         //   LoadSchedulingContextAsync = Resources/Calendar + Inventory + MESProgress
         var context = await InvokePrivateAsync<SchedulingContext>(
-            scheduling, "LoadSchedulingContextAsync", pv, pv.SourceScheduleRunId, ct);
+            scheduling, "LoadSchedulingContextAsync", pv, pv.SourceScheduleRunId, ct, null);
         context.StrategyProfileVersionId = strategyVersionId;
         context.DataCutoffTime = dataCutoffTime;
         await InvokePrivateVoidAsync(scheduling, "LoadStrategyConfigAsync", context, strategyVersionId, ct);

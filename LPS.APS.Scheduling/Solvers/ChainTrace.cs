@@ -50,8 +50,22 @@ internal static class ChainTrace
     internal static bool Enabled => !string.IsNullOrEmpty(Path) && Targets is not null;
 
     /// <summary>该需求是否在本次白名单内 —— 未启用恒 `false`。</summary>
+    /// <remarks>
+    /// 2026-11-30：支持**后缀匹配**。重跑失败域会新建 PVR PlanVersion，需求键前缀随之改变
+    /// （`999683_455423` → `999685_455423`），精确白名单在跑前无法预知新前缀。
+    /// 白名单项写 `455423` 即可匹配任意 PV 前缀的同序号需求；精确键仍按原语义优先命中。
+    /// 未启用时 `Enabled` 恒 false ⇒ 热路径零开销不变。
+    /// </remarks>
     internal static bool IsTarget(string? demandKey)
-        => Enabled && !string.IsNullOrEmpty(demandKey) && Targets!.Contains(demandKey);
+    {
+        if (!Enabled || string.IsNullOrEmpty(demandKey)) return false;
+        if (Targets!.Contains(demandKey)) return true;
+        foreach (var t in Targets)
+        {
+            if (t.Length > 0 && demandKey.EndsWith(t, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// 写一行。字段顺序固定：`key, batch, phase, op, stage, event, resource, a, b, note`。

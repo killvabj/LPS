@@ -5,6 +5,8 @@
  *  - `GET /api/pegging-trace`               列表（bare 数组，**无 total**，skip/take）
  *  - `GET /api/pegging-trace/count`         **筛选后总条数**（5号位 2026-11-14 落码，形状 B）
  *  - `GET /api/pegging-trace/summary`       汇总（总数 + 两类分布；`items` 恒空）
+ *  - `GET /api/pegging-trace/unresolved`    **未闭合结果**（2026-11-30 4号位件 P07-R4；独立表）
+ *  - `GET /api/pegging-trace/unresolved/count` 未闭合结果总数（同上）
  *
  * 职责边界：5号位只读 `PeggingSupplyAllocation`，不重算 Allocation。本页同样只读、零写调用。
  * 本模块**没有 mock 分支** —— 页面上的每个数字都必须来自真实端点。
@@ -14,6 +16,11 @@
  *   再在前端合并，口径容易打架。列表端点的 `orderNo`（LIKE 命中 RootOrderNo/CurrentOrderNo）
  *   与 `rootOrderId`（精确）与其它筛选项**同一条 WHERE**，一次请求即可取全该订单的行
  *   （take 上限 500，取满时页面提示可能未取全）。
+ *
+ * 2026-12-01：接 **P07-R4 未闭合结果**读面（依据稿 v0.2 §4 P07 第 235 行 +
+ *   5号位 2026-11-30 4号位件 P07-R4 落码）：新增 `unresolved` / `unresolvedCount`
+ *   两个方法（`GET /api/pegging-trace/unresolved` 与 `/unresolved/count`）。
+ *   ⇒ 这类事实是「非正式、非承诺」结果，页面单列一个页签，**不与正式 Supply 混表**。
  */
 
 import { apsHttp } from './http'
@@ -21,7 +28,9 @@ import type {
   PeggingTraceCountDto,
   PeggingTraceDto,
   PeggingTraceQuery,
-  PeggingTraceSummaryDto
+  PeggingTraceSummaryDto,
+  PeggingUnresolvedQuery,
+  UnresolvedSupplyResultDto
 } from './types'
 
 export const peggingTraceApi = {
@@ -61,5 +70,34 @@ export const peggingTraceApi = {
       params: { planVersionId },
       silent: true
     })
+  },
+
+  /**
+   * **未闭合结果**（5号位 2026-11-30 4号位件 P07-R4 落码）
+   *
+   * - 端点：`GET /api/pegging-trace/unresolved?planVersionId=&materialCode=&category=&skip=&take=`
+   * - 源＝`APS_UnresolvedCrossFactorySupplyResult`（**独立表**）：规划占位 / 跨域 SH 缺 /
+   *   未闭合净量等**非承诺**事实 ⇒ 页面**单列一个页签**呈现，不与正式 Supply / Allocation 混表。
+   * - 数据范围＝**目标厂**（`TargetFactoryId → Factory.Code` IN 授权集，空集 fail-closed）。
+   */
+  async unresolved(query: PeggingUnresolvedQuery): Promise<UnresolvedSupplyResultDto[]> {
+    return apsHttp.get<UnresolvedSupplyResultDto[]>({
+      url: '/api/pegging-trace/unresolved',
+      params: { ...query },
+      silent: true
+    })
+  },
+
+  /** 未闭合结果总数（与 `unresolved` 同名同义参数、同一 WHERE） */
+  async unresolvedCount(query: PeggingUnresolvedQuery): Promise<number> {
+    const filters: PeggingUnresolvedQuery = { ...query }
+    delete filters.skip
+    delete filters.take
+    const r = await apsHttp.get<PeggingTraceCountDto>({
+      url: '/api/pegging-trace/unresolved/count',
+      params: { ...filters },
+      silent: true
+    })
+    return r?.total ?? 0
   }
 }

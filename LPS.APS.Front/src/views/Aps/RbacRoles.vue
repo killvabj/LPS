@@ -12,6 +12,13 @@
   红线：
    - 系统角色保护：isSystemRole=true → 删除/停用按钮 disabled（Tooltip 明示）
    - 覆盖式 PUT（permissions / scopes）：默认全不勾选 + 红色 Alert + 二次确认
+
+  2026-11-23：「分配业务范围」弹窗按回执 Q1-Q6 裁定同步
+    （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_ProductFamily退役Factory不强制交集Department保留_回执_v1.0_20261123.md）：
+   - ProductFamily 维**退役**（Q3）⇒ 弹窗不再提供该维选项；已绑该维的角色不再预勾选
+     （该维无任何范围消费端点 ⇒ 空授权，提交即解绑）
+   - 范围字典改 `listAllScopes`（自动翻页）：3号位 Q6 脚本会把 296 条生产课建成范围策略，
+     后端 pageSize 上限 200 单页取不全 ⇒ 生产课必须能列全才勾得到
 -->
 <script setup lang="tsx">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -41,6 +48,7 @@ import {
   type RoleSummaryDto,
   type PermissionSummaryDto,
   type DataScopePolicyDto,
+  RETIRED_SCOPE_TYPES,
   SCOPE_TYPE_LABELS
 } from '@/api/aps-v1'
 import AssignDialog, { type AssignGroup } from './components/AssignDialog.vue'
@@ -84,13 +92,13 @@ async function loadRoles(): Promise<void> {
 }
 
 async function loadAux(): Promise<void> {
-  // 权限码 + 范围列表是 AssignDialog 预勾选用；pageSize=200 拿到完整集（v1.0 上限）
+  // 权限码 + 范围列表是 AssignDialog 预勾选用；范围走 listAllScopes（自动翻页 ⇒ 296 条生产课也列全）
   const [p, s] = await Promise.all([
     rbacApi.listPermissions({ pageSize: 200 }),
-    rbacApi.listScopes({ pageSize: 200 })
+    rbacApi.listAllScopes()
   ])
   permissions.value = p.items
-  scopes.value = s.items
+  scopes.value = s
 }
 
 async function loadAll(): Promise<void> {
@@ -343,6 +351,8 @@ const assignScopeShowReadBackWarning = ref(false)
 const scopeGroups = computed<AssignGroup[]>(() => {
   const map = new Map<string, DataScopePolicyDto[]>()
   for (const s of scopes.value) {
+    // Q3：ProductFamily 维已退役（无消费端点 ⇒ 空授权）⇒ 弹窗不再提供该维选项
+    if (RETIRED_SCOPE_TYPES.includes(s.scopeType)) continue
     const arr = map.get(s.scopeType) ?? []
     arr.push(s)
     map.set(s.scopeType, arr)
@@ -366,7 +376,10 @@ async function openAssignScope(row: RoleSummaryDto): Promise<void> {
   assignScopeVisible.value = true
   try {
     const currentScopes = await rbacApi.getRoleScopes(row.id)
-    assignScopePreCheckedIds.value = currentScopes.map((s) => s.id)
+    // 已退役维度的绑定不再展示（Q3）⇒ 也不预勾选：提交即解绑（该维是空授权，无实际影响）
+    assignScopePreCheckedIds.value = currentScopes
+      .filter((s) => !RETIRED_SCOPE_TYPES.includes(s.scopeType))
+      .map((s) => s.id)
   } catch (err) {
     console.error('openAssignScope: getRoleScopes failed', err)
     assignScopePreCheckedIds.value = []

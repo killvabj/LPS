@@ -16,6 +16,11 @@ public sealed class PeggingTraceDto
     // 需求侧
     public long? RootOrderId { get; init; }
     public string? RootOrderNo { get; init; }
+    /// <summary>P07-R8（11-30 4号位件）：根订单的 **MTS 指令号（数值）**（`[Order].MTS_InstructionNo`，只读 JOIN）——
+    /// 与 `GET /api/pi-position`（`ProductionInstructionPositionSnapshot.ProductionInstructionNo`）**两侧互认的定位键**
+    /// （贵方实测 ERP 单号 `P16397033` 在 Position 侧不存在、数值 `16397033` 存在即此因）。
+    /// 实测覆盖：PV 999679 全部 540 行有值；PI 类根订单 524/524 行在 Position 快照内。</summary>
+    public string? RootInstructionNo { get; init; }
     public long? CurrentOrderId { get; init; }
     public string? CurrentOrderNo { get; init; }
     public string? OrderType { get; init; }
@@ -37,6 +42,11 @@ public sealed class PeggingTraceDto
     public string? SupplyDocumentNo { get; init; }
     public string? SupplyMode { get; init; }
     public int? CrossFactoryEdgeId { get; init; }
+    /// <summary>P07-R6（11-30 4号位件）：跨厂 SH 的**源厂/目标厂**（`CrossFactoryEdgeId → APS_BOM_CROSS_FACTORY_EDGE_RAW`
+    /// `.FromFactoryCode/.ToFactoryCode`，只读 JOIN，实测 join 100%）。null=非跨厂行/边缺。**注意实测事实**：
+    /// 全库 20,578 行 `INTER_FACTORY_ORDER` 的源/目标厂**两列从不互异**（BJ-BJ 20,054／CN-CN 424／TJ-TJ 100）——见回执。</summary>
+    public string? CrossFactorySourceFactoryCode { get; init; }
+    public string? CrossFactoryTargetFactoryCode { get; init; }
     public int? TransportLeadTimeHours { get; init; }
 
     // 时间
@@ -91,6 +101,47 @@ public sealed class PeggingTraceSummaryDto
 public sealed class PeggingTraceCountDto
 {
     public int Total { get; init; }
+}
+
+/// <summary>
+/// P07-R4（11-30 4号位件）：**未闭合结果**行（`APS_UnresolvedCrossFactorySupplyResult` 只读投影）。
+/// 稿第 235 行「非正式、非承诺结果作为辅助说明/未闭合结果**显示**，不伪装成正式 Supply/Allocation/PI/SH 单据」——
+/// 本 DTO 即那一类事实的独立读面（**不与 PSA 行混表**）。实测：7 个 PV 共 2,165 行，`UnresolvedCategory` 全 `SH_MISSING`；
+/// 当前 ACTIVE 抽样 PV 999679 = **0 行**（该 PV 确实无未闭合结果，是「明确零」不是「查不到」）。
+/// </summary>
+public sealed class UnresolvedSupplyResultDto
+{
+    public long Id { get; init; }
+    public int PlanVersionId { get; init; }
+    public int? ScheduleRunId { get; init; }
+    public long? RootOrderId { get; init; }
+    /// <summary>根订单号（`[Order]` LEFT JOIN，不可关联=null；实测 1,399/2,165 可关联）</summary>
+    public string? RootOrderNo { get; init; }
+    /// <summary>需求侧键（写侧原值，形如 `ORDER_13048513_WIP-Y440P-210-02_3`）</summary>
+    public string? RootDemandKey { get; init; }
+    public int? MaterialId { get; init; }
+    public string? MaterialCode { get; init; }
+    public string? DomainKey { get; init; }
+    /// <summary>源厂（`Factory.Id → Code`；实测源厂列全 NULL ⇒ 常为 null，不猜）</summary>
+    public string? SourceFactoryCode { get; init; }
+    /// <summary>目标厂（同上；实测 2,165/2,165 可解析）</summary>
+    public string? TargetFactoryCode { get; init; }
+    /// <summary>需求时点（写侧；实测全 NULL ⇒ 页面按「未提供」）</summary>
+    public DateTime? NeedByTime { get; init; }
+    public decimal RequiredQty { get; init; }
+    public decimal LegallyAllocatedQty { get; init; }
+    public decimal UnresolvedQty { get; init; }
+    /// <summary>未闭合分类码（实测唯一值 `SH_MISSING`；原值透出，不建词表）</summary>
+    public string? UnresolvedCategory { get; init; }
+    /// <summary>实际 SH 单号（写侧；实测全 NULL）</summary>
+    public string? ActualSHOrderNo { get; init; }
+    /// <summary>实际 PI 号（写侧；实测全 NULL）</summary>
+    public string? ActualProductionInstructionNo { get; init; }
+    public string? EvidenceBasisCode { get; init; }
+    public string? IssueRemark { get; init; }
+    /// <summary>承诺性原值（实测 `NOT_COMMITTED`——即稿第 235 行的「非承诺」事实位）</summary>
+    public string? CommitmentStatus { get; init; }
+    public DateTime CreatedAt { get; init; }
 }
 
 /// <summary>

@@ -28,11 +28,21 @@ export interface CtpInput {
   /** 业务用途标签（CTP / INSERT_IMPACT_ANALYSIS — 后端不允许激活） */
   purpose: 'CTP' | 'INSERT_IMPACT_ANALYSIS'
   /**
-   * 事业部 / 业务域键（前端不再传，2026-09-30 撤下拉后由后端按 materialCode+factoryCode 自动 resolve）
-   *  - 后端 CtpEvaluateRequest.DomainKey 改 optional（契约登记 v1.0 §3.2）
-   *  - F-G4 业务范围校验不撤：resolve 后的 domainKey 仍走 _dataScopeService.EnsureInScopeAsync
+   * 业务域键（可选，**2026-11-26 恢复透传**）
+   *
+   * 2026-09-30 撤下拉时的口径是「前端不再传，由后端按 materialCode+factoryCode 自动 resolve」；
+   * 2026-11-26 dev 实看（ws_pmc02 评 P5517788）证明该口径在**范围校验**这一层不成立：
+   *  - 后端 resolve 只认 **IsActive=1** 的域（DomainResolver.cs:43）⇒ BJ 的 FRL 族物料解析到
+   *    **全厂族域** `FAMILY_FRL`；
+   *  - 而 BJ 计划员/车间计划员的授权域是**厂×族域** `BJ_FAMILY_FRL`（该域定义当前 IsActive=false）
+   *    ⇒ F-G4 范围二次校验判越界 ⇒ HTTP 403「业务范围越界（Domain）：FAMILY_FRL 不在当前用户授权范围」。
+   *  - 契约 §3.2：**显式 domainKey 优先**，缺省才 resolve ⇒ 前端带上
+   *    「用户正在看的那个计划版本所属的域」（选单池响应回 `domainKey`），评估即落在该域，
+   *    既过得了范围校验，也与用户看的版本是同一个域。
+   *  - 拿不到版本域（纯新单、选单池未加载）⇒ **不带该字段** ⇒ 交回后端 resolve。
    *  - 多域歧义 / 无匹配 → 后端 400「无法自动确定 DomainKey」（红线 #4）
    */
+  domainKey?: string
 }
 
 /** CTP 受影响订单 */

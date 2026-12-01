@@ -139,4 +139,25 @@ public class ScopePayloadHardeningTests
         Assert.Null(noPayload.TaskTargetCount);
         Assert.Null(noPayload.ChangedResourceCount);
     }
+
+    [Fact]
+    public void Brief投影_ErrorMessage直投ScheduleRun_errorMessage_含null保空()
+    {
+        // BL5 落码（2026-11-29）：CandidateBriefDto.ErrorMessage = ScheduleRun.errorMessage 原样投影，零推导
+        var repoType = typeof(OverviewQueryRepository);
+        var rowType = repoType.GetNestedType("CandidateBriefRow", BindingFlags.NonPublic)!;
+        var instance = RuntimeHelpers.GetUninitializedObject(repoType);
+        var map = repoType.GetMethod("MapCandidateBrief", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        const string sampleError = "Pegging 失败 1/1：OrderId=12912678:The operation was canceled.";
+
+        var withError = Activator.CreateInstance(rowType)!;
+        rowType.GetProperty("ErrorMessage")!.SetValue(withError, sampleError);
+        var dtoWithError = (LPS.APS.Core.Dto.CandidateBriefDto)map.Invoke(instance, new[] { withError })!;
+        Assert.Equal(sampleError, dtoWithError.ErrorMessage);   // FAILED 候选：原因全文透传
+
+        var rowNull = Activator.CreateInstance(rowType)!;        // CANDIDATE/旧行：Error 缺省(null)
+        var dtoNull = (LPS.APS.Core.Dto.CandidateBriefDto)map.Invoke(instance, new[] { rowNull })!;
+        Assert.Null(dtoNull.ErrorMessage);                      // 保空、不兜底
+    }
 }

@@ -1,4 +1,4 @@
-using LPS.APS.Core.DTOs.Scope;
+﻿using LPS.APS.Core.DTOs.Scope;
 using LPS.APS.Core.Entities.APS;
 using LPS.APS.Core.Enum;
 
@@ -153,6 +153,20 @@ public sealed class DomainSolveRequest
     /// </summary>
     public IReadOnlyList<DemandStageProcessQuantity> StageProcessQuantities { get; init; }
         = Array.Empty<DemandStageProcessQuantity>();
+
+    /// <summary>
+    /// **工艺异常降级用的估算输入**（0号位 2026-11-29 §3.2/§3.5/§3.6；1号位 2026-11-29 §一 方案 B）。
+    /// 键 `(LogicalDemandKey, StageCode)`；2号位 提供**逐 OP**事实（`Ops`），1号位 汇总
+    /// `Σ(RemainingQty × DurationSeconds)` 后**一次性**秒→分钟。
+    /// （2026-11-30 更正：旧 `OpAverageSeconds × RemainingQty` 已被 0号位 11-29 §2 否掉，旧字段仅兼容展示。）
+    ///
+    /// 【默认空 ⇒ 现有行为逐字不变】旧调用方不填即等于「无估算输入」，1号位 不产估算段。
+    /// 【边界】估算只进 `StageTiming`／`DemandCompletion`，不产 Task、不占资源、不释放占用；
+    ///   结果性质由 <see cref="DemandCompletionFact.ResultNature"/> 表达（`OP_AVERAGE_ESTIMATE`／`STAGE_LT_FALLBACK`），
+    ///   **不得**按 `FINITE_CAPACITY` 展示。
+    /// </summary>
+    public IReadOnlyList<ProcessEstimateInput> ProcessEstimates { get; init; }
+        = Array.Empty<ProcessEstimateInput>();
 
     /// <summary>
     /// Stage 顺序事实（PM《BOM取用_Pegging_Stage_Routing完整链路说明》§七，2026-09-28：

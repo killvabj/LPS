@@ -1,4 +1,4 @@
-namespace LPS.APS.Core.Dto;
+﻿namespace LPS.APS.Core.Dto;
 
 /// <summary>
 /// 1号位排程结果（纯内存，不含正式 TaskId）。
@@ -355,6 +355,38 @@ public sealed class DemandCompletionFact
     /// </summary>
     public IReadOnlyList<StageTimingSegmentFact> StageTimings { get; init; }
         = Array.Empty<StageTimingSegmentFact>();
+
+    /// <summary>
+    /// **结果性质**（0号位 11-29 §3.4「区分实际有限产能结果与估算计划结果」＋ §3.5 分工；
+    /// 1号位 11-29 §二 方案 B′）。值域见 <see cref="ResultNatureValues"/>：
+    ///   · `FINITE_CAPACITY`    = 真实有限产能排程得出（**默认**；旧载荷与未适配生产者一律落此支）；
+    ///   · `OP_AVERAGE_ESTIMATE`= 由**逐未完成 OP 权威剩余量 × 该 OP 有效工时求和**估算；
+    ///     `Source=OP_AVERAGE` 仅表示某单 OP 的工时取可比平均，**不是**整条按均值乘总量；
+    ///   · `STAGE_LT_FALLBACK`  = 由合法 Stage 提前期兜底。
+    ///
+    /// 【为什么不扩 `MatchLevel`】两者正交：`MatchLevel` 表达「提前期怎么匹配到的」，
+    ///   本列表达「结果是不是有限产能」；扩前者会牵动所有按四值分支的消费点（A34/前端），
+    ///   且与 `MISSING` 语义打架（1号位 11-29 §二 理由，我方同意）。
+    ///
+    /// 【必守】估算结果**不得**按 `FINITE_CAPACITY` 展示、不得冒充确定性交期；
+    ///   载体内核：`Core` = 2号位 辖区 ⇒ 2号位 落载体、1号位 填值。
+    /// </summary>
+    public string ResultNature { get; init; } = ResultNatureValues.FiniteCapacity;
+}
+
+/// <summary>
+/// <see cref="DemandCompletionFact.ResultNature"/> 的值域常量（禁止魔法字符串）。
+/// </summary>
+public static class ResultNatureValues
+{
+    /// <summary>真实有限产能排程结果（默认）。</summary>
+    public const string FiniteCapacity = "FINITE_CAPACITY";
+
+    /// <summary>同物料同 Stage 有效 OP 平均标准工时估算结果。</summary>
+    public const string OpAverageEstimate = "OP_AVERAGE_ESTIMATE";
+
+    /// <summary>合法 Stage 提前期兜底结果。</summary>
+    public const string StageLtFallback = "STAGE_LT_FALLBACK";
 }
 
 /// <summary>

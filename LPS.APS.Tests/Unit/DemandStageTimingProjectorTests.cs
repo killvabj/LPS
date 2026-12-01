@@ -114,9 +114,9 @@ public class DemandStageTimingProjectorTests
 
     // ── ③ 三态原样透传，不擅自升降级 ───────────────────────────────────────
     [Theory]
-    [InlineData(true, DemandStageTimingTimeStatus.Certain)]
+    [InlineData(true, DemandStageTimingTimeStatus.Calculated)]
     [InlineData(false, DemandStageTimingTimeStatus.Uncertain)]
-    [InlineData(null, DemandStageTimingTimeStatus.Unknown)]
+    [InlineData(null, DemandStageTimingTimeStatus.Unavailable)]
     public void 完成时间可信度三态_原样映射(bool? certain, string expected)
     {
         DemandStageTimingProjector.MapTimeStatus(certain).Should().Be(expected);
@@ -128,7 +128,7 @@ public class DemandStageTimingProjectorTests
         var r = DemandStageTimingProjector.Project(
             Pv, Run, Domain, new[] { Demand("K1") }, new[] { Fact("K1", T0, certain: null) });
 
-        r.Rows.Single().TimeStatus.Should().Be(DemandStageTimingTimeStatus.Unknown,
+        r.Rows.Single().TimeStatus.Should().Be(DemandStageTimingTimeStatus.Unavailable,
             "null = 旧载荷未标注，按现状透传；降成 UNCERTAIN 等于我方擅自改判");
         r.UnannotatedCount.Should().Be(1);
         r.UncertainCount.Should().Be(0);

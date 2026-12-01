@@ -36,6 +36,18 @@
  *   1. GET /api/overview/active-plan        → 各 Domain 当前 ACTIVE 版本
  *   2. GET /api/governance/runs[/paged]      → 最近一次 FULL 运行（3号位）
  *   3. GET /api/domain-status/{runId}       → 该 Run 的各域本次结果
+ *
+ * 2026-11-21：**按 v0.2 核对稿 §4 P01 逐页核对后的三处修正**
+ *  （依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2_20261114_四项审核修订版.md》§4 P01 / §5 / §9）：
+ *   ① 块③ 快捷入口门控**改走真实路由 meta**（角色 ∧ 权限码），不再按单一权限码硬判。
+ *      原判据 `apsAuth.has('aps.plan.view')` 把三个**有角色门控**的页面的入口发给无权角色：
+ *      P08 异常解释（稿 §9：PMC＋管理员）、P10 运行与版本管理（稿 §5「只有管理员可从 P01 进入 P10」/
+ *      §9「P10 仅管理员」）、需求保护释放 ⇒ 点了跳 /403 ⇒ 与稿 P01 块③「只显示可访问入口」不符。
+ *      现在读 `router.getRoutes()` 的 meta，用 guard.ts 同一个 `isRouteAllowed` 判定 ⇒ 与守卫不会漂移。
+ *   ② 块① 去掉「运行状态说明」格：它与块②「本次运行需关注」里的运行错误信息是同一条
+ *      （run.errorMessage），两处重复显示；稿 §4 P01 把错误信息的位置给的是块②。
+ *   ③ 块①「触发来源」改用共享词表 `triggerSourceLabel`（自 store/modules/aps/run.ts 引入）
+ *      ⇒ 后端给的是 'Hangfire' / 'API' / 'Agent' / 用户标识，不在首页裸露内部码。
  */
 
 import { computed, onMounted } from 'vue'
@@ -45,7 +57,8 @@ import { useRouter } from 'vue-router'
 import { useOverviewStore } from '@/store/modules/aps/overview'
 import { useDomainStore } from '@/store/modules/aps/domain'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
-import { RUN_STATUS_LABEL, RUN_STATUS_TAG, RUN_TYPE_LABEL } from '@/store/modules/aps/run'
+import { RUN_STATUS_LABEL, RUN_STATUS_TAG, RUN_TYPE_LABEL, triggerSourceLabel } from '@/store/modules/aps/run'
+import { isRouteAllowed, type ApsRouteMeta } from '@/router/guard'
 import {
   RUN_DOMAIN_ISSUE_STATUSES,
   RUN_DOMAIN_STATUS_LABELS,
@@ -62,7 +75,6 @@ import {
   ElDescriptions,
   ElDescriptionsItem,
   ElEmpty,
-  ElIcon,
   ElTag
 } from 'element-plus'
 
@@ -164,8 +176,6 @@ interface QuickEntry {
   desc: string
   path: string
   icon: string
-  /** 访问该页所需的功能权限码（与路由 apsRequiredPermissions 对齐） */
-  permission: string
 }
 
 const QUICK_ENTRIES: QuickEntry[] = [
@@ -174,85 +184,101 @@ const QUICK_ENTRIES: QuickEntry[] = [
     title: '订单交付总览',
     desc: '按排程域看订单交期、延期与未排产情况',
     path: '/aps/order',
-    icon: 'vi-mdi:package-variant-closed',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:package-variant-closed'
   },
   {
     key: 'gantt',
     title: '生产任务与甘特',
     desc: '看排产任务的时间安排与资源占用',
     path: '/aps/gantt',
-    icon: 'vi-mdi:chart-gantt',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:chart-gantt'
   },
   {
     key: 'procurement',
     title: '采购协同',
     desc: '看采购与供给的承接、缺口情况',
     path: '/aps/procurement',
-    icon: 'vi-mdi:truck-delivery-outline',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:truck-delivery-outline'
   },
   {
     key: 'pegging',
     title: '供需追溯',
     desc: '从订单往下追到每一条供给来源',
     path: '/aps/pegging-trace',
-    icon: 'vi-mdi:source-branch',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:source-branch'
   },
   {
     key: 'pi',
     title: '生产指示位置',
     desc: '看生产指示在各个工序的分布与位置',
     path: '/aps/pi',
-    icon: 'vi-mdi:map-marker-path',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:map-marker-path'
   },
   {
     key: 'explanation',
     title: '异常与原因解释',
     desc: '查排产异常的业务事实与原因',
     path: '/aps/explanation',
-    icon: 'vi-mdi:alert-circle-outline',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:alert-circle-outline'
   },
   {
     key: 'protection',
     title: '需求保护',
     desc: '维护需求优先级与保护规则',
     path: '/aps/demand-protection',
-    icon: 'vi-mdi:shield-check-outline',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:shield-check-outline'
   },
   {
     key: 'ctp',
     title: '场景评估',
     desc: '评估新订单、插单或资源变化的影响',
     path: '/aps/ctp',
-    icon: 'vi-mdi:vector-triangle',
-    permission: 'aps.ctp.evaluate'
+    icon: 'vi-mdi:vector-triangle'
   },
   {
     key: 'candidate',
     title: '候选版本确认',
     desc: '确认或采用评估产生的候选计划版本',
     path: '/aps/candidate',
-    icon: 'vi-mdi:file-check-outline',
-    permission: 'aps.candidate.confirm'
+    icon: 'vi-mdi:file-check-outline'
   },
   {
     key: 'run',
     title: '运行与版本管理',
     desc: '查看排产运行记录与各域执行结果',
     path: '/aps/run',
-    icon: 'vi-mdi:play-box-outline',
-    permission: 'aps.plan.view'
+    icon: 'vi-mdi:play-box-outline'
   }
 ]
 
-/** 只显示可访问入口（无权者点了会跳 403 / 被守卫拦下） */
-const quickEntries = computed(() => QUICK_ENTRIES.filter((e) => apsAuth.has(e.permission)))
+/**
+ * 快捷入口的可见性判据 = **该页真实路由 meta**（角色 ∧ 权限码），与路由守卫同源。
+ *
+ * ⚠️ 不可只按权限码判（2026-11-21 修正，依据 v0.2 核对稿 §4 P01 块③「只显示可访问入口」
+ *   / §5「只有管理员可从 P01 进入 P10」/ §9 勾稽「P08 PMC＋管理员、P10 仅管理员」）：
+ *   只判权限码时，`aps.plan.view`（多数角色都持）会把 P08 异常解释、P10 运行与版本管理、
+ *   需求保护释放三个**有角色门控**的页面的入口发给无权角色 ⇒ 点了跳 /403。
+ *   现在直接读路由 meta，与 guard.ts 的 isRouteAllowed 是同一份逻辑 ⇒ 不会与守卫漂移。
+ */
+const routeMetaMap = computed(() => {
+  const map = new Map<string, ApsRouteMeta>()
+  for (const r of router.getRoutes()) {
+    if (r.path) map.set(r.path, (r.meta ?? {}) as ApsRouteMeta)
+  }
+  return map
+})
+
+/** 只显示可访问入口（路由不存在 ⇒ 也不显示） */
+const quickEntries = computed(() =>
+  QUICK_ENTRIES.filter((e) => {
+    const meta = routeMetaMap.value.get(e.path)
+    if (!meta) return false
+    return isRouteAllowed(meta, {
+      roles: apsAuth.roles,
+      permissions: apsAuth.permissions
+    }).ok
+  })
+)
 
 function go(path: string): void {
   void router.push(path)
@@ -310,10 +336,7 @@ onMounted(() => {
           <ElDescriptionsItem label="运行状态">
             <ElTag :type="runStatusTag" size="small">{{ runStatusLabel }}</ElTag>
           </ElDescriptionsItem>
-          <ElDescriptionsItem label="触发来源">{{ run.triggeredBy ?? '—' }}</ElDescriptionsItem>
-          <ElDescriptionsItem label="运行状态说明">
-            {{ run.errorMessage ?? '—' }}
-          </ElDescriptionsItem>
+          <ElDescriptionsItem label="触发来源">{{ triggerSourceLabel(run.triggeredBy) }}</ElDescriptionsItem>
         </ElDescriptions>
 
         <p class="panel-hint">

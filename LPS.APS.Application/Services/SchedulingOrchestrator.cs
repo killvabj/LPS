@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Text.Json;
 using Dapper;
 using LPS.APS.Application.Services.Dto;
@@ -312,6 +312,22 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
 
             var domainResults = new List<SchedulingRunResult>(domainKeys.Count);
             var succeededCount = 0;
+            // ── E-02（0号位 2026-11-29 §八）：Run 级同一切面 ─────────────────────────────
+            //   日历两级 + 资源资格各**装载一次**，各 Domain 只读复用，不再逐域查库。
+            //   装载失败不阻断跑批：置 null ⇒ 下游回落逐域自查（与改造前逐字一致）。
+            RunSharedFacts? runFacts = null;
+            try
+            {
+                runFacts = await LoadRunSharedFactsAsync(scheduleRunId, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                // 0号位 11-29 §6：正式 Run 不得回落逐域实时自查 ⇒ Fail-Closed。
+                _logger.LogError(ex,
+                    "[{RunId}][E-02] Run 级五类事实装载失败 ⇒ 正式 Run Fail-Closed（不再回落逐域自查）", scheduleRunId);
+                throw;
+            }
+
             var failedDomainKeys = new List<string>();
 
             // 域间依赖（真实 DomainKey 口径，§5/§7/§15/§23）：依赖边 → 拓扑执行序 + 传递上游闭包。
@@ -451,7 +467,8 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
                         planVersion.Id, scheduleRunId, run.DataCutoffTime, run.StrategyProfileVersionId,
                         sharedResourceOccupancy, sourcePlanVersionId: null, scope: null,
                         cancellationToken: cancellationToken,
-                        crossDomainPhysicalConsumed: crossDomainPhysicalConsumed);
+                        crossDomainPhysicalConsumed: crossDomainPhysicalConsumed,
+                        runFacts: runFacts);
                 }
                 catch (ScopeViolationException sx)
                 {
@@ -920,10 +937,25 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
             await LogRunComparabilityAsync(
                 planVersionId, run.StrategyProfileVersionId ?? strategyProfileVersionId, scheduleRunId);
 
+            // ── E-02：候选/手工入口同样**一次装载五类事实**（0号位 11-29 §6：旧回落不得进正式 Run）──
+            //   放在订单/BOM 链接准备与实时展开之后 ⇒ 闭包读到的是候选 PV 真实存在的订单与链接。
+            RunSharedFacts? runFacts = null;
+            try
+            {
+                runFacts = await LoadRunSharedFactsAsync(scheduleRunId, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "[{RunId}][E-02] 候选 Run 级五类事实装载失败 ⇒ Fail-Closed（不回落逐域自查）", scheduleRunId);
+                throw;
+            }
+
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             var result = await ExecuteDomainAsync(
                 planVersionId, scheduleRunId, run.DataCutoffTime, run.StrategyProfileVersionId ?? strategyProfileVersionId,
-                upstreamResourceBlocks: null, sourcePlanVersionId: run.BasePlanVersionId, scope, cancellationToken);
+                upstreamResourceBlocks: null, sourcePlanVersionId: run.BasePlanVersionId, scope, cancellationToken,
+                runFacts: runFacts);
             stopwatch.Stop();
             var durationSeconds = (int)(stopwatch.ElapsedMilliseconds / 1000);
 
@@ -1318,7 +1350,8 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         int? sourcePlanVersionId = null,
         ScopeJsonV2? scope = null,
         CancellationToken cancellationToken = default,
-        IDictionary<string, decimal>? crossDomainPhysicalConsumed = null)
+        IDictionary<string, decimal>? crossDomainPhysicalConsumed = null,
+        RunSharedFacts? runFacts = null)
     {
         _logger.LogInformation("排程开始: PlanVersionId={PlanVersionId}, ScheduleRunId={RunId}",
             planVersionId, scheduleRunId);
@@ -1378,7 +1411,15 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
             // ═══════════════════════════════════════════
             _logger.LogInformation("[{PlanVersionId}] 阶段1: 装载排程沙盘", planVersionId);
             var contextStopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var context = await LoadSchedulingContextAsync(planVersion, scheduleRunId, cancellationToken);
+            var context = await LoadSchedulingContextAsync(planVersion, scheduleRunId, cancellationToken, runFacts);
+
+            // E-02：把 Run 级五类事实挂到本域上下文（已装载 ⇒ 域内零查询；未装载 ⇒ 回落逐域自查，仅老入口/单测）
+            if (runFacts is not null)
+            {
+                context.RunResourceEligibilityFacts = runFacts.Eligibility.ToList();
+                context.RunResourceEligibilityLoaded = true;
+                context.RunResourceEligibilityScope = runFacts.EligibilityScope;
+            }
             context.StrategyProfileVersionId = strategyProfileVersionId;
             // P0-03：DataCutoffTime 是本 Run 冻结事实时点（ScheduleRun.DataCutoffTime），落到 context 供下游
             // Pegging 供给快照 + DomainSolveRequest.DataCutoffTime 使用；手动入口为 null 时下游回退 Now。
@@ -1785,10 +1826,219 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
     /// 【历史块已删·2026-10-13】原「V1 保守策略（无真 Pegging／无 BOM 下钻／无批量切分／默认资源指派）」
     ///   描述的是 Pegging 接入**之前**的过渡态；Pegging 已实装（`PeggingOrchestrator`），该块整体作废。
     /// </summary>
+    /// <summary>
+    /// **Run 级共享事实装载**（0号位 2026-11-29 §八「同一 Run 同一可信数据切面」）：
+    /// ① `ProductionWorkCalendarSlot` 工厂／部门两级（现库约 93 行，全表一次）；
+    /// ② `OperationResourceEligibility`，范围 ＝ 本 Run 各域 PV 在 `[Order]` 里的物料。
+    ///
+    /// <para>【范围口径·如实留痕】本方法**只圈订单物料**，不预展开 BOM 下阶子件；
+    /// 子件若不在范围内，Pegging 侧走「批 2 补装」并打 WARNING 标注**非严格同切面**。
+    /// 这是 PM §八「允许受控批量加载」下的已知折中，不冒充全域一致。</para>
+    /// </summary>
+    internal async Task<RunSharedFacts> LoadRunSharedFactsAsync(int scheduleRunId, CancellationToken ct)
+    {
+        var loadedAt = DateTime.Now;
+        var batchId = $"E02-RUN-{scheduleRunId}-{loadedAt:yyyyMMddHHmmss}";
+        const int chunk = 1500;   // 与装载层一致，避开 2100 参数上限
+
+        // 2026-11-30：SNAPSHOT 不可用（含“SNAPSHOT 不支持远程访问”/DB 未开启）时，
+        //   退回 REPEATABLE READ（同一事务内一致读，非版本快照）并留痕；避免整域 Fail-Closed。
+        async Task<RunSharedFacts> LoadOnceAsync(IsolationLevel isolation)
+            => await _connectionManager.ExecuteInTransactionAsync(async (conn, tx) =>
+        {
+            // ① 上级工作日历（工厂/部门），小表
+            var upper = (await conn.QueryAsync<LPS.APS.Core.Entities.APS.ProductionWorkCalendarSlot>(
+                @"SELECT Id, ScopeType, FactoryId, ProductionDepartmentId, WorkDate, WeekdayIso,
+                         StartAt, EndAt, WorkState, AllowLowerOverride, IsAuthorizedOverride,
+                         SourceSystem, SourceReference, EffectiveFrom, EffectiveTo, IsActive
+                    FROM ProductionWorkCalendarSlot
+                   WHERE IsActive = 1",
+                transaction: tx, commandTimeout: 300)).ToList();
+
+            // ② 资源主档（含 ResourcePlanningContext 有效窗口）
+            var resources = (await conn.QueryAsync<ResourceLoadDto>(
+                @"SELECT r.Id AS ResourceId, r.ResourceCode, r.ResourceName, r.FactoryId,
+                         r.ProductionDepartmentId, r.CapacityFactor,
+                         ISNULL(rpc.DispatchPriority, 100) AS DispatchPriority,
+                         ISNULL(rpc.LocalDisableFlag, 0)   AS LocalDisableFlag
+                    FROM Resource r
+                    LEFT JOIN ResourcePlanningContext rpc
+                           ON rpc.ResourceId = r.Id
+                          AND (rpc.EffectiveTo   IS NULL OR rpc.EffectiveTo   >= @CutoffDate)
+                          AND (rpc.EffectiveFrom IS NULL OR rpc.EffectiveFrom <= @CutoffDate)
+                   WHERE r.IsActive = 1
+                     AND r.Status IN ('AVAILABLE', 'MAINTENANCE')",
+                new { CutoffDate = loadedAt.Date },
+                transaction: tx, commandTimeout: 600)).ToList();
+
+            // ③ 部门 → 工厂（人工槽上溯）
+            var deptRows = (await conn.QueryAsync<DepartmentFactoryLoadDto>(
+                @"SELECT Id, FactoryId FROM ProductionDepartment",
+                transaction: tx, commandTimeout: 300)).ToList();
+
+            // ④ 人工能力槽主档
+            var manualSlots = (await conn.QueryAsync<ManualCapacitySlotLoadDto>(
+                @"SELECT ManualSlotId, ProductionDepartmentId, OperationName, SlotCode
+                    FROM ManualCapacitySlot
+                   WHERE IsActive = 1",
+                transaction: tx, commandTimeout: 300)).ToList();
+
+            // ⑤ 设备日历：按 active ResourceId 过滤分批（未引用资源不参与三级合成）
+            var resourceIds = resources.Select(r => r.ResourceId).Distinct().ToList();
+            var rcs = new List<ResourceCalendarSlotLoadDto>();
+            var batches = 4;   // 前四类各算 1 批
+            for (var i = 0; i < resourceIds.Count; i += chunk)
+            {
+                ct.ThrowIfCancellationRequested();
+                var ids = resourceIds.Skip(i).Take(chunk).ToList();
+                rcs.AddRange(await conn.QueryAsync<ResourceCalendarSlotLoadDto>(
+                    @"SELECT ResourceId, StartTime, EndTime, AvailableFlag
+                        FROM ResourceCalendarSlot
+                       WHERE ResourceId IN @Ids",
+                    new { Ids = ids }, transaction: tx, commandTimeout: 900));
+                batches++;
+            }
+
+            // ⑥ 人工槽日历：按 active ManualSlotId 过滤分批
+            var manualIds = manualSlots.Select(x => x.ManualSlotId).Distinct().ToList();
+            var mcsc = new List<ManualCapacitySlotCalendarLoadDto>();
+            for (var i = 0; i < manualIds.Count; i += chunk)
+            {
+                ct.ThrowIfCancellationRequested();
+                var ids = manualIds.Skip(i).Take(chunk).ToList();
+                mcsc.AddRange(await conn.QueryAsync<ManualCapacitySlotCalendarLoadDto>(
+                    @"SELECT ManualSlotId, StartTime, EndTime, AvailableFlag
+                        FROM ManualCapacitySlotCalendar
+                       WHERE ManualSlotId IN @Ids",
+                    new { Ids = ids }, transaction: tx, commandTimeout: 900));
+                batches++;
+            }
+
+            // ⑦ 物料闭包：订单物料 ∪ 本 Run OBRL→ResolvedBOMNO→APS_BOM_RAW 子件（含下阶/跨厂）
+            var orderMaterialIds = (await conn.QueryAsync<int>(
+                @"SELECT DISTINCT m.Id
+                    FROM [Order] o
+                    JOIN Material m ON m.MaterialCode = o.MaterialCode
+                   WHERE o.PlanVersionId IN (SELECT Id FROM PlanVersion WHERE SourceScheduleRunId = @RunId)",
+                new { RunId = scheduleRunId }, transaction: tx, commandTimeout: 600)).ToList();
+
+            var descendantMaterialIds = (await conn.QueryAsync<int>(
+                @"WITH b AS (
+                      SELECT DISTINCT l.ResolvedBOMNO
+                        FROM OrderBomRequestLink l
+                        JOIN PlanVersion p ON p.Id = l.PlanVersionId
+                       WHERE p.SourceScheduleRunId = @RunId
+                         AND ISNULL(l.ResolvedBOMNO, N'') <> N''
+                  )
+                  SELECT DISTINCT m.Id
+                    FROM APS_BOM_RAW r
+                    JOIN b ON r.BOMNO = b.ResolvedBOMNO
+                    JOIN Material m ON m.MaterialCode = r.ChildMaterialCode",
+                new { RunId = scheduleRunId }, transaction: tx, commandTimeout: 900)).ToList();
+
+            var materialIds = orderMaterialIds.Concat(descendantMaterialIds).Distinct().ToList();
+
+            // ⑧ 资源资格：闭包内逐批读
+            var eligibility = new List<LPS.APS.Core.Entities.APS.OperationResourceEligibility>();
+            for (var i = 0; i < materialIds.Count; i += chunk)
+            {
+                ct.ThrowIfCancellationRequested();
+                var ids = materialIds.Skip(i).Take(chunk).ToList();
+                eligibility.AddRange(await conn.QueryAsync<LPS.APS.Core.Entities.APS.OperationResourceEligibility>(
+                    @"SELECT MaterialId, ProductionDepartmentId, RouteCode, PathId, OperationCode,
+                             ResourceId, Priority, CapacityFactor, IsPrimary, IsActive
+                        FROM OperationResourceEligibility
+                       WHERE IsActive = 1 AND MaterialId IN @Ids
+                       ORDER BY MaterialId, ProductionDepartmentId, RouteCode, PathId, OperationCode, ResourceId",
+                    new { Ids = ids }, transaction: tx, commandTimeout: 900));
+                batches++;
+            }
+
+            return new RunSharedFacts
+            {
+                BatchId = batchId,
+                LoadedAt = loadedAt,
+                UpperCalendar = upper,
+                Resources = resources,
+                DepartmentFactoryRows = deptRows,
+                ManualSlots = manualSlots,
+                ResourceCalendarRows = rcs,
+                ManualSlotCalendarRows = mcsc,
+                Eligibility = eligibility,
+                EligibilityScope = new HashSet<int>(materialIds),
+                OrderMaterialCount = orderMaterialIds.Count,
+                DescendantMaterialCount = descendantMaterialIds.Count,
+                ReadBatchCount = batches
+            };
+        }, isolation, DatabaseId.APS);
+
+        RunSharedFacts facts;
+        try
+        {
+            facts = await LoadOnceAsync(IsolationLevel.Snapshot);
+        }
+        catch (Exception ex) when (IsSnapshotIsolationUnavailable(ex))
+        {
+            _logger.LogWarning(ex,
+                "[{RunId}][E-02] SNAPSHOT 隔离不可用 ⇒ 退回 REPEATABLE READ（同事务一致读，非版本快照）", scheduleRunId);
+            facts = await LoadOnceAsync(IsolationLevel.RepeatableRead);
+        }
+
+        _logger.LogInformation(
+            "[{RunId}][E-02] Run 级五类事实**同快照**装载完成｜批号={Batch}｜上级日历={Cal}｜资源={Res}" +
+            "｜部门映射={Dept}｜人工槽={Slot}｜设备日历={Rcs}｜人工槽日历={Mcsc}" +
+            "｜资格物料={Mat}（订单={Ord}／子件={Child}）、行={Elig}｜读批={Batches}｜时刻={At:O}｜隔离=SNAPSHOT",
+            scheduleRunId, facts.BatchId, facts.UpperCalendar.Count, facts.Resources.Count,
+            facts.DepartmentFactoryRows.Count, facts.ManualSlots.Count,
+            facts.ResourceCalendarRows.Count, facts.ManualSlotCalendarRows.Count,
+            facts.EligibilityScope.Count, facts.OrderMaterialCount, facts.DescendantMaterialCount,
+            facts.Eligibility.Count, facts.ReadBatchCount, facts.LoadedAt);
+
+        return facts;
+    }
+
+    /// <summary>识别「SNAPSHOT 隔离不可用」类异常（DB 未开启 / 远程访问限制）；仅用于降级，不掩盖其它错误。</summary>
+    private static bool IsSnapshotIsolationUnavailable(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e.Message.Contains("SNAPSHOT", StringComparison.OrdinalIgnoreCase)
+                || e.Message.Contains("快照", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// **Run 级五类事实**（E-02，2026-11-30）：在**一个 SNAPSHOT 事务**里一次读完，
+    /// 各 Domain 只读复用，不得再查库。
+    ///
+    /// <para>五类＝上级工作日历、资源主档、设备日历、人工槽日历、资源资格；
+    /// 另带部门→工厂映射与人工槽主档（合成依赖）。</para>
+    /// </summary>
+    internal sealed class RunSharedFacts
+    {
+        public string BatchId { get; init; } = string.Empty;
+        public DateTime LoadedAt { get; init; }
+        public List<LPS.APS.Core.Entities.APS.ProductionWorkCalendarSlot> UpperCalendar { get; init; } = new();
+        public List<ResourceLoadDto> Resources { get; init; } = new();
+        public List<DepartmentFactoryLoadDto> DepartmentFactoryRows { get; init; } = new();
+        public List<ManualCapacitySlotLoadDto> ManualSlots { get; init; } = new();
+        public List<ResourceCalendarSlotLoadDto> ResourceCalendarRows { get; init; } = new();
+        public List<ManualCapacitySlotCalendarLoadDto> ManualSlotCalendarRows { get; init; } = new();
+        public IReadOnlyList<LPS.APS.Core.Entities.APS.OperationResourceEligibility> Eligibility { get; init; }
+            = Array.Empty<LPS.APS.Core.Entities.APS.OperationResourceEligibility>();
+        public HashSet<int> EligibilityScope { get; init; } = new();
+        public int OrderMaterialCount { get; init; }
+        public int DescendantMaterialCount { get; init; }
+        public int ReadBatchCount { get; init; }
+    }
+
     private async Task<SchedulingContext> LoadSchedulingContextAsync(
         PlanVersionInfoDto planVersion,
         int scheduleRunId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        RunSharedFacts? runFacts = null)
     {
         var context = new SchedulingContext
         {
@@ -1799,7 +2049,7 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         };
 
         // 1.4 资源 + 日历
-        await LoadResourcesAndCalendarAsync(context, cancellationToken);
+        await LoadResourcesAndCalendarAsync(context, cancellationToken, runFacts);
         _logger.LogInformation("[{PlanVersionId}] 1.4 资源加载: {Count}", planVersion.Id, context.Resources.Count);
 
         // 1.5 一手库存装载（§2.5.2）
@@ -1873,9 +2123,12 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
     ///   让探针**调用本方法（生产同一份代码）**而不是自己复刻一份查询，避免又造一个漂移源。
     ///   **不改任何行为**：签名语义、SQL、日志逐字不变。
     /// </remarks>
-    internal async Task LoadResourcesAndCalendarAsync(SchedulingContext context, CancellationToken ct)
+    internal async Task LoadResourcesAndCalendarAsync(SchedulingContext context, CancellationToken ct,
+        RunSharedFacts? runFacts = null)
     {
-        var resources = await _connectionManager.QueryAsync<ResourceLoadDto>(
+        var resources = runFacts?.Resources;
+        if (resources is null)
+            resources = (await _connectionManager.QueryAsync<ResourceLoadDto>(
             @"SELECT
                 r.Id              AS ResourceId,
                 r.ResourceCode,
@@ -1908,7 +2161,7 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
                 --       若某台实际长期停机，其产能会被虚占 —— 这部分风险由源侧状态维护保证，装载侧不再判。
                 AND r.Status IN ('AVAILABLE', 'MAINTENANCE')",
             new { CutoffDate = (context.DataCutoffTime ?? DateTime.Now).Date },
-            db: DatabaseId.APS);
+            db: DatabaseId.APS)).ToList();
 
         // 1号位 回执 §四 提请：S4 取消 730 天合成后，真实日历覆盖 = 正排物理上限。
         // 软边界（正排不受 PlanningEnd 约束）要求日历铺到「兜底日期 = PlanHorizonEnd + 180 天」。
@@ -1927,13 +2180,16 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         //     表主 = 5号位；我方只加载、不治理。
         //   ⚠ 另注：该批行 `CreatedAt/UpdatedAt` 为 **UTC**（05:48/05:52/05:58，较本地早 8 小时），
         //     与 APS「时间戳一律本地、禁 UTC」的约定不一致 —— 属 5号位 铺数侧口径，仅记录。
-        var upperCalendarRows = await _connectionManager.QueryAsync<ProductionWorkCalendarSlot>(
-            @"SELECT Id, ScopeType, FactoryId, ProductionDepartmentId, WorkDate, WeekdayIso,
-                     StartAt, EndAt, WorkState, AllowLowerOverride, IsAuthorizedOverride,
-                     SourceSystem, SourceReference, EffectiveFrom, EffectiveTo, IsActive
-                FROM ProductionWorkCalendarSlot
-               WHERE IsActive = 1",
-            db: DatabaseId.APS);
+        // E-02（0号位 2026-11-29 §八）：Run 入口已装载 ⇒ 直接复用，**不再逐域查库**；
+        //   未提供（老调用方／单测／手工入口）⇒ 回落自查，与改造前逐字一致。
+        var upperCalendarRows = runFacts?.UpperCalendar
+            ?? (await _connectionManager.QueryAsync<ProductionWorkCalendarSlot>(
+                @"SELECT Id, ScopeType, FactoryId, ProductionDepartmentId, WorkDate, WeekdayIso,
+                         StartAt, EndAt, WorkState, AllowLowerOverride, IsAuthorizedOverride,
+                         SourceSystem, SourceReference, EffectiveFrom, EffectiveTo, IsActive
+                    FROM ProductionWorkCalendarSlot
+                   WHERE IsActive = 1",
+                db: DatabaseId.APS)).ToList();
 
         // PM 0923 §九：取消 730 天 7×24 合成；只加载真实窗口，无日历行=该资源不可用。
         // ⚠ 2026-10-13 改：**不再只取 `AvailableFlag=1`**。`AvailableFlag=0` 是「资源级显式 OFF（停机/维修）」，
@@ -1946,10 +2202,11 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         context.UpperLevelCalendarFacts = upperCalendarRows.ToList();
         context.UpperLevelCalendarFactsLoaded = true;   // 装载成功（即使为空也置 true，见属性注释）
 
-        var calendarRows = await _connectionManager.QueryAsync<ResourceCalendarSlotLoadDto>(
-            @"SELECT ResourceId, StartTime, EndTime, AvailableFlag
-                FROM ResourceCalendarSlot",
-            db: DatabaseId.APS);
+        var calendarRows = runFacts?.ResourceCalendarRows
+            ?? (await _connectionManager.QueryAsync<ResourceCalendarSlotLoadDto>(
+                @"SELECT ResourceId, StartTime, EndTime, AvailableFlag
+                    FROM ResourceCalendarSlot",
+                db: DatabaseId.APS)).ToList();
         var ownCalendars = calendarRows
             .GroupBy(c => c.ResourceId)
             .ToDictionary(
@@ -1962,9 +2219,10 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
                 }).ToList());
 
         // 部门 → 工厂：人工能力槽主档只有 ProductionDepartmentId，要解析工厂级日历必须再上溯一层。
-        var departmentFactoryMap = (await _connectionManager.QueryAsync<DepartmentFactoryLoadDto>(
-            @"SELECT Id, FactoryId FROM ProductionDepartment",
-            db: DatabaseId.APS))
+        var departmentFactoryMap = (runFacts?.DepartmentFactoryRows
+            ?? (await _connectionManager.QueryAsync<DepartmentFactoryLoadDto>(
+                @"SELECT Id, FactoryId FROM ProductionDepartment",
+                db: DatabaseId.APS)).ToList())
             .ToDictionary(x => x.Id, x => x.FactoryId);
 
         var calendarInputs = new List<ResourceCalendarResolver.ResourceCalendarInput>();
@@ -2003,17 +2261,19 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         // ManualCapacitySlot 不进入正式 Resource 主数据；装载时投影为合成 SolverResource
         //（合成 ResourceId = ManualSlotResourceOffset + ManualSlotId，运行时映射键，不落库、不暴露负号）。
         // PM §十二：1 槽=1 并行能力单元，CapacityFactor 固定 1（不引入 CapacityFactor=人数）。
-        var manualSlots = await _connectionManager.QueryAsync<ManualCapacitySlotLoadDto>(
-            @"SELECT ManualSlotId, ProductionDepartmentId, OperationName, SlotCode
-                FROM ManualCapacitySlot
-               WHERE IsActive = 1",
-            db: DatabaseId.APS);
+        var manualSlots = runFacts?.ManualSlots
+            ?? (await _connectionManager.QueryAsync<ManualCapacitySlotLoadDto>(
+                @"SELECT ManualSlotId, ProductionDepartmentId, OperationName, SlotCode
+                    FROM ManualCapacitySlot
+                   WHERE IsActive = 1",
+                db: DatabaseId.APS)).ToList();
 
         // 同上：人工槽 `AvailableFlag=0` 同样是「本级显式 OFF」，交给解析器裁剪，不在此丢弃。
-        var manualSlotCalendarRows = await _connectionManager.QueryAsync<ManualCapacitySlotCalendarLoadDto>(
-            @"SELECT ManualSlotId, StartTime, EndTime, AvailableFlag
-                FROM ManualCapacitySlotCalendar",
-            db: DatabaseId.APS);
+        var manualSlotCalendarRows = runFacts?.ManualSlotCalendarRows
+            ?? (await _connectionManager.QueryAsync<ManualCapacitySlotCalendarLoadDto>(
+                @"SELECT ManualSlotId, StartTime, EndTime, AvailableFlag
+                    FROM ManualCapacitySlotCalendar",
+                db: DatabaseId.APS)).ToList();
         var manualCalendars = manualSlotCalendarRows
             .GroupBy(c => c.ManualSlotId)
             .ToDictionary(
@@ -2811,7 +3071,7 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
     // 内部 DTO（仅本类 Dapper 投影使用，不对外暴露）
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private class ResourceLoadDto
+    internal class ResourceLoadDto
     {
         public int ResourceId { get; set; }
         public string ResourceCode { get; set; } = string.Empty;
@@ -2823,7 +3083,7 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         public bool LocalDisableFlag { get; set; }
     }
 
-    private class ResourceCalendarSlotLoadDto
+    internal class ResourceCalendarSlotLoadDto
     {
         public int ResourceId { get; set; }
         public DateTime StartTime { get; set; }
@@ -2832,13 +3092,13 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
     }
 
     /// <summary>部门 → 工厂 上溯（人工能力槽只有 ProductionDepartmentId，解析工厂级日历需再上一层）。</summary>
-    private class DepartmentFactoryLoadDto
+    internal class DepartmentFactoryLoadDto
     {
         public int Id { get; set; }
         public int FactoryId { get; set; }
     }
 
-    private class ManualCapacitySlotLoadDto
+    internal class ManualCapacitySlotLoadDto
     {
         public int ManualSlotId { get; set; }
         public int ProductionDepartmentId { get; set; }
@@ -2846,7 +3106,7 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         public string SlotCode { get; set; } = string.Empty;
     }
 
-    private class ManualCapacitySlotCalendarLoadDto
+    internal class ManualCapacitySlotCalendarLoadDto
     {
         public int ManualSlotId { get; set; }
         public DateTime StartTime { get; set; }

@@ -1,4 +1,4 @@
-using LPS.APS.Core.Dto;
+﻿using LPS.APS.Core.Dto;
 
 namespace LPS.APS.Application.Services;
 
@@ -116,6 +116,14 @@ internal static class DemandProtectionTriggerEvaluator
                 + "但 2号位 需求保护触发派生尚未接线条件组判定；"
                 + "拒绝静默回退旧布尔簇（那会让配置按另一套判据执行且不报错）。"
                 + "请先完成 3号位 DNF 触发口径与执行侧接线后再启用。");
+        }
+
+        // ── 0号位 2026-11-30 §4：必须 SALES_ORDER（强制 AND 闸）──
+        //   非 SALES_ORDER 一律不保护；VIP/PMC 等现有配置只在 SO 内生效，不扩大 OR 范围。
+        if (!string.Equals(facts.OrderType, "SALES_ORDER", StringComparison.Ordinal))
+        {
+            return new Verdict(false, null,
+                "OrderType≠SALES_ORDER ⇒ 需求保护不适用（0号位 2026-11-30 §4）");
         }
 
         // T1 剩余交期短于阈值

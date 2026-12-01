@@ -2,13 +2,15 @@
 /**
  * APS V1 4号位 — dev 环境种子脚本（一次性，运行后可重复 — 后端 RBAC API 均为覆盖式 / 幂等）
  *
- * 用途：联通 3号位 真实 RBAC 接口，把 dev DB 补齐 4 个测试用户 + 9 条 Scope + 3 业务角色挂权限/范围。
+ * 用途：联通 3号位 真实 RBAC 接口，把 dev DB 补齐 4 个测试用户 + 14 条真值 Scope
+ *       + 5 个业务角色挂权限/范围。
  *
  * 红线（务必遵守 — 见 冻结文档/3号位回执-dev种子补丁说明(3).md 第三节）：
  *  ❌ 不要 PUT /api/rbac/users/{adminId}/roles         —— 会清掉 admin 已挂 aps.admin.system
  *  ❌ 不要 PUT /api/rbac/roles/{apsAdminSystemId}/permissions  —— 会清掉 34 权限
  *  ❌ 不要 PUT /api/rbac/roles/{apsAdminSystemId}/scopes       —— 会清掉 Global
  *  ✅ 所有 PUT 必须传"该对象目标态完整集合"，不能当 append
+ *     ⇒ 本脚本的 PUT 传的是「当前绑定 ∪ 目标清单（− 收回清单）」，仍是一条完整集合
  *
  * 用法：
  *   1) 后端启动并 admin 能登录（curl -X POST .../api/auth/login 验证）
@@ -21,9 +23,10 @@
  *  - 与后端 ApiResponse<T> 解包：code===200 视为成功
  *  - 任何步骤失败立刻退出（exit 1），便于 CI/手工排查
  *
- * 覆盖式 PUT 的幂等性保证：
- *  - 本脚本所有 PUT 都基于"先 GET 取当前完整态 → 合并目标态 → 全集 PUT"，但简化版做法是：
- *    直接 PUT 目标态完整集合（脚本里写死），后端 DELETE+INSERT 幂等
+ * 幂等性保证（2026-11-23 改为**合并式**）：
+ *  - 角色权限：GET 当前绑定 → ∪ 目标清单 → − 收回清单 → 全集 PUT
+ *  - 角色范围：GET 当前绑定 → − 8 条假值 → ∪ 目标清单 → 全集 PUT
+ *  - ⇒ 重跑不会清掉用户在 RBAC 页面上手工授的码/挂的范围（旧版纯覆盖式会清掉）
  *  - 如需多环境/多套测试用户并行，请复制本脚本改 seedUsers / seedRoles 数组
  *
  * 2026-11-21：`aps.planner`（计划员）**收回** `aps.manual_eta.edit` / `aps.manual_eta.cancel`
@@ -32,6 +35,57 @@
  *    变更＝角色-权限指派/种子，实施归 4号位」）。
  *   ⚠️ 本脚本对角色权限是**覆盖式 PUT**（见上方红线）⇒ 重跑本脚本即在 dev 运行库
  *      真正收回计划员的两个写码；本次**未重跑**（dev 数据变更待用户指令）。
+ *
+ * 2026-11-23：**范围策略假值清理**（依据 4号位实测定值 + 冻结 `01 §2`）
+ *   原 SCOPES 里 8 条值是 **3号位 2026-09 种子契约里的占位大族**，与真实主数据零重合：
+ *     Factory SUZ / ProductFamily INJECTION·ASSEMBLY·TEST /
+ *     Department PMC_DEPT / Domain FAMILY_INJECTION·FAMILY_ASSEMBLY·FAMILY_TEST
+ *   ⇒ 表现为 RBAC「分配业务范围」弹窗里「产品族(3)」显示三个**不存在于 53 个真族**的大族，
+ *     而订单页产品族下拉列真族 ⇒ 两边对不上（用户 11-23 现场提出）。
+ *   本次改为**真值**（dev 实测 2026-11-23）：
+ *     Factory BJ/TJ；ProductFamily CYL·FRL·JS·LGJ·MJ·QT·TZP·VALVE·WKQ·XC（10 个单族域族码）；
+ *     Domain FAMILY_×10 + BJ_FAMILY_FRL（11 个真 DomainKey）。
+ *   ⚠️ **角色范围改为「合并式」**：先 GET 角色当前绑定 → 剔除 8 条假值 → 并入真值 → 全集 PUT。
+ *     ⇒ 保留用户在页面上手工挂的 115 条真实 Department（`aps.planner` / `aps.viewer.management`），
+ *       同时把假值解绑（原「覆盖式」会把这两条角色的部门范围全清空）。
+ *   ⚠️ 字典里的 8 条假值策略**不删**（dev 与生产共用 APS_Auth ⇒ 真删影响生产）；
+ *     ⚠️ **该删除开关（`APS_SEED_PRUNE_FAKE_SCOPES=1`）已于同日按 3号位回执 Q4 撤除**（清库归 3号位）。
+ *
+ * 2026-11-23（同一轮）：**角色权限清单改实测真值 + 绑定改合并式**
+ *   - 旧 `ROLE_PERMISSIONS` 是过时的种子清单（viewer 10 / planner 15 / admin.aps 8），
+ *     而 dev 运行库实测已是 13 / 21 / 20 码 ⇒ 旧脚本一跑就会**抹掉**用户后来授的码
+ *     （aps.setup.* / aps.resource_calendar.* / aps.manual_capacity.* / aps.parameter.publish 等）。
+ *   - 本次：清单改实测真值；step06 改合并式（当前绑定 ∪ 清单 − 收回清单）。
+ *   - `ROLE_PERMISSIONS_REVOKE` 保留「显式收回」通道（H10② 收回已在运行库生效，当前为空）。
+ *   - ⚠️ `aps.supervisor.workshop` / `aps.coordinator.material` **不在本脚本范围内**
+ *     ⇒ 用户 11-23 在页面上配好的 G1（6 码）/ G2（4 码）不受本脚本影响。
+ *   - 本次**未运行**脚本（dev 与生产共用 APS_Auth ⇒ 真跑即改生产库，待用户指令）。
+ *
+ * 2026-11-25：`aps.admin.aps` 的 `ROLE_PERMISSIONS` **补 `aps.mes.view`**（R1 绑码）
+ *   （依据 APS_V1_3号位致5号位_三裁落码核证收执_PL2甲PL3甲OR3丙落码属实_OR2未落按裁_护栏154闭环_收执_v1.0_20261125.md
+ *    §五 R1「两行 `[Authorize]` 改 `aps.mes.view`（P11 读面）| 候 4号位 绑码完成知会 → 同日同批」）：
+ *   - P11「MES 衔接」页签（/aps/gantt 内）对 admin.system / admin.aps / planner /
+ *     supervisor.workshop / supervisor.teamlead 可见，而后端读面**已改挂** `aps.mes.view`
+ *     （5号位 11-25 复函：已落码 r14450；POST dispatch 仍挂 `aps.mes.dispatch`）
+ *     ⇒ 这 5 个角色都须持该码，否则改码当天页签 403 断读。
+ *   - 本清单补 admin.aps（20→21 码）；planner 本就含该码。
+ *   ⚠️ `aps.supervisor.workshop` 的 mes.view 绑码**不在本脚本范围内**（该角色 11-23 由用户在页面上配，
+ *     脚本不碰）—— 已由 4号位 以覆盖式 PUT 直接落到运行库（6→7 码）。
+ *   ⚠️ 本次**未运行**脚本（dev 与生产共用 APS_Auth）。
+ *
+ * 2026-11-23（回执裁定后第二轮，依据
+ *   APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_ProductFamily退役Factory不强制交集Department保留_回执_v1.0_20261123.md）：
+ *   - **Q3 ProductFamily 维退役** ⇒ 删掉 `REAL_FAMILIES` 与 SCOPES / 角色范围里的 ProductFamily 行
+ *     （域名 FAMILY/FACTORY_FAMILY 已完整表达「族」；该维无任何范围消费端点，只授即空授权）。
+ *     ⚠️ 该退役**提请 0号位 背书**；若被否决（回执 Q1 回补口径 = 真族码取 10 个），
+ *       恢复 `REAL_FAMILIES` 并把 SCOPES / 角色范围里的 ProductFamily 行加回即可。
+ *   - **Q4 假值字典行清理由 3号位出脚本 + 随部署批次执行** ⇒ 撤掉本脚本自带的删除能力
+ *     （原 `APS_SEED_PRUNE_FAKE_SCOPES=1` 开关与 step07b 删除步骤）：dev 与生产共用 APS_Auth，
+ *     **删除即改生产，不授权 4号位自删**。本脚本只保留「解绑」（step07 已做）。
+ *   - **Q5 Factory 维不强制与 Domain 求交集**（以部署实测为准）⇒ 只授 `Factory:BJ` 的角色
+ *     可放行该厂版本 ⇒ 主管/协调员的 `Factory:BJ` 保留在角色范围真值表里。
+ *   - **Q6 Department 维保留**（值域 = 296 条生产课 deptCode）⇒ 真值由 **3号位** 的建档脚本
+ *     按主数据自动建档，本脚本**不硬编码**生产课（免得覆盖页面成果）。
  */
 
 /* ========== 配置 ========== */
@@ -56,92 +110,152 @@ const TEST_USERS = [
   { userCode: 'rule_publisher', userName: '规则发布员', password: 'Password@123' }
 ]
 
-/** 业务范围策略（9 条 — 见 3号位 回执 v3 第三节计数纠错）
- *  - Factory: BJ / SUZ  (2)
- *  - ProductFamily: INJECTION / ASSEMBLY / TEST  (3)
- *  - Department: PMC_DEPT  (1)
- *  - Domain: FAMILY_INJECTION / FAMILY_ASSEMBLY / FAMILY_TEST  (3)
- *  - 注意：admin 已有 Global=*（不动）；此处只补业务范围
- */
-const SCOPES = [
-  { scopeType: 'Factory', scopeValue: 'BJ', description: '北京工厂' },
-  { scopeType: 'Factory', scopeValue: 'SUZ', description: '苏州工厂' },
-  { scopeType: 'ProductFamily', scopeValue: 'INJECTION', description: '注塑族' },
-  { scopeType: 'ProductFamily', scopeValue: 'ASSEMBLY', description: '装配族' },
-  { scopeType: 'ProductFamily', scopeValue: 'TEST', description: '测试族' },
-  { scopeType: 'Department', scopeValue: 'PMC_DEPT', description: 'PMC 部门' },
-  { scopeType: 'Domain', scopeValue: 'FAMILY_INJECTION', description: '注塑域' },
-  { scopeType: 'Domain', scopeValue: 'FAMILY_ASSEMBLY', description: '装配域' },
-  { scopeType: 'Domain', scopeValue: 'FAMILY_TEST', description: '测试域' }
+/** 真实工厂（dev 实测 `/api/governance/factories`；`SUZ` 不存在，原为占位） */
+const REAL_FACTORIES = [
+  { code: 'BJ', name: '北京工厂' },
+  { code: 'TJ', name: '天津工厂' }
 ]
 
-/** 角色 → 权限码集
- *  - 引用 DDL v1.3 + frontNew verify-rbac.mjs 角色分配
- *  - VIEWER 10 / PMC 17 / RULE_ADMIN/RULE_PUBLISHER 8（admin.aps 等价） / SYSTEM_ADMIN 34
- *  - 注意：aps.admin.system 不动；此处只补 aps.viewer.management / aps.planner / aps.admin.aps
- *  - 角色码与 DDL v1.3 严格一致（aps.viewer.management / aps.planner / aps.admin.aps）
+/** 真实 DomainKey（dev 实测 `/api/governance/domain-definition` 共 16 个，取业务域 11 个）
+ *  - 冻结 `01 §2`「V1 允许的 Domain Scope」只有 FAMILY（单族）与 FACTORY_FAMILY（厂×单族）两种
+ *    ⇒ **域内恒 1 个产品族** ⇒ 域是唯一有效的业务范围粒度
+ */
+const REAL_DOMAINS = [
+  { key: 'FAMILY_CYL', name: '气缸全厂域' },
+  { key: 'FAMILY_FRL', name: '三联件域' },
+  { key: 'FAMILY_JS', name: '继手域' },
+  { key: 'FAMILY_LGJ', name: '冷干机域' },
+  { key: 'FAMILY_MJ', name: '模具域' },
+  { key: 'FAMILY_QT', name: '其他域' },
+  { key: 'FAMILY_TZP', name: '特注品域' },
+  { key: 'FAMILY_VALVE', name: '电磁阀域' },
+  { key: 'FAMILY_WKQ', name: '温控器域' },
+  { key: 'FAMILY_XC', name: '型材域' },
+  { key: 'BJ_FAMILY_FRL', name: '北京厂三联件域' }
+]
+
+/**
+ * 字典里 8 条**假值**范围策略（3号位 2026-09 种子契约的占位大族，与真实主数据零重合）
+ *  - 角色绑定时**剔除**这些（解绑）；字典行本身**保留**
+ *    （回执 Q4：清库归 3号位出脚本 + 部署批次；dev 与生产共用 APS_Auth ⇒ 删除即改生产，
+ *      **不授权 4号位自删** ⇒ 本脚本不再提供删除步骤）
+ */
+const FAKE_SCOPE_KEYS = new Set([
+  'Factory|SUZ',
+  'ProductFamily|INJECTION',
+  'ProductFamily|ASSEMBLY',
+  'ProductFamily|TEST',
+  'Department|PMC_DEPT',
+  'Domain|FAMILY_INJECTION',
+  'Domain|FAMILY_ASSEMBLY',
+  'Domain|FAMILY_TEST'
+])
+
+/** 业务范围策略（真值：Global 1 + Factory 2 + Domain 11 = 14 条）
+ *  - ProductFamily 维**已退役**（回执 Q3）⇒ 这里不再建该维字典行。
+ *  - Department 维**不在这里造**：真值是 296 个生产课编码（`BJ_ASSY_制造4课` 等），
+ *    由 3号位 的建档脚本按主数据自动建档（回执 Q6）；脚本硬编码会覆盖页面成果。
+ *  - Global=* 已存在则复用（aps.admin.system 的 Global 不动）。
+ */
+const SCOPES = [
+  { scopeType: 'Global', scopeValue: '*', description: '全域' },
+  ...REAL_FACTORIES.map((f) => ({
+    scopeType: 'Factory',
+    scopeValue: f.code,
+    description: f.name
+  })),
+  ...REAL_DOMAINS.map((d) => ({
+    scopeType: 'Domain',
+    scopeValue: d.key,
+    description: d.name
+  }))
+]
+
+/** 角色 → 权限码集（**保证授予**的清单）
+ *  - ⚠️ 本清单 = **dev 实测真值**（2026-11-23 GET /api/rbac/roles/{id}/permissions）+ 种子基线，
+ *    不是「角色应该有的全集」—— 超出清单的权限码由用户在页面上自行授予，脚本**不收回**。
+ *  - 三个角色之外的一律不动：`aps.admin.system`（红线）、`aps.supervisor.workshop`、
+ *    `aps.coordinator.material`（11-23 用户在页面上刚配好 G1/G2，脚本不碰）。
+ *  - `aps.manual_eta.edit` / `aps.manual_eta.cancel`：**不在**计划员清单里（H10② 收回，见下）
  */
 const ROLE_PERMISSIONS = {
-  // aps.viewer.management — 全只读 10 码
+  // aps.viewer.management — 全只读 13 码
   'aps.viewer.management': [
     'aps.plan.view', 'aps.ctp.view', 'aps.candidate.view', 'aps.rule.view',
     'aps.parameter.view', 'aps.strategy.view', 'aps.manual_eta.view',
-    'aps.demand_protection.view', 'aps.mes.view', 'aps.audit.view'
+    'aps.demand_protection.view', 'aps.mes.view', 'aps.audit.view',
+    'aps.setup.view', 'aps.resource_calendar.view', 'aps.manual_capacity.view'
   ],
-  // aps.planner — PMC 15 码
+  // aps.planner — PMC 21 码（H10②：采购侧只读，manual_eta 只留 view）
   'aps.planner': [
     'aps.plan.view', 'aps.plan.run', 'aps.plan.compare', 'aps.plan.export',
     'aps.ctp.view', 'aps.ctp.evaluate',
     'aps.insert.impact.evaluate', 'aps.reschedule.local', 'aps.reschedule.manual',
     'aps.candidate.view', 'aps.candidate.confirm', 'aps.candidate.activate',
-    // H10②（2026-11-21）：计划员在采购侧只读 —— 收回 edit/cancel，只留 view
     'aps.manual_eta.view',
-    'aps.demand_protection.view', 'aps.mes.view'
+    'aps.demand_protection.view', 'aps.mes.view', 'aps.audit.view',
+    'aps.setup.view', 'aps.resource_calendar.view', 'aps.resource_calendar.edit',
+    'aps.manual_capacity.view', 'aps.manual_capacity.edit'
   ],
-  // aps.admin.aps — 规则/参数/策略全集 8 码
+  // aps.admin.aps — 规则/参数/策略全集 20 码
   'aps.admin.aps': [
     'aps.plan.view', 'aps.rule.view', 'aps.rule.edit', 'aps.rule.publish',
-    'aps.parameter.view', 'aps.parameter.edit',
-    'aps.strategy.view', 'aps.strategy.edit'
+    'aps.parameter.view', 'aps.parameter.edit', 'aps.parameter.publish',
+    'aps.strategy.view', 'aps.strategy.edit', 'aps.strategy.publish',
+    'aps.audit.view',
+    'aps.setup.view', 'aps.setup.edit', 'aps.setup.publish',
+    'aps.resource_calendar.view', 'aps.resource_calendar.edit', 'aps.resource_calendar.delete',
+    'aps.manual_capacity.view', 'aps.manual_capacity.edit', 'aps.manual_capacity.delete',
+    // 2026-11-25（R1 绑码）：P11「MES 衔接」读面后端拟迁 `aps.mes.view`
+    //   （3号位致5号位 三裁收执 v1.0 §五 R1）⇒ 本角色在 MES 页签白名单内，须持该码。
+    'aps.mes.view'
   ]
   // aps.admin.system — 不动（已挂全 34 码）
 }
 
-/** 角色 → 业务范围 Id 集合
- *  - 这里只列业务范围维度策略；aps.admin.system 的 Global=* 不动
- *  - 注意：scope 集合靠运行期 GET /api/rbac/scopes 取 Id 后按 ScopeType+ScopeValue 匹配
+/**
+ * 角色 → **显式收回**的权限码（真要撤销某码时写在这里，脚本会把它从角色上摘掉）
+ *  - H10②（2026-11-21）：计划员在采购侧只读 —— 收回 `aps.manual_eta.edit` / `aps.manual_eta.cancel`。
+ *    该收回**已落在 dev 运行库**（实测计划员无此二码）⇒ 这里保持空数组即可；
+ *    若将来在别的环境重新授了这两个码，把它填回来即可复现收回。
+ */
+const ROLE_PERMISSIONS_REVOKE = {
+  'aps.planner': []
+}
+
+/** 角色 → **真值**业务范围（维度 + 值）
+ *  - ⚠️ **合并语义**（不是覆盖）：最终绑定 =（角色当前绑定 − 8 条假值）∪ 本表真值
+ *    ⇒ 保留页面上手工挂的 115 条真实 Department（aps.planner / aps.viewer.management），
+ *      只把假值解绑，不再像旧版那样把部门范围整体清空。
+ *  - ProductFamily 维**已退役**（回执 Q3）⇒ 任何角色都不再授该维（空授权）。
+ *  - Q5：Factory 维**不强制**与 Domain 求交集（以部署实测为准）⇒ 只授 `Factory:BJ` 也放行该厂版本。
+ *  - scope 集合靠运行期 GET /api/rbac/scopes 取 Id 后按 ScopeType+ScopeValue 匹配
  */
 const ROLE_SCOPES_BY_TYPE_VALUE = {
+  // 全只读 → 全域可看（2 工厂 + 11 域）
   'aps.viewer.management': [
-    // 全只读 → 给全 9 条业务范围（看全部）
-    { scopeType: 'Factory', scopeValue: 'BJ' },
-    { scopeType: 'Factory', scopeValue: 'SUZ' },
-    { scopeType: 'ProductFamily', scopeValue: 'INJECTION' },
-    { scopeType: 'ProductFamily', scopeValue: 'ASSEMBLY' },
-    { scopeType: 'ProductFamily', scopeValue: 'TEST' },
-    { scopeType: 'Department', scopeValue: 'PMC_DEPT' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_INJECTION' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_ASSEMBLY' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_TEST' }
+    ...REAL_FACTORIES.map((f) => ({ scopeType: 'Factory', scopeValue: f.code })),
+    ...REAL_DOMAINS.map((d) => ({ scopeType: 'Domain', scopeValue: d.key }))
   ],
+  // PMC 计划员 → 聚焦北京厂三联件（与用户在页面上给本角色挂的 BJ_FAMILY_FRL 一致）
   'aps.planner': [
-    // PMC 聚焦注塑 + 装配域 + PMC_DEPT 部门
     { scopeType: 'Factory', scopeValue: 'BJ' },
-    { scopeType: 'Factory', scopeValue: 'SUZ' },
-    { scopeType: 'ProductFamily', scopeValue: 'INJECTION' },
-    { scopeType: 'ProductFamily', scopeValue: 'ASSEMBLY' },
-    { scopeType: 'Department', scopeValue: 'PMC_DEPT' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_INJECTION' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_ASSEMBLY' }
+    { scopeType: 'Domain', scopeValue: 'FAMILY_FRL' },
+    { scopeType: 'Domain', scopeValue: 'BJ_FAMILY_FRL' }
   ],
-  'aps.admin.aps': [
-    // 规则管理员跨全族（全 3 域 + 全 3 ProductFamily）
-    { scopeType: 'ProductFamily', scopeValue: 'INJECTION' },
-    { scopeType: 'ProductFamily', scopeValue: 'ASSEMBLY' },
-    { scopeType: 'ProductFamily', scopeValue: 'TEST' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_INJECTION' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_ASSEMBLY' },
-    { scopeType: 'Domain', scopeValue: 'FAMILY_TEST' }
+  // 规则/参数管理员 → 全域（Global=* 即放行全部域；假值大族一并解绑）
+  'aps.admin.aps': [{ scopeType: 'Global', scopeValue: '*' }],
+  // 车间主管 → 北京厂三联件域（Q5：只授 Factory:BJ 不强制求交 ⇒ 不会再是 0 版本）
+  'aps.supervisor.workshop': [
+    { scopeType: 'Factory', scopeValue: 'BJ' },
+    { scopeType: 'Domain', scopeValue: 'FAMILY_FRL' },
+    { scopeType: 'Domain', scopeValue: 'BJ_FAMILY_FRL' }
+  ],
+  // 物料协调员 → 北京厂三联件域（与主管同业务域，权限码更窄）
+  'aps.coordinator.material': [
+    { scopeType: 'Factory', scopeValue: 'BJ' },
+    { scopeType: 'Domain', scopeValue: 'FAMILY_FRL' },
+    { scopeType: 'Domain', scopeValue: 'BJ_FAMILY_FRL' }
   ]
 }
 
@@ -277,35 +391,78 @@ async function step05_createScopes() {
   return idMap
 }
 
+/**
+ * 角色 → 权限绑定（**合并式**：当前绑定 ∪ 目标清单 − 显式收回清单）
+ *
+ * ⚠️ 旧版是纯覆盖式 PUT ⇒ 会把用户在页面上手工授的码整片抹掉
+ *   （例：11-23 实测 aps.admin.aps 已有 20 码，旧清单只有 8 码 ⇒ 一跑就少 12 码）。
+ *   合并后：脚本只**补齐**清单里的码，页面上的手工授权原样保留；
+ *   要收回某码，走 ROLE_PERMISSIONS_REVOKE。
+ */
 async function step06_assignRolePermissions(permIdMap, roleIdMap) {
-  log('6/9', 'PUT /api/rbac/roles/{id}/permissions（覆盖式）')
+  log('6/9', 'PUT /api/rbac/roles/{id}/permissions（合并式：当前绑定 + 目标清单 − 收回清单）')
   for (const [roleCode, codes] of Object.entries(ROLE_PERMISSIONS)) {
     const roleId = roleIdMap.get(roleCode)
     if (!roleId) throw new Error(`角色 ${roleCode} 未在 GET /roles 中找到（DDL 必须先有该系统角色）`)
-    const ids = codes.map((c) => {
+    const current = await call('GET', `/api/rbac/roles/${roleId}/permissions`)
+    const currentIds = current.map((p) => p.id)
+    const targetIds = codes.map((c) => {
       const id = permIdMap.get(c)
       if (!id) throw new Error(`权限码 ${c} 未在 GET /permissions 中找到`)
       return id
     })
-    await call('PUT', `/api/rbac/roles/${roleId}/permissions`, { body: { ids } })
-    console.log(`     ↳ ${roleCode} (id=${roleId}) 挂 ${ids.length} 个权限码 ✅`)
+    const revokeCodes = ROLE_PERMISSIONS_REVOKE[roleCode] ?? []
+    const revokeIds = revokeCodes.map((c) => permIdMap.get(c)).filter((id) => id !== undefined)
+    const finalIds = [
+      ...new Set([...currentIds, ...targetIds].filter((id) => !revokeIds.includes(id)))
+    ]
+    await call('PUT', `/api/rbac/roles/${roleId}/permissions`, { body: { ids: finalIds } })
+    console.log(
+      `     ↳ ${roleCode} (id=${roleId})：原 ${currentIds.length} 码 → 现 ${finalIds.length} 码` +
+        `（补 ${targetIds.filter((id) => !currentIds.includes(id)).length} / 收回 ${revokeIds.length}）✅`
+    )
   }
 }
 
+/**
+ * 角色 → 范围绑定（**合并式**）
+ *
+ * 最终绑定 =（角色当前绑定 − 8 条假值）∪ 本表真值
+ *   - 旧版是纯覆盖式 PUT ⇒ 会把用户在页面上手工挂的 115 条真实 Department 一并清空
+ *   - 合并后：部门范围保留、假值解绑、真值补齐
+ */
 async function step07_assignRoleScopes(scopeIdMap, roleIdMap) {
-  log('7/9', 'PUT /api/rbac/roles/{id}/scopes（覆盖式）')
+  log('7/9', 'PUT /api/rbac/roles/{id}/scopes（合并式：当前绑定 − 假值 + 真值）')
   for (const [roleCode, typeValues] of Object.entries(ROLE_SCOPES_BY_TYPE_VALUE)) {
     const roleId = roleIdMap.get(roleCode)
     if (!roleId) throw new Error(`角色 ${roleCode} 未在 GET /roles 中找到`)
-    const ids = typeValues.map((tv) => {
+    const current = await call('GET', `/api/rbac/roles/${roleId}/scopes`)
+    const currentIds = current.map((s) => s.id)
+    const fakeIds = current
+      .filter((s) => FAKE_SCOPE_KEYS.has(`${s.scopeType}|${s.scopeValue}`))
+      .map((s) => s.id)
+    const targetIds = typeValues.map((tv) => {
       const id = scopeIdMap.get(`${tv.scopeType}|${tv.scopeValue}`)
       if (!id) throw new Error(`Scope ${tv.scopeType}=${tv.scopeValue} 未找到`)
       return id
     })
-    await call('PUT', `/api/rbac/roles/${roleId}/scopes`, { body: { ids } })
-    console.log(`     ↳ ${roleCode} (id=${roleId}) 挂 ${ids.length} 条 scope ✅`)
+    const finalIds = [...new Set([...currentIds.filter((id) => !fakeIds.includes(id)), ...targetIds])]
+    await call('PUT', `/api/rbac/roles/${roleId}/scopes`, { body: { ids: finalIds } })
+    console.log(
+      `     ↳ ${roleCode} (id=${roleId})：原 ${currentIds.length} 条（解绑假值 ${fakeIds.length} 条）` +
+        ` → 现 ${finalIds.length} 条 ✅`
+    )
   }
 }
+
+/**
+ * ⚠️ 假值字典行的**删除**步骤已撤除（回执 Q4）
+ *
+ *   dev 与生产**共用 APS_Auth**（3号位 2026-11-19 回执 §3.2）⇒ 删除即改生产库，
+ *   3号位回执明确「**由 3号位出清理脚本并随部署批次执行**……**不授权 4号位自删**」。
+ *   ⇒ 原 `APS_SEED_PRUNE_FAKE_SCOPES=1` 开关与删除步骤一并撤除；
+ *     本脚本只保留「解绑」（step07 已做：假值不再挂在任何角色上）。
+ */
 
 async function step08_assignUserRoles(userIdMap, roleIdMap) {
   log('8/9', 'PUT /api/rbac/users/{id}/roles（覆盖式）')

@@ -13,6 +13,15 @@
  *   ② 一个 id 下有多行断言 ⇒ 判红看该 id 的所有行
  *   ③ 被搜字面量必须**彻底消失**（改名要改到调用形一起断，不能只加后缀）
  *   ④ 字面量出现多次时要一次全改（all）
+ *
+ * 2026-11-21（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P04 收口）新增：
+ *   · GT128：三种组织方式按稿原句命名并**置顶** ＋「按部门定位」筛选接入 filteredTasks
+ *           ＋ 前端侧筛选常驻「命中 N / 已加载 M」计数（不把「没筛到」说成「没有」）。
+ *   · GT129：共享 Task 的跨订单份额**在甘特上解释**——悬停卡逐行给份额 ＋ 组织方式①行名
+ *           标「共担 N 条」 ＋ 共担订单**不重复画条**（不重复占资源）＋ `taskShare` 缺键
+ *           **不替后端断言**「只有一个订单」。
+ *   · GT97 补一条：漏 import `ElDatePicker` ⇒ 任务清单「自选时间窗」的日期选择器静默不渲染
+ *     （2026-11-21 实查到的真缺陷，已修并锁死）。
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -436,6 +445,73 @@ const cases = [
     file: GANTT,
     from: '  ElCheckbox,\n',
     to: ''
+  },
+  {
+    // 漏 import ElDatePicker ⇒ 任务清单「自选时间窗」的日期选择器静默不渲染（2026-11-21 实查）⇒ 应转红
+    id: 'GT97',
+    file: GANTT,
+    from: '  ElDatePicker,\n',
+    to: ''
+  },
+
+  /* ===== GT128：P04 三种组织方式按稿命名并置顶 +「按部门定位」筛选 + 常驻计数 ===== */
+  {
+    // 三种之一被改名（不按稿原句）⇒ 现场在下拉里认不出稿点名的组织方式 ⇒ 应转红
+    id: 'GT128',
+    file: GANTT,
+    from: "{ value: 'orderChain', label: '按根订单→大工艺→部门→任务' },",
+    to: "{ value: 'orderChain', label: '按订单→工艺→部门→任务' },"
+  },
+  {
+    // 三种没置顶（补充视角排到前面）⇒ 应转红
+    id: 'GT128',
+    file: GANTT,
+    from: "{ value: 'orderChain', label: '按根订单→大工艺→部门→任务' },",
+    to: "{ value: 'stage', label: '按阶段' },\n  { value: 'orderChain', label: '按根订单→大工艺→部门→任务' },"
+  },
+  {
+    // 「按部门定位」控件在但不进 filteredTasks ⇒ 点了没反应 ⇒ 应转红
+    id: 'GT128',
+    file: GANTT,
+    from: '  if (departmentFilter.value.length > 0) {',
+    to: ''
+  },
+  {
+    // 常驻计数被摘 ⇒ M > N 时用户不知道还有没加载进来的 ⇒ 应转红
+    id: 'GT128',
+    file: GANTT,
+    from: '命中 {{ filteredTasks.length }} 条 / 已加载 {{ loadedTaskCount }} 条',
+    to: '命中 {{ filteredTasks.length }} 条'
+  },
+
+  /* ===== GT129：共享 Task 的跨订单份额在甘特上解释（不重复占资源 + 缺键不断言） ===== */
+  {
+    // 缺键/空数组不再挡住（`if (share)`）⇒ 空数组会被写成「本工序由 0 个订单共担」⇒ 应转红
+    id: 'GT129',
+    file: GANTT,
+    from: 'if (share && share.length > 0) {',
+    to: 'if (share) {'
+  },
+  {
+    // 替后端断言「本任务只有一个订单」（`taskShare` 缺键 ≠ 单订单）⇒ 应转红
+    id: 'GT129',
+    file: GANTT,
+    from: 'if (share && share.length > 0) {',
+    to: "if (share && share.length > 0) {\n    lines.push('本任务只有一个订单')"
+  },
+  {
+    // 泳道行名不再标「共担 N 条」⇒ 稿要求的份额解释在甘特上落空 ⇒ 应转红
+    id: 'GT129',
+    file: GANTT,
+    from: '共担 ${o.sharedCount} 条',
+    to: ''
+  },
+  {
+    // 共担订单也各建一条泳道 ⇒ 同一条工序重复占资源 ⇒ 应转红
+    id: 'GT129',
+    file: GANTT,
+    from: 'if (t.taskShare && t.taskShare.length > 1) o.sharedCount++',
+    to: "if (t.taskShare && t.taskShare.length > 1) { o.sharedCount++; orders.set('lane-oc-shared-' + t.taskShare[1].orderNo, o) }"
   }
 ]
 

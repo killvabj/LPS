@@ -1,4 +1,18 @@
-﻿import { resolve } from 'path'
+﻿/**
+ * APS V1 4号位 — Vite 构建配置
+ *
+ * 定位：dev server（端口 4001，`host: 0.0.0.0` ⇒ 内网可访问）+ 构建配置。
+ *
+ * 2026-11-27：新增 `/aps-api` 代理规则（**仅当 `VITE_APS_API_BASE_URL` 是相对路径时启用**）。
+ *   - 起因：APS 基址默认是绝对地址 `https://localhost:7044` ⇒ 别人从他自己的电脑访问
+ *     本机 dev server（http://10.116.3.123:4001）时，页面里的请求会打向**他自己电脑**的
+ *     7044 ⇒ 只看得到页面壳、拿不到任何数据。
+ *   - 做法：把基址改成同源相对路径 `/aps-api`（见 **本地** `.env.base.local`，不入库），
+ *     APS 请求回到本机 dev server，再由此转发到本机后端 ⇒ 同事零安装、无跨域、无证书告警。
+ *   - ⚠️ 绝对地址模式下本规则**不生效**，团队其它成员的 dev 行为完全不变。
+ */
+
+import { resolve } from 'path'
 import { loadEnv } from 'vite'
 import type { UserConfig, ConfigEnv } from 'vite'
 import Vue from '@vitejs/plugin-vue'
@@ -143,6 +157,24 @@ export default ({ command, mode }: ConfigEnv): UserConfig => {
     server: {
       port: 4001,
       proxy: {
+        // 局域网共享（2026-11-27）：**仅当 APS 基址是相对路径时才启用**。
+        // 场景：同事从自己的电脑访问 http://<本机内网IP>:4001 —— 若基址是绝对地址
+        // （默认 https://localhost:7044），他的浏览器会打向**他自己电脑**的 7044 ⇒ 只有页面壳、没有数据。
+        // ⇒ 基址改 `/aps-api`（见 .env.base.local）后，APS 请求同源回本机 dev server，再由此转发到本机后端：
+        //   同事零安装、无跨域、无自签证书告警（本机 Node 侧 secure:false）。
+        // ⚠️ 绝对地址模式下本条**不生效**，团队其它人行为不变。
+        ...(typeof env.VITE_APS_API_BASE_URL === 'string' &&
+        env.VITE_APS_API_BASE_URL.startsWith('/')
+          ? {
+              '/aps-api': {
+                target: env.VITE_APS_API_PROXY_TARGET || 'https://localhost:7044',
+                changeOrigin: true,
+                secure: false,
+                // '/aps-api/api/xxx' → '/api/xxx'（后端路由本身带 /api 前缀）
+                rewrite: (p: string) => p.replace(/^\/aps-api/, '')
+              }
+            }
+          : {}),
         '/api': {
           // 后端 LPS.APS.Web（4号位前端→3号位/2号位服务的唯一入口）
           target: env.VITE_API_TARGET || 'http://127.0.0.1:5000',

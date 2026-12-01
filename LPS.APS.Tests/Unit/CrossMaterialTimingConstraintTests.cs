@@ -279,6 +279,35 @@ public class CrossMaterialTimingConstraintTests
             $"软边界应允许排到 PlanningEnd {planningEnd:O} 之后，实际 {task.PlannedStartTime:O}");
     }
 
+    [Fact]
+    public async Task Auto_父件交期早于子件完工_父件不得早于子件完工()
+    {
+        // 复现 2026-11-29/30 PV999633(PVR 999683) 整域 DEPORD：
+        //   父件(装配 172051) RequiredAvailableTime=2026-11-15，子件(机加 824097) RequiredAvailableTime=2026-12-04，
+        //   父件实排 12-01、子件完工 12-04 ⇒ 下游早于上游，违反跨物料时序。
+        // 与既有 FORWARD/BACKWARD 用例的差别：这里用 **AUTO** 自决方向（真实策略 1970 的取值），
+        //   且**父件交期比子件本身的需求时间还早** —— 倒排/混合路径必须仍服从子件完工下界。
+        var planStart = new DateTime(2026, 11, 1);
+        var planEnd = new DateTime(2026, 12, 31);
+        var request = Build(
+            new[]
+            {
+                D("parent", 172051, 455423, new DateTime(2026, 11, 15), 40846),
+                D("child", 824097, 840515, new DateTime(2026, 12, 4), 96908),
+            },
+            new[] { L("parent", "child") },
+            "AUTO", planStart, planEnd, TimeSpan.FromDays(30));
+
+        var result = await _solver.SolveAsync(request);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var childTask = result.FinalTasks.Single(t => t.SourceDraftId == "child");
+        var parentTask = result.FinalTasks.Single(t => t.SourceDraftId == "parent");
+
+        Assert.True(parentTask.PlannedStartTime >= childTask.PlannedEndTime,
+            $"父件开工 {parentTask.PlannedStartTime:O} 应 >= 子件完成 {childTask.PlannedEndTime:O}");
+    }
+
     // ─────────────────────────── 构造辅助 ───────────────────────────
 
     private sealed class DemandSpec

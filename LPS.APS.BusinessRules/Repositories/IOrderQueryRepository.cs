@@ -24,6 +24,7 @@ public interface IOrderQueryRepository
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -60,6 +61,7 @@ public interface IOrderQueryRepository
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -86,9 +88,11 @@ public interface IOrderQueryRepository
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
+        string? partitionBy = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDomains = null,
         CancellationToken ct = default);
@@ -108,6 +112,10 @@ public interface IOrderQueryRepository
         int nodeLimit = 500,
         int edgeLimit = 1500,
         int demandLimit = 500,
+        int skipNodes = 0,
+        int takeNodes = 0,
+        string? groupBy = null,
+        string? groupKey = null,
         CancellationToken ct = default);
 
     /// <summary>
@@ -143,10 +151,18 @@ public interface IOrderQueryRepository
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDomains = null,
         CancellationToken ct = default);
+
+    /// <summary>④（11-30）：Stage 级计划行（后端聚合；不含无 Routing 的 Stage，待 R5 源修复）。</summary>
+    Task<LPS.APS.Core.Dto.StagePlanResultDto> GetStagePlanAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        CancellationToken ct = default);
+
 }

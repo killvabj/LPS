@@ -18,17 +18,23 @@ public class MesDispatchDrainService : IMesDispatchDrainService
     private const string StatusCreated = TaskDispatchStatus.Created;
     private const string StatusFailed = TaskDispatchStatus.Failed;
 
+    private const string ModuleAssembly = "ASSEMBLY";
+    private const string ModuleMachining = "MACHINING";
+
     private readonly DatabaseConnectionManager _connectionManager;
     private readonly IEnumerable<IMesDispatchAdapter> _adapters;
+    private readonly IEnumerable<IMachiningMesDispatchClient> _machiningClients;
     private readonly ILogger<MesDispatchDrainService> _logger;
 
     public MesDispatchDrainService(
         DatabaseConnectionManager connectionManager,
         IEnumerable<IMesDispatchAdapter> adapters,
+        IEnumerable<IMachiningMesDispatchClient> machiningClients,
         ILogger<MesDispatchDrainService> logger)
     {
         _connectionManager = connectionManager ?? throw new ArgumentNullException(nameof(connectionManager));
         _adapters = adapters ?? Array.Empty<IMesDispatchAdapter>();
+        _machiningClients = machiningClients ?? Array.Empty<IMachiningMesDispatchClient>();
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -43,6 +49,7 @@ public class MesDispatchDrainService : IMesDispatchDrainService
 
         var adapter = _adapters.FirstOrDefault();
         var adapterMissing = adapter is null;
+        var machiningClient = _machiningClients.FirstOrDefault();
 
         // ① 取待发组合（粒度 = (PI, Stage, PV) ＝ 11-05 终稿 §2.1 的「单次下发波」）
         //   **组量 = 组内各批批量之和**：11-05 终稿 §三「组Σ数量(净合格)」；5号位 2026-11-12 §二.4
@@ -70,13 +77,26 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                      MIN(NULLIF(x.InstructionType, N'')) AS InstructionType,
                      MIN(NULLIF(x.WorkOrderType, N''))   AS WorkOrderType,
                      -- 2026-11-16 5号位 会签（Command 第三列）：组内应同部门，MIN 兜底；空串归一 NULL
-                     MIN(NULLIF(x.ProductionDepartmentCode, N'')) AS ProductionDepartmentCode
+                     MIN(NULLIF(x.ProductionDepartmentCode, N'')) AS ProductionDepartmentCode,
+                     -- 加工 MES 专用：部门要 **SourceDeptCode**（Owner 2026-12-01 口径）。
+                     --   落行时已写入本列（PeggingOrchestrator，取自 ProductionDepartment），这里直接读，
+                     --   不再每次下发 join 部门主档（省 join，且口径随 PV 快照冻结）。
+                     MIN(x.SourceDeptCode) AS SourceDeptCode,
+                     -- 加工 MES 专用：首工序 = 组内最小 OperationCode 那一行（2026-12-01）
+                     --   实测 3,748 条 MACH 路由：MIN(OperationCode) 与 RoutingDependency 边推出的首工序 0 例外。
+                     MAX(CASE WHEN x.StageFirstRank = 1 THEN x.OperationCode END) AS FirstOperationCode,
+                     MAX(CASE WHEN x.StageFirstRank = 1 THEN x.OperationName END) AS FirstOperationName,
+                     MIN(mat.Spec) AS MaterialSpec
               FROM   (SELECT d.*,
                              ROW_NUMBER() OVER (PARTITION BY d.SourcePlanVersionId,
                                                               d.ProductionInstructionNo,
                                                               ISNULL(d.StageCode, N''),
                                                               ISNULL(d.TaskNo, CONCAT(N'T#', CONVERT(nvarchar(20), d.SourceTaskId)))
-                                                ORDER BY d.Id) AS OpRank
+                                                ORDER BY d.Id) AS OpRank,
+                             ROW_NUMBER() OVER (PARTITION BY d.SourcePlanVersionId,
+                                                              d.ProductionInstructionNo,
+                                                              ISNULL(d.StageCode, N'')
+                                                ORDER BY d.OperationCode, d.Id) AS StageFirstRank
                       FROM   TaskDispatch d
                       INNER JOIN PlanVersion pv ON pv.Id = d.SourcePlanVersionId
                       WHERE  d.DispatchStatus = @Pending
@@ -85,6 +105,7 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                         AND  ISNULL(d.ProductionInstructionNo, N'') <> ''
                         -- 2026-11-17 O77：按 MES 通道过滤；仅允许 ASSEMBLY/MACHINING 的 Job 取自己的组
                         AND  (@WorkOrderType IS NULL OR d.WorkOrderType = @WorkOrderType)) x
+              LEFT JOIN Material mat ON mat.Id = x.MaterialId
               GROUP BY x.ProductionInstructionNo, x.StageCode, x.SourcePlanVersionId
               ORDER BY MIN(x.Id)",
             new { Max = maxGroups, Pending = StatusPending, Run = scheduleRunId, WorkOrderType = workOrderType },
@@ -174,6 +195,20 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                 continue;
             }
 
+            // 加工通道必填（2026-12-01 Owner 口径）：首工序、部门源码缺一不发。
+            //   同组装缺字段闸：保持 PENDING，不送 MES 挨拒后落 FAILED。
+            var module = ResolveModule(g.WorkOrderType, stage);
+            if (module == ModuleMachining
+                && (string.IsNullOrWhiteSpace(g.FirstOperationCode) || string.IsNullOrWhiteSpace(g.SourceDeptCode)))
+            {
+                skippedMissing++;
+                _logger.LogWarning(
+                    "[MesDispatch] 加工组合 PI={Pi} Stage={Stage} PV={Pv} 缺首工序/部门源码" +
+                    "（firstOperationCode='{Op}'／sourceDeptCode='{Dept}'）⇒ 本轮跳过，保持 PENDING",
+                    pi, stage, g.Pv, g.FirstOperationCode ?? "(NULL)", g.SourceDeptCode ?? "(NULL)");
+                continue;
+            }
+
             // ② 抢占：PENDING → PROCESSING（乐观并发；抢不到说明已被别的执行体领走）
             var claimed = await _connectionManager.ExecuteAsync(
                 @"UPDATE TaskDispatch
@@ -189,9 +224,44 @@ public class MesDispatchDrainService : IMesDispatchDrainService
 
             var referenceNo = MesDispatchReference.Compute(pi, stage, g.Pv);
 
-            // ③ 出站（无适配器 = NOT_CONFIGURED，按 Unknown 处理，不外呼）
+            // ③ 出站：**加工走我方自有通道，组装仍走 5号位 统一适配器**（2026-12-01 Owner 口径）
+            //   加工与组装在 MES 侧是两套表/两套接口，字段集不同（加工只要首工序/型号/设备），
+            //   因此加工不经 MesDispatchCommand 的组装字段集，直接构造 MachiningWorkOrderRequest。
             MesDispatchResult result;
-            if (adapter is null)
+            if (module == ModuleMachining)
+            {
+                if (machiningClient is null)
+                {
+                    result = new MesDispatchResult(
+                        MesDispatchKind.Unknown, null, null,
+                        "NOT_CONFIGURED：IMachiningMesDispatchClient 未注册，加工 MES 未接通", null);
+                }
+                else
+                {
+                    try
+                    {
+                        var request = new MachiningWorkOrderRequest(
+                            referenceNo, pi, stage, g.Pv, g.MaterialCode ?? string.Empty,
+                            g.MaterialSpec,
+                            g.FirstOperationCode ?? string.Empty,
+                            g.FirstOperationName,
+                            g.Quantity, g.Uom ?? string.Empty, factoryCode,
+                            // 加工 MES 要 `SourceDeptCode`（Owner 2026-12-01），不是长串部门码
+                            g.SourceDeptCode,
+                            string.IsNullOrWhiteSpace(g.ResourceCode) ? null : g.ResourceCode,
+                            g.PlannedStartTime ?? DateTime.Now, g.PlannedEndTime ?? DateTime.Now);
+
+                        result = await machiningClient.CreateWorkOrderAsync(request, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        // 客户端抛异常也不得落 FAILED —— 归 Unknown，保持可重试
+                        result = new MesDispatchResult(
+                            MesDispatchKind.Unknown, null, null, $"加工客户端异常：{ex.Message}", null);
+                    }
+                }
+            }
+            else if (adapter is null)
             {
                 result = new MesDispatchResult(
                     MesDispatchKind.Unknown, null, null,
@@ -510,6 +580,30 @@ public class MesDispatchDrainService : IMesDispatchDrainService
     }
 
     /// <summary>
+    /// MES 模块分流（与 5号位 Adapter 同序）：`WorkOrderType` 显式列 &gt; `StageCode` 末段。
+    /// 仅 `MACH`→MACHINING、`ASSY`→ASSEMBLY；其余返回空串 ⇒ 仍交 Adapter 按原逻辑处理
+    /// （Adapter 对未收录类别判 `ROUTE_UNRESOLVED` 保持 PENDING，不猜归属）。
+    /// </summary>
+    private static string ResolveModule(string? workOrderType, string? stageCode)
+    {
+        if (!string.IsNullOrWhiteSpace(workOrderType))
+        {
+            var wt = workOrderType.Trim().ToUpperInvariant();
+            return wt is ModuleAssembly or ModuleMachining ? wt : string.Empty;
+        }
+
+        var stage = stageCode ?? string.Empty;
+        var idx = stage.LastIndexOf('_');
+        var category = idx >= 0 ? stage[(idx + 1)..] : stage;
+        return category.ToUpperInvariant() switch
+        {
+            "MACH" => ModuleMachining,
+            "ASSY" => ModuleAssembly,
+            _ => string.Empty,
+        };
+    }
+
+    /// <summary>
     /// **路径身份占位判定**：`DEFAULT`／空／含逗号的拼接脏值都**不是**合法 RouteCode。
     /// （0号位 P11-1：不得默认 `PathId=1`／`RouteCode='DEFAULT'`；真库 `Task.RouteCode` 747 万行全 DEFAULT。）
     /// </summary>
@@ -580,6 +674,14 @@ public class MesDispatchDrainService : IMesDispatchDrainService
         public string? WorkOrderType { get; set; }
         /// <summary>2026-11-16 5号位 会签：MES 组装端口 Holon 部门码来源。</summary>
         public string? ProductionDepartmentCode { get; set; }
+        /// <summary>加工 MES：`ProductionDepartment.SourceDeptCode`（组装仍用上面的长串）。</summary>
+        public string? SourceDeptCode { get; set; }
+        /// <summary>加工 MES：首工序编码（组内最小 OperationCode）。</summary>
+        public string? FirstOperationCode { get; set; }
+        /// <summary>加工 MES：首工序名称。</summary>
+        public string? FirstOperationName { get; set; }
+        /// <summary>加工 MES：型号（Material.Spec）。</summary>
+        public string? MaterialSpec { get; set; }
     }
 
     /// <summary>`Factory.Id → Code` 反查行（2026-11-12，`O77`：附录 A 的 `factoryCode` 必填，不能再送空串）。</summary>

@@ -54,11 +54,33 @@
  *  ③ 事实 DTO 字段名对不上：后端返 `id`/`createdAt`/四个来源 Id，前端却按 `factId`/`occurredAt`/
  *     `objectRef` 取 ⇒ 「对象」格恒空、时间恒 `Invalid Date`、`:key` 恒 undefined。
  *     现统一经 `toScheduleExplanationFact()` 映射（objectRef 由需求号/域键/来源 Id 派生）。
+ *
+ * 2026-11-29：增 **Demand 数量对账（Q/S/U 制造净量账）** 两个端点
+ *   —— 依据 5号位-2026-11-29-复函4号位《订单展开工作区六项回执》§一 R3-①（落码 r14536～r14540）：
+ *   - `getDemandReconciliation`：列表（skip/take），供 P02/P03 展开工作区的「制造净量账」栏；
+ *   - `getDemandReconciliationCount`：**与列表同一 WHERE 单源**的总数，供「已加载 M 行 / 共 N 行」。
+ *   ⚠️ **这是第二本账**（制造净量 Q/S/U），与「需求数量账」（Pegging 正式供给）**两本账禁互加**；
+ *     前端**不重算 Q/S/U**（后端落库原值，S>Q 时 U=0 而 Q≠S+U 由原值显形）。
+ *   ⚠️ 与 PSA 的 `allocationSequence` **不同族** ⇒ 本轮**只按订单级**取，**不做 Demand 级联动**
+ *     （共同键待 0 号位裁定）。
+ *
+ * 2026-11-30：增 `getExplanationCount`（`GET /api/explanation/count?planVersionId=&orderId=`）
+ *   —— 依据 5号位-2026-11-30-复函4号位《结构收口五问回执》§二.2（落码 r14545～r14549）：
+ *   与列表**同一 `ExpWhere` 单源**，供 P02/P03「异常导航」显示「本单异常 N 条」。
+ *
+ * 2026-11-30：**订单级收窄**（P08 深链接收 P02/P03 带来的 `?orderId=`）
+ *   —— 依据 稿 v0.2 §P08「导航」：从 P03 跳 P08 时要**传入对象身份**（订单），
+ *     P08 收到后把「排程解释事实」清单**按这一单收窄**（服务端 `orderId` 参数，列表端点已支持）。
+ *   ⚠️ **`/api/explanation/summary` 无 `orderId` 参数** ⇒ 顶部 KPI（错误/警告/提示占比）
+ *     与版本下拉里的条数**仍是整版口径**，页面须与「按订单收窄的清单」分开标注，
+ *     不把两个口径混在一句话里（§0.2 ②：口径不同就分开说）。
+ *   ⇒ 订单级总数另走 `/api/explanation/count?planVersionId=&orderId=`（与列表同一 WHERE 单源）。
  */
 
 import { apsHttp, APS_USE_MOCK } from './http'
 import type {
   BusinessFactIssue,
+  DemandReconciliationRowDto,
   ExplanationEvidence,
   ExplanationViewDto,
   ReasonCodeCount,
@@ -503,7 +525,11 @@ export const explanationApi = {
    *  ② **KPI 百分比分母**：Summary 端点的 `totalCount`（权威总数）此前没被前端接收，
    *     页面拿「已加载条数」当分母 ⇒ dev 上出现「错误 538% / 警告 516%」。现由 totalCount 承担。
    */
-  async getByPlanVersion(planVersionId: number): Promise<ExplanationViewDto> {
+  async getByPlanVersion(
+    planVersionId: number,
+    occurred: { occurredFrom?: string; occurredTo?: string } = {},
+    scope: { orderId?: number | null; scopedTotal?: number | null } = {}
+  ): Promise<ExplanationViewDto> {
     if (APS_USE_MOCK) return mockExplanation(planVersionId)
     const summary = await apsHttp.get<{
       planVersionId: number
@@ -512,20 +538,37 @@ export const explanationApi = {
       warnCount: number
       infoCount: number
       reasonCodeCounts: ReasonCodeCount[]
+      /** 5号位 2026-11-21 复函 H4（r14345）：按对象类型的权威计数 */
+      objectTypeCounts?: Array<{ objectType: string; count: number }>
       items: ScheduleExplanationFactRawDto[]
     }>({
       url: '/api/explanation/summary',
       params: { planVersionId }
     })
     // 排程解释事实：走**列表端点**分页加载（Summary.items 只有 50 条 ERROR，不再使用）
-    const facts = await explanationApi.listFactsUpTo(planVersionId, summary.totalCount ?? 0)
+    // ⚠️ 订单级收窄（`scope.orderId`）：列表端点支持 `orderId` ⇒ 服务端收窄；
+    //   `scope.scopedTotal` 是该订单的权威总数（来自 /api/explanation/count，与列表同一 WHERE）
+    //   ⇒ 拉取目标用它，不再拿整版 totalCount（否则「共 N 条」会与清单不是一个口径）。
+    const facts =
+      scope.scopedTotal === 0
+        ? []
+        : await explanationApi.listFactsUpTo(
+            planVersionId,
+            scope.scopedTotal != null ? scope.scopedTotal : summary.totalCount ?? 0,
+            undefined,
+            occurred,
+            scope.orderId ?? null
+          )
     // 业务事实问题首查（pageIndex=1, pageSize=20；5号位 10-10 落地 PageResult{page} 包装）
     // 注：PageResult<T> 通用类型字段名是 pageIndex（@see types/common.ts:62-67），但
     //   后端 business-fact-issues 实际返字段是 page（5号位 落地回执明确告知，与 RBAC/TaskSplitRuleConfig/ManualETA 同源）
     //   此处用 BusinessFactIssueResponsePage（带 page 字段的子类型）覆盖
+    const bizParams: Record<string, string | number> = { pageIndex: 1, pageSize: 20 }
+    if (occurred.occurredFrom) bizParams.occurredFrom = occurred.occurredFrom
+    if (occurred.occurredTo) bizParams.occurredTo = occurred.occurredTo
     const bizPage = await apsHttp.get<BusinessFactIssueResponsePage>({
       url: '/api/business-fact-issues',
-      params: { pageIndex: 1, pageSize: 20 }
+      params: bizParams
     })
 
     return {
@@ -539,7 +582,8 @@ export const explanationApi = {
       errorCount: summary.errorCount ?? 0,
       warnCount: summary.warnCount ?? 0,
       infoCount: summary.infoCount ?? 0,
-      reasonCodeCounts: summary.reasonCodeCounts ?? []
+      reasonCodeCounts: summary.reasonCodeCounts ?? [],
+      objectTypeCounts: summary.objectTypeCounts ?? []
     }
   },
 
@@ -547,11 +591,14 @@ export const explanationApi = {
    * 排程解释事实：分页加载，直到拿满 `min(total, limit)` 条
    *  - 后端列表端点单页上限 500（`ExplanationQueryService.cs:38`），故按 500 一页一页取
    *  - `total` 传 0（后端没给总数）时至少取第一页，避免明明有数据却显示空
+   *  - `orderId` 非空 ⇒ **按订单收窄**（服务端过滤，见 listFactsPage）
    */
   async listFactsUpTo(
     planVersionId: number,
     total: number,
-    limit: number = EXPLANATION_FACT_INITIAL_MAX
+    limit: number = EXPLANATION_FACT_INITIAL_MAX,
+    occurred: { occurredFrom?: string; occurredTo?: string } = {},
+    orderId: number | null = null
   ): Promise<ScheduleExplanationFact[]> {
     const target = total > 0 ? Math.min(total, limit) : EXPLANATION_FACT_PAGE_SIZE
     const out: ScheduleExplanationFact[] = []
@@ -559,7 +606,9 @@ export const explanationApi = {
       const batch = await explanationApi.listFactsPage(
         planVersionId,
         out.length,
-        EXPLANATION_FACT_PAGE_SIZE
+        EXPLANATION_FACT_PAGE_SIZE,
+        occurred,
+        orderId
       )
       if (!batch.length) break
       out.push(...batch)
@@ -571,20 +620,34 @@ export const explanationApi = {
   /**
    * 排程解释事实：列表端点单页（skip/take；后端 take 上限 500）
    *  - 端点：`GET /api/explanation?planVersionId=&skip=&take=`（+ 可选 objectType/reasonCode/severity 过滤）
+   *    ＋ `orderId`（**后端已支持**：@see lps/LPS.APS.Web/Controllers/ExplanationController.cs:52
+   *      ⇒ 订单级收窄是服务端行为，不是前端切片）
    *  - 返回已映射成前端视图模型的数组（不是后端原始 JSON）
    */
   async listFactsPage(
     planVersionId: number,
     skip: number,
-    take: number = EXPLANATION_FACT_PAGE_SIZE
+    take: number = EXPLANATION_FACT_PAGE_SIZE,
+    occurred: { occurredFrom?: string; occurredTo?: string } = {},
+    orderId: number | null = null
   ): Promise<ScheduleExplanationFact[]> {
     if (APS_USE_MOCK) {
       const all = mockExplanation(planVersionId).scheduleExplanationFacts
+        .filter((f) => (orderId == null ? true : f.orderId === orderId))
       return all.slice(skip, skip + take)
     }
+    // 发生时间区间（5号位 2026-11-21 复函 H1 已落码 r14345；口径 = 落库 `CreatedAt`，两端都含）
+    const params: Record<string, string | number> = {
+      planVersionId,
+      skip,
+      take: Math.min(take, EXPLANATION_FACT_PAGE_SIZE)
+    }
+    if (occurred.occurredFrom) params.occurredFrom = occurred.occurredFrom
+    if (occurred.occurredTo) params.occurredTo = occurred.occurredTo
+    if (orderId != null) params.orderId = orderId
     const raw = await apsHttp.get<ScheduleExplanationFactRawDto[]>({
       url: '/api/explanation',
-      params: { planVersionId, skip, take: Math.min(take, EXPLANATION_FACT_PAGE_SIZE) }
+      params
     })
     return (raw ?? []).map(toScheduleExplanationFact)
   },
@@ -621,6 +684,9 @@ export const explanationApi = {
     issueType?: string
     keyword?: string
     factoryCode?: string
+    /** 发生时间区间（5号位 2026-11-21 复函 H2 已落码 r14347；口径 = 落库 `CreatedAt`，两端都含） */
+    occurredFrom?: string
+    occurredTo?: string
   }): Promise<{ items: BusinessFactIssue[]; total: number; page: number; pageSize: number }> {
     if (APS_USE_MOCK) {
       let all = mockBusinessIssues()
@@ -657,6 +723,8 @@ export const explanationApi = {
     if (opts.issueType) params.issueType = opts.issueType
     if (opts.keyword) params.keyword = opts.keyword
     if (opts.factoryCode) params.factoryCode = opts.factoryCode
+    if (opts.occurredFrom) params.occurredFrom = opts.occurredFrom
+    if (opts.occurredTo) params.occurredTo = opts.occurredTo
     const raw = await apsHttp.get<BusinessFactIssueResponsePage>({
       url: '/api/business-fact-issues',
       params
@@ -695,5 +763,76 @@ export const explanationApi = {
       params: { ...opts }
     })
     return (raw ?? []).map(toScheduleExplanationFact)
+  },
+
+  /**
+   * **Demand 数量对账（制造净量账 Q/S/U）**——单页（skip/take）
+   *
+   * 端点：`GET /api/explanation/demand-reconciliation?planVersionId=&orderId=&skip=&take=`
+   * 后端源：`lps/LPS.APS.Web/Controllers/ExplanationController.cs:146`
+   *
+   * ⚠️ **这是第二本账**（制造净量），与「需求数量账」（Pegging 正式供给）**两本账禁互加**
+   *   （v0.2 稿 §4 P02 第 3 条）。本页只按订单级取，**不做 Demand 级联动**
+   *   （Q/S/U 与 PSA 的 `allocationSequence` **不同族**，共同键待裁定 ⇒ 禁按同名字段 join）。
+   */
+  async getDemandReconciliation(opts: {
+    planVersionId: number
+    orderId?: number | null
+    skip?: number
+    take?: number
+  }): Promise<DemandReconciliationRowDto[]> {
+    if (APS_USE_MOCK) return []
+    const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
+    if (opts.orderId != null) params.orderId = opts.orderId
+    if (opts.skip != null) params.skip = opts.skip
+    if (opts.take != null) params.take = opts.take
+    const raw = await apsHttp.get<DemandReconciliationRowDto[]>({
+      url: '/api/explanation/demand-reconciliation',
+      params
+    })
+    return raw ?? []
+  },
+
+  /**
+   * **按订单的异常事实计数**（P02/P03「异常导航」用；2026-11-30 新增）
+   *
+   * 端点：`GET /api/explanation/count?planVersionId=&orderId=`
+   * 依据 5号位-2026-11-30-复函4号位《结构收口五问回执》§二.2（落码 r14545～r14549）：
+   *   与列表**同一 `ExpWhere` 单源**（objectType/orderId/taskId/reasonCode/severity/时间区间同参），
+   *   PV 域门同列表（域外 = 0）。
+   */
+  async getExplanationCount(opts: {
+    planVersionId: number
+    orderId?: number | null
+    taskId?: number | null
+  }): Promise<number> {
+    if (APS_USE_MOCK) return 0
+    const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
+    if (opts.orderId != null) params.orderId = opts.orderId
+    if (opts.taskId != null) params.taskId = opts.taskId
+    const raw = await apsHttp.get<number>({ url: '/api/explanation/count', params })
+    return raw ?? 0
+  },
+
+  /**
+   * **Demand 数量对账的总数**（与列表**同一 WHERE 单源**）
+   *
+   * 端点：`GET /api/explanation/demand-reconciliation/count?planVersionId=&orderId=`
+   * 后端源：`lps/LPS.APS.Web/Controllers/ExplanationController.cs:119`
+   *
+   * ⇒ 页面说「已加载 M 行 / 共 N 行」；**不把「已加载」当「全部」**。
+   */
+  async getDemandReconciliationCount(opts: {
+    planVersionId: number
+    orderId?: number | null
+  }): Promise<number> {
+    if (APS_USE_MOCK) return 0
+    const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
+    if (opts.orderId != null) params.orderId = opts.orderId
+    const raw = await apsHttp.get<number>({
+      url: '/api/explanation/demand-reconciliation/count',
+      params
+    })
+    return raw ?? 0
   }
 }

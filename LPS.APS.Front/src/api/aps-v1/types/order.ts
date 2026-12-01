@@ -56,6 +56,82 @@
  *     ① 该行**不是**类型维度行（行类型维度 = null ⇒ 整键省略）⇒ 前端按 `orderType` 判定行别；
  *     ② 是类型维度行但标准类型缺失 ⇒ 显「未提供」。
  *   · `fgWipDimensionAvailable` 现为 **true**（r14318 起 FG/WIP 维度拆分已具备权威映射）。
+ *
+ * 2026-11-29：**物料大分类维度撤除，改按仓库类型分类**（依据 5号位-2026-11-29-知会4号位-需求与供给页物料大分类改仓库类型…md
+ *   §一「Owner 11-29 指令：本页物料大分类按仓库类型分类」＋落码 r14512；用户 11-29 拍板
+ *   「去掉物料大分类，改成仓库和订单类型方式」）：
+ *   · 列表行增**仓库四键**：`warehouseCode` / `erpProperty` / `warehouseRole` / `warehouseCategory`（显示串）。
+ *   · `delivery-kpi` 增参 `partitionBy`（`material` 默认 / `warehouse`），响应**回显**该键；
+ *     `partitionBy=warehouse` 时行分区键落 `warehouseCategory`、`materialType` 整键省略。
+ *   · `OrderQuery` 的 `materialType` 筛参**撤出前端**、改 `warehouseCategory`（后端两者都支持）。
+ *   · ⚠️ `materialType` / `fgWipDimensionAvailable` **键一律保留**（后端原键不动；材料大分类仍可作并行维度）。
+ *
+ * 2026-11-21（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P02 逐页核对）：
+ *   · `OrderQuery` 补 **`riskLevel`** 筛选参数（后端 `QueryOrders` 早已支持，此前前端没暴露）
+ *     ⇒ 支撑稿「统计卡点击即筛选并定位对象」中可精确复现的那部分（按期/延期/未判定三桶）。
+ *   · 交付 KPI 的「未判定」桶与**列表行的交付状态缺键**是同一个桶（后端同一条 `RiskCaseExpr`）
+ *     ⇒ 注释口径统一（原注释称二者「另一套语义」与后端实现不符）。
+ *
+ * 2026-11-23：新增 `OrderFacetsDto`（`GET /api/order-query/facets`，dev 实测 200）
+ *   · 用途 = **筛选框候选**（产品族下拉按它收窄），不是统计面板。
+ *   · ⚠️ 六维取值统一 `{value, count}`；`productFamilyCodes` 的值 = **真族码**（`FRL` 等），
+ *     **不是** RBAC 范围字典里 3号位 2026-09 种子契约的占位大族（`INJECTION`/`ASSEMBLY`/`TEST`）。
+ *   · ⚠️ **随筛选走**：带 `productFamilyCode` ⇒ 六维塌缩 ⇒ 取候选时须剔除自身那一维。
+ *
+ * 2026-11-29：**facets 增两维**（依据 5号位-2026-11-29-复函4号位-逐列空值排查回执_R1生产指示源侧本就无客户_
+ *   R2Stage维持未提供不出0_带37单实证_R3facets两维已落码_C1C2口径确认-给4号位抄3号位0号位.md §三 R3，
+ *   落码 r14533／r14534／r14535，护栏 159/159）：
+ *   · `orderTypes`：`PRODUCTION_INSTRUCTION` 7,601／`SALES_ORDER` 2,646（与列表 `orderType` 同一码表）。
+ *   · `warehouseCategories`：**显示串**（现场库 7,275／出口制品库 2,646／追加工现场库 326）
+ *     ⇒ 与 `warehouseCategory` 筛参**同一命名空间**（只能传显示串，禁原始仓码）。
+ *   · ⚠️ 两键都标**可选**（`?`）：运行侧未重建到 ≥r14535 时整键不存在 ⇒ 前端回落既有候选，不清空下拉。
+ *
+ * 2026-11-27：**OR3 丙**两个契约项补进前端类型
+ *   （依据《APS_V1_3号位致4号位5号位_P02订单页业务范围_裁丙行上执行部门列加服务端筛选不裁乙可见性收窄_
+ *   OR1OR2OR3与边界备位_回执_v1.0_20261124.md》§二 OR1/OR3；落码：5号位 r14409～r14414）：
+ *   · `OrderListItemDto.execDepartmentCodes`：**行上**执行部门 `DeptCode` 去重集合（可空数组）；
+ *     **可见性不按本维收窄**（丙）⇒ 只「告知」这单的活儿落在哪几个课，不是权限过滤。
+ *   · `OrderQuery.departmentCode`：**服务端**筛选入参，后端 `ParseCsv` ⇒ **逗号多值**；
+ *     入参为空 = 全量口径不变（dev 实测 2026-11-27：全量 total 10,247，
+ *     带 `BJ_ASSY_制造5-1课722HL` ⇒ total 1,497）。
+ *   · 列表 / COUNT / summary / facets / delivery-kpi 同一 WHERE ⇒ total 与 KPI 随筛动。
+ *
+ * 2026-11-29：P02 默认列「品番/品名」「供给问题概要」「Stage/未排概要」三个键位补进前端类型
+ *   （依据《P01-P13 收口核对稿 v0.2》§4 P02「建议默认列」；当时后端**尚未投影**，键不出现⇒显「未提供」）：
+ *   · `materialName`（品名）—— 列表 SQL **已有** `LEFT JOIN Material m` ⇒ 后端补一列投影即可；
+ *   · `supplyGapCount` / `supplyLateCount`（供给问题概要）—— 键名待 5号位 确认；
+ *   · `stageCount` / `unscheduledStageCount`（Stage/未排概要）—— 键名待 5号位 确认。
+ *   ⚠️ 四个摘要键**禁前端自算**（稿 P02：「4号位不得从当前分页自行统计」）。
+ *   ⚠️ 缺键 ≠ 0：键缺显「未提供」，`0` 才显「0 条」。
+ *   ⚠️ **本条已被下一条（11-29 六键定名）取代**：`supplyLateCount` 已撤除，另补 `supplyGapQty` /
+ *     `scheduledStageCount` ⇒ 现为**六键**（品名 1 + 供给 2 + Stage 3）。
+ *
+ * 2026-11-29：行级供给/Stage 摘要**六键定名**（依据 5号位-2026-11-29-复函4号位-P02行级供给与Stage摘要及品名已落码_
+ *   六键定名_口径逐条明示_supplyLate不出键因ETA全空与需用日无源_候提交-给4号位抄0号位3号位.md，落码 r14522/r14523）：
+ *   · `materialName`（品名）——**已落码**（`selectCols` 在既有 `LEFT JOIN Material m` 上多投影 `m.MaterialName`，零额外 JOIN）；
+ *     缺键 = 主数据无品名 ⇒ 显「品名未提供」，**禁由品番反推**。
+ *   · `supplyGapCount`（缺口行数）＋ **`supplyGapQty`**（缺口量 Σ(需求量−已分配量)，**本批新增键**）
+ *     —— PSA 按 `RootOrderId` 聚合，行内 `DemandQty > AllocatedQty` 计为缺口；行数＝条数、量＝差额之和。
+ *     **本 PV 无 PSA 批 ⇒ 两键省略（＝未提供）**；有批但该单无缺口 ⇒ `0`（事实）。
+ *   · `supplyLateCount` —— **后端确认恒不出键**（硬证据：PSA.ETA 有值 0/99,564；需求需用日全库无源；
+ *     `CommitmentStatus` 全 NULL）⇒ 不可算 ⇒ **前端不读此键**，页面固定显「未提供（需用日无源）」
+ *     ⇒ 该键**从 DTO 撤除**（留着会诱导后人去读一个永远不来的键）。
+ *   · `stageCount`（该订单**物料**在生效 `RoutingStage` 的 `StageCode` 去重数；**无路由行 ⇒ null**）、
+ *     `scheduledStageCount`（该订单 `Task.StageCode` 去重数；**无 Task ⇒ `0`＝事实**）、
+ *     `unscheduledStageCount`（路由集与已排集的**差集**大小；`stageCount` 为 null ⇒ null）。
+ *   ⚠️ 六键全部 `int?/decimal?`；**缺键 ≠ 0**：缺键显「未提供」，`0` 显「0」（5号位 11-29 复函 §三 两态纪律）。
+ *
+ * 2026-11-29：仓库四键的**分类源改道** + KPI 分区键已投影（依据 5号位-2026-11-29-复函4号位-
+ *   AB两阻断修复_A改走订单级staging仓码链实测秒内_B分区列别名修复_分区构成变化须知_详情端点不受影响…md
+ *   §一/§二/§三/§四，落码 **r14531**）：
+ *   · **分类源**从「物料主数据里的仓库属性」改为「**订单自己的仓**」（本地订单暂存表仓码 → 268 行小字典）
+ *     ⇒ 仓库四键的**值集合随之变化**（本 PV 999473：现场库／追加工现场库／出口制品库；
+ *     旧的 中间库／M库 口径**作废**——是源定义差异，不是缺陷）。
+ *   · `DeliveryKpiRowDto.warehouseCategory` 现**确实出键**（分区列加别名 `AS PartitionValue` 修复）
+ *     ⇒ `partitionBy=warehouse` 的分区行带本键、页面正常出三张卡。
+ *   · `OrderQuery.warehouseCategory` 筛参与分区**同集合**（实测 7,275／326／2,646），
+ *     **只能传显示串**（传原始码 0 行且慢 13～15 s）。
+ *   · 详情端点（`GetOrderDetailAsync`）自带 FROM ⇒ **不受本批改道影响**，前端零改动。
  */
 
 import type { IsoDateTime, OrderRiskLevel } from './common'
@@ -73,7 +149,54 @@ export interface OrderListItemDto {
   orderNo: string
   /** 实测取值 `PRODUCTION_INSTRUCTION`；值域未收敛，按开放字符串处理 */
   orderType: string
+  /**
+   * 物料大分类（FG/WIP 维度）—— 5号位 2026-11-23 复函 **A6** 已落码（列表行 `LEFT JOIN Material`）。
+   *
+   * - 源 = 标准 `Material.MaterialType` 原值（`FINISHED_GOOD / SEMI_FINISHED / ASSY / RAW_MATERIAL / MFG`）。
+   * - **缺键 = 主数据缺行 = 未提供** ⇒ 前端**禁**由品番前缀 / ERP 工序属性 / Routing 翻译推断。
+   *
+   * ⚠️ 2026-11-29：**本页不再渲染此维度**（Owner 指令「本页物料大分类按仓库类型分类」，
+   *   5号位 11-29 知会；用户 11-29 拍板「去掉物料大分类，改成仓库和订单类型方式」）
+   *   ⇒ 键**保留**（后端原键不动、仍可作并行维度），页面只读 `warehouseCategory`。
+   */
+  materialType?: string | null
+  /**
+   * 仓库分类四键 —— 5号位 2026-11-29 知会 §一（Owner 指令：物料大分类改按仓库类型分类）。
+   *
+   * ⚠️ **分类源已于同日 r14531 改道**（5号位 11-29 复函《AB 两阻断修复》§一）：
+   *   四键不再取自 264 万行的物料 Master 链（跨服务器，47 s），改取**订单自己的仓**
+   *   （本地订单暂存表的仓码 → 268 行小字典）⇒ **值集合随之变化**
+   *   （本 PV 999473：现场库／追加工现场库／出口制品库；旧的 中间库／M库 口径**作废**）。
+   *
+   * - `warehouseCode` = 仓码；`erpProperty` = ERP 属性原值（`XC/ZP/…`）；
+   *   `warehouseRole` = 仓角色原值。
+   * - `warehouseCategory` = **显示串**（后端给的**中文显示值**，如 现场库／追加工现场库／出口制品库），
+   *   前端**不翻译、不推断**（禁由品番前缀 / ERP 工序属性 / Routing 猜）。
+   * - ⚠️ **缺键 = 该单在仓码链上取不到仓 = 未提供** ⇒ 页面显「未提供」（诚实降级，不出错数）。
+   *   （staging 是同步暂存表，存在清换批可能 ⇒ 某 PV 可能整体缺键。）
+   */
+  warehouseCode?: string | null
+  erpProperty?: string | null
+  warehouseRole?: string | null
+  /** 仓库类型**显示串**（页面唯一渲染的仓库维度值；点卡回筛即用这个值） */
+  warehouseCategory?: string | null
+  /**
+   * 执行部门（生产课）编码集合 —— **OR3 丙**（3号位 2026-11-24 回执裁丙；5号位 r14409～r14414 已落码）。
+   *
+   * - 源 = 该订单在本版本窗内各工序的执行部门 `DeptCode` 去重集合（`Task.ProductionDepartmentId→DeptCode`）。
+   * - **可见性不按本维收窄**（丙）：本字段只「告知」这单的活儿落在哪几个课，不是权限过滤。
+   * - 缺键 / 空数组 = 该单在本版本**无排产任务**（无工序）⇒ 页面显示「—」，不拿空串冒充。
+   */
+  execDepartmentCodes?: string[]
   materialCode: string
+  /**
+   * 品名（`Material.MaterialName`）
+   *
+   * ✅ **已落码**（5号位 2026-11-29 复函 §四，r14522）：列表 `selectCols` 在**既有** `LEFT JOIN Material m`
+   *   上多投影 `m.MaterialName` ⇒ 零额外 JOIN 成本。
+   *   ⇒ 前端按「键缺 ⇒ 品名未提供」渲染，**禁由品番反推品名**（主数据未维护品名是常态）。
+   */
+  materialName?: string
   materialId: number
   /** v24 全量 59.9% 有值（缺失源于 ERP 源头未带；未填的行整个键被省略） */
   customerName?: string
@@ -118,7 +241,7 @@ export interface OrderListItemDto {
    * ⇒ `DELAYED`；有 Task 且未超交期 ⇒ `ON_TRACK`（按期与提前同归此值）。
    *
    * **缺键语义（关键）**：本版本**无 Task（未排产）或无交期** ⇒ 后端整键省略
-   *   （`WhenWritingNull`）⇒ 前端渲染「未排产」，**绝不能落进「按期」**。
+   *   （`WhenWritingNull`）⇒ 前端渲染「未判定」，**绝不能落进「按期」**。
    *
    * dev 实测（2026-11-02，r14009 已部署）：v999333 共 310 单 —— `DELAYED` 1 单
    *   （O20630651，同时 `delayStatus=ON_TIME`，正是原「未延迟 + 超期 15.4 天」打架那一单）、
@@ -165,6 +288,57 @@ export interface OrderListItemDto {
    * `RESOURCE_CAPACITY_WAIT` 3 合规）。⇒ 渲染必须走 `REASON_CODE_LABELS` + 「待核对·」降级，**禁原样当权威码展示**。
    */
   primaryReasonCode?: string
+
+  // ===== 2026-11-29：P02 默认列「供给问题概要 / Stage 未排概要」的行级摘要（**已落码** r14522）=====
+  //
+  // 冻结依据：《P01-P13 收口核对稿 v0.2》§4 P02 默认列末段
+  //   「…｜供给问题概要｜Stage/未排概要｜展开与P03」。
+  // 键名与口径依据：5号位-2026-11-29-复函4号位-P02行级供给与Stage摘要及品名已落码…md §一 / §二 / §三。
+  //
+  // ⚠️ **禁前端自算**（稿 P02 交付 KPI 段明文：「4号位不得从当前分页自行统计」；列表 1 万行也不能前端逐行拉明细）。
+  //   后端为**页级批量**聚合（按本页订单 Id 的 `IN` 一批查，无 N+1）⇒ 前端只读行上键。
+  //
+  // **缺键语义（两态不混，5号位 11-29 复函 §三）**：
+  //   - 键缺 / `null` ⇒ **后端没给这一位**（本类数据不存在 / 不可判定）⇒ 页面显「未提供」；
+  //   - `0` ⇒ 后端给了，**确实是 0**（该单确实没有缺口 / 没有 Task 阶段）⇒ 页面显「0」。
+
+  /**
+   * 供给缺口**行数**（该根订单下供给分配行中「未足额」的行数）
+   *
+   * 口径（5号位 11-29 复函 §二.1）：PSA（`PeggingSupplyAllocation`）按 `RootOrderId` 聚合，
+   * 行内 `DemandQty > AllocatedQty` 计为缺口；行数＝条数。
+   * **本计划版本无 PSA 批 ⇒ 两键省略（＝未提供）**；有批但该单无缺口 ⇒ `0`（事实）。
+   *
+   * ⚠️ **不表示整单已延期**：供给未足额 ≠ 一定导致整单延期（稿 P02 绝对边界）。
+   */
+  supplyGapCount?: number | null
+  /**
+   * 供给缺口**量**（Σ(需求量 − 已分配量)）
+   *
+   * 口径同上（5号位 11-29 复函 §一）：与 `supplyGapCount` 同批聚合、同生共死。
+   * ⚠️ 单位后端未随键给出 ⇒ 前端**不补单位**（行上「数量＋单位」列另有订单单位，不套用）。
+   */
+  supplyGapQty?: number | null
+  /**
+   * 该订单**物料**在生效 `RoutingStage`（`IsActive=1`）的阶段全集大小（`StageCode` 去重）
+   *
+   * 口径（5号位 11-29 复函 §二.3，选稿的 ② 路线）：「订单**应做多少**阶段」的语义，不是「排了多少」。
+   * **该订单物料无路由行 ⇒ `null`（省略键＝不知道）**——与 `0` 必须分开。
+   */
+  stageCount?: number | null
+  /**
+   * 该订单**已排出 Task** 的阶段数（`Task.StageCode` 去重）
+   *
+   * 口径（5号位 11-29 复函 §二.3）：**无 Task ⇒ `0`（事实，不是未提供）**。
+   */
+  scheduledStageCount?: number | null
+  /**
+   * 该订单**未排出 Task** 的阶段数（路由阶段集与已排阶段的**差集**大小）
+   *
+   * 口径（5号位 11-29 复函 §二.3）：`stageCount` 为 null（无路由行）⇒ 本键亦为 null。
+   * ⚠️ 与列表「交付状态＝未排产」**不是同一个数**（后者是整单级），禁混读。
+   */
+  unscheduledStageCount?: number | null
 }
 
 /** Pegging 承接一行（`OrderQueryDtos.cs:57-70`） */
@@ -285,6 +459,12 @@ export interface OrderSummaryDto {
  *   `targetPercent` **整键省略**（`decimal?` null + `WhenWritingNull`）⇒ 不出目标达成率；
  *   `fgWipDimensionAvailable=false` ⇒ **不出 FG/WIP 卡片**（不是出空卡）。
  */
+/**
+ * 交付 KPI 的**分区维度** —— 5号位 2026-11-29 知会 §一（落码 r14512）：
+ * `material`（默认，原 FG/WIP 口径）／`warehouse`（仓库类型分区）；非法值后端 400。
+ */
+export type KpiPartitionBy = 'material' | 'warehouse'
+
 export interface DeliveryKpiResultDto {
   planVersionId: number
   domainKey?: string
@@ -323,13 +503,40 @@ export interface DeliveryKpiResultDto {
    * ✅ 判据＝**标准 `Material.MaterialType` 原值**（FINISHED_GOOD / SEMI_FINISHED / ASSY /
    *   RAW_MATERIAL / MFG），**禁**由品番前缀 / ERP 工序属性 / Routing 推断。
    * ⚠️ 早期 dev 曾为 `false`（11-17 复函 B2），**现已翻转为 true**（r14318）。
+   *
+   * ⚠️ 2026-11-29：**页面已不再使用本键**（物料大分类维度撤除，改按仓库类型分区）
+   *   ⇒ 键**保留**以镜像后端契约（后端原键不动）。
    */
   fgWipDimensionAvailable?: boolean
+  /**
+   * **分区维度回显** —— 5号位 2026-11-29 知会 §一（落码 r14512）：
+   * `material`（默认，原 FG/WIP 口径）／`warehouse`（仓库类型分区）；非法值后端 400。
+   *
+   * ⚠️ **键缺 = 后端未落该批** ⇒ 页面据此判「仓库维度不可用」，
+   *   整块不渲染（与既有 `fgWipDimensionAvailable=false ⇒ 不出该卡` 同款范式，禁出空卡）。
+   *
+   * ⚠️ 2026-11-29 dev 实测（pv999679／999473）：**键已回显**（`partitionBy:"warehouse"`）
+   *   ⇒ 后端 r14512 已落码并运行；当时分区行**不带** `warehouseCategory` 键（页面据此整块不渲染），
+   *   **同日 5号位 r14531 已加别名修复**（见下键注释）⇒ 分区行现带该键、页面正常出卡。
+   */
+  partitionBy?: KpiPartitionBy
   /**
    * 可配置目标准交率 —— 现**整键省略**（待 3号位 合同核对结论）。
    * 键缺 ⇒ 页面**不渲染目标达成率**（不显 0、不显「未提供」）。
    */
   targetPercent?: number
+  /**
+   * 交期三均值（5号位 2026-11-23 复函 **A7** 已落码，**候选口径，待 0号位 确认前页面不显数字**）。
+   *
+   * - `avgCustomerExpectDays` = CustomerDueDate − IssueDate（平均客户期望交期天数）
+   * - `avgApsLeadDays` = 同 PV Task MAX(PlannedEndTime) − IssueDate（无 Task 不计入；平均 APS 排产交期天数）
+   * - `avgDelayDays` = 仅延期单 Due→MaxEnd（平均延期天数）
+   * - `null` = 不可算 / 口径未确认 ⇒ 页面**不显数字**。
+   * ⚠️ 预跑 999473 因含 2016 年存量单把均值拉到 93.75 天；是否剔除离群待 0号位 裁。
+   */
+  avgCustomerExpectDays?: number | null
+  avgApsLeadDays?: number | null
+  avgDelayDays?: number | null
   /** 分区行 = 总计行（`orderType` 缺键）＋ PRODUCTION_INSTRUCTION ＋ SALES_ORDER */
   rows?: DeliveryKpiRowDto[]
 }
@@ -353,6 +560,21 @@ export interface DeliveryKpiRowDto {
    * - ⚠️ 判据只认标准分类，**禁**由品番前缀 / ERP 工序属性 / Routing 推断。
    */
   materialType?: string | null
+  /**
+   * 仓库类型分区键（**显示串**）—— 5号位 2026-11-29 知会 §一（落码 r14512；**B 项已由 r14531 修复**）。
+   *
+   * - `partitionBy=warehouse` 时**出本键**、且 `materialType` **整键省略** ⇒ 本键即那时的分区键。
+   * - 值 = 显示串（**分类源＝订单自己的仓**：如 现场库 / 追加工现场库 / 出口制品库），
+   *   **前端不再翻译**（后端给显示串）。
+   * - null = 该行**不是仓库维度行**（总计行 / 仅订单类型行）⇒ 前端据此判分区，不是「未提供」。
+   *
+   * ✅ 2026-11-29 dev 实测（后端重建至 r14531 后，`delivery-kpi?planVersionId=999473&partitionBy=warehouse`）：
+   *   分区行**带本键**（行键集含 `warehouseCategory`）⇒ 页面**正常出卡**；
+   *   三张卡＝现场库 7,275／追加工现场库 326／出口制品库 2,646（总计 10,247，恒等式合）。
+   *   ⚠️ 计数与**上午的旧源口径不同**（旧 Master 链：中间库 1,125／M库 4,409／出口制品库 4,713）
+   *     —— 是**分类源不同**（物料主数据仓 → 订单自己的仓），不是缺陷；旧值作废。
+   */
+  warehouseCategory?: string | null
   /** 分母 = 本分区订单总数（**含未判定，不剔除**） */
   totalOrders: number
   /** 计划按期（日期级 ≤ 交期，当天完成算按期） */
@@ -363,8 +585,13 @@ export interface DeliveryKpiRowDto {
    * 日期/计划不可判定（无 Task 行／完成时刻缺／交期缺）—— **单列显示，不并进按期或延期**。
    *
    * ⚠️ 页面文案 2026-11-18 由「日期/计划不可判定」改「**未判定**」+ 悬停说明
-   *   （工厂用户读不懂原词）。**不写「未排产」**：本桶还含「有 Task 但缺完成时刻」，
-   *   说成未排产不实（列表行的「未排产」是另一套语义，见 `common.ts` ORDER_RISK_MISSING_LABEL）。
+   *   （工厂用户读不懂原词）。**不写「未排产」**：本桶还含「有 Task 但缺完成时刻」
+   *   与「缺交期」，说成未排产不实。
+   *
+   * 2026-11-21：本桶与**列表行的交付状态缺键**是**同一个桶**
+   *   （后端同一条 `RiskCaseExpr`：KPI 侧 `= 'UNSCHEDULED'`，
+   *   列表侧省略 `riskLevel` 键）⇒ 页面两处统一叫「未判定」
+   *   （`common.ts` `ORDER_RISK_MISSING_LABEL` 已同步）。
    */
   undeterminedOrders: number
   /** 计划按期率%（按期 ÷ 分母）；分母为 0 ⇒ null（**不显 0%**） */
@@ -394,6 +621,51 @@ export interface OrderQuery {
   status?: string
   /** 映射 `o.MTS_InstructionNo` 模糊匹配；实库形如 `17092207`（**无 `PI` 前缀**） */
   productionInstructionNo?: string
+  /**
+   * 交付判定（**计划派生**）筛选 —— 后端 `OrderQueryController.QueryOrders` 已支持
+   * （`OrderQueryRepository.cs:154`：`AND (RiskCaseExpr) = @RiskLevel`）。
+   *
+   * 值域 = 后端 `RiskCaseExpr` 的三值（`OrderQueryRepository.cs:53`）：
+   *  - `ON_TRACK` = 计划完成日 ≤ 交期（按期）
+   *  - `DELAYED`  = 计划完成日 > 交期（延期）
+   *  - `UNSCHEDULED` = 无 Task 行 **或** 缺交期 **或** 缺计划完成时刻
+   *    ⇒ **这一桶就是交付 KPI 的「未判定」桶**（同一条表达式，见 `DeliveryKpiRowDto.undeterminedOrders`），
+   *    页面文案统一叫「未判定」（`common.ts` `ORDER_RISK_MISSING_LABEL`）。
+   *
+   * ⚠️ 与列表响应里的 `riskLevel` **键缺** 是同一件事：响应省略 `UNSCHEDULED`（`WhenWritingNull`），
+   *   筛选时却要用它的**字面值** `UNSCHEDULED` 传 ⇒ 两者不可互换。
+   */
+  riskLevel?: string
+  /**
+   * 订单类型分区筛选（5号位 2026-11-23 复函 **A5** 已落码）：
+   * `PRODUCTION_INSTRUCTION`(PI) / `SALES_ORDER`(SO)；缺省=不过滤。列表/COUNT/summary/facets/delivery-kpi 同一 WHERE。
+   */
+  orderType?: string
+  /**
+   * 仓库类型筛选 —— 5号位 2026-11-29 知会 §一（落码 r14512）：
+   * 值 = `warehouseCategory` **显示串**（分类源＝订单自己的仓：现场库 / 追加工现场库 / 出口制品库 …）；
+   * 缺省 = 不过滤。列表 / COUNT / summary / facets / delivery-kpi **同一 WHERE**。
+   *
+   * ⚠️ 2026-11-29：本页**不再按物料大分类筛选**（Owner 指令：物料大分类改按仓库类型分类）
+   *   ⇒ 旧筛参 `materialType` 一并撤出前端（后端仍支持，本页不下发）。
+   *
+   * ✅ 2026-11-29 dev 实测（后端重建至 r14531 后，PV 999473）：
+   *   `warehouseCategory=现场库` ⇒ 7,275 行／`追加工现场库` ⇒ 326／`出口制品库` ⇒ 2,646
+   *   ⇒ **筛选与 KPI 分区行逐位相同**（R4「点卡回筛同集合」成立）。
+   *   ⚠️ **只能传显示串**：传原始码（`XC`/`ZP`/`020799`）⇒ 0 行，且**该路径要 13～15 s**
+   *     （后端慢路径，前端页面只会下发 KPI 分区行给的显示串，碰不到）。
+   */
+  warehouseCategory?: string
+  /**
+   * 执行部门（生产课）筛选 —— **OR3 丙**（3号位 2026-11-24 回执裁丙；5号位 r14409～r14414 已落码）。
+   *
+   * - 后端 `OrderQueryController.ParseCsv` ⇒ **逗号多值**（多选时前端自己拼 `codeA,codeB`）。
+   * - 入参为空 = 不按部门筛（保持 Factory+Domain 全量口径，dev 实测 total 10,247 不变）。
+   * - 服务端 `EXISTS(Task.ProductionDepartmentId→DeptCode=@dept)` ⇒ **只筛命中集，不收窄可见性**。
+   * - 列表 / COUNT / summary / facets / delivery-kpi **同一 WHERE** ⇒ total 与 KPI 随筛动
+   *   （dev 实测 2026-11-27：带 `departmentCode=BJ_ASSY_制造5-1课722HL` ⇒ total 1,497）。
+   */
+  departmentCode?: string
   dueDateFrom?: string
   dueDateTo?: string
   /** 1 起（后端 `pageIndex>0` 时按 `(pageIndex-1)*take` 换算 skip） */
@@ -414,4 +686,47 @@ export interface OrderListPageResult<T> {
   total: number
   page: number
   pageSize: number
+}
+
+/** facets 单维候选（后端统一 `{value, count}` 形状，六维同款） */
+export interface OrderFacetValueDto {
+  value: string
+  count: number
+}
+
+/**
+ * 订单筛选候选（`GET /api/order-query/facets?planVersionId=…`）
+ *
+ * 用途：**筛选框候选**（下拉里只摆「当前范围下真实存在」的值），不是统计面板。
+ *
+ * ⚠️ **随筛选走**（实测 2026-11-23）：带 `productFamilyCode=CYL` ⇒ 六维全空；
+ *   带 `orderType=SALES_ORDER` ⇒ 计数从 10247 变 2646。
+ *   ⇒ 前端取候选时要**剔除自身那一维的筛选**，否则「选中即塌缩成只剩自己」。
+ *
+ * ⚠️ `productFamilyCodes` 的取值 = `ProductFamily.Code`（真族码，如 `FRL`），
+ *   **不是** RBAC 业务范围字典里那套抽象大族（`INJECTION`/`ASSEMBLY`/`TEST`，三号位 2026-09 种子契约的占位值）。
+ */
+export interface OrderFacetsDto {
+  planVersionId: number
+  customerNames: OrderFacetValueDto[]
+  factoryCodes: OrderFacetValueDto[]
+  productFamilyCodes: OrderFacetValueDto[]
+  statuses: OrderFacetValueDto[]
+  delayStatuses: OrderFacetValueDto[]
+  riskLevels: OrderFacetValueDto[]
+  /**
+   * **订单类型候选**（5号位 2026-11-29 复函 §三 R3，落码 r14533～r14535）。
+   *
+   * 值 = 后端 `Order.OrderType` 原值（`PRODUCTION_INSTRUCTION` / `SALES_ORDER`）
+   *   ⇒ 中文名由前端 `codeLabels.ts` 的 `ORDER_TYPE_LABELS` 翻（销售订单已统一改称「客户订单」）。
+   * ⚠️ 键**可选**：运行侧未重建到 ≥r14535 时不存在 ⇒ 前端回落静态两值（不清空下拉）。
+   */
+  orderTypes?: OrderFacetValueDto[]
+  /**
+   * **仓库类型候选**（5号位 2026-11-29 复函 §三 R3，落码 r14533～r14535）。
+   *
+   * 值 = **显示串**（现场库／追加工现场库／出口制品库 …）⇒ 与 `warehouseCategory` 筛参同一命名空间。
+   * ⚠️ 键**可选**：运行侧未重建到 ≥r14535 时不存在 ⇒ 前端回落「真实数据累计」方案。
+   */
+  warehouseCategories?: OrderFacetValueDto[]
 }

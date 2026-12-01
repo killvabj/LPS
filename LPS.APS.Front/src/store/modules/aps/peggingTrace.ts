@@ -39,6 +39,71 @@
  *    真总数 ≤ 500 ⇒ 已取全，缺口可信、不再提示。
  *
  * ① 为什么不算缺口：分页取的是**部分**分配行，跨页的订单会被切碎，缺口会算错 ⇒ 不给。
+ *
+ * ---- 2026-11-26 缺口「跨口径假缺口」止血 ----
+ *
+ * dev 实看（pmc，计划版本 #999473）发现 P07「缺口」列会算出**假缺口**：
+ *   · 按**当前订单号** P17245210 查 ⇒ 物料 ASSY-25A-P36202031A 那组显示「需求量 42 / 已分配 6 / 缺口 36」；
+ *   · 按**根订单号** O20673069 查同一物料 ⇒ 「需求量 42 / 已分配 42 / 缺口 —」⇒ **真缺口 = 0**。
+ *
+ * 根因（后端 `orderNo` LIKE 命中 RootOrderNo **或** CurrentOrderNo）：
+ *   `demandQty` 取的是**根订单整条线的需求量**（组内取 max），
+ *   而 `allocatedQty` 是**本次筛选命中范围内的分配之和** —— 两个数不是同一个范围，相减必多算。
+ *   ⇒ 上面那句「订单口径取数是完整的 ⇒ 缺口才算得对」**只对『按根订单号查』成立**。
+ *
+ * 前端止血（本次改动）：口径不完整的组**不落缺口数字**（缺口列显示「—」），
+ *   「已分配」列注明是「筛选范围内合计」。判定见 `isGroupScopeComplete`。
+ *   根治在 5号位：`orderNo` 命中 CurrentOrderNo 时应返回该根订单的**全部分配**，
+ *   或 DTO 增「全量已分配」列（**拟出函 5号位，尚未发**）。
+ *
+ * ---- 2026-11-29 补三个服务端筛选（P07 键面）----
+ *
+ * 依据 5号位-2026-11-23-复函4号位-九函逐项裁决_下批可落十件 §二 键名逐字清单：
+ *   `demandFactoryCode` / `supplyFactoryCode` / `supplyDocumentType`。
+ *   - 两个厂码是**两个独立参数**、各自一个谓词 ⇒ 同时给时取**交集**
+ *     （回执明令不合成「任一命中」；dev 实测 `demandFactoryCode=BJ` + `supplyFactoryCode=ZZZ`
+ *     ⇒ 0 行，单独 `demandFactoryCode=BJ` ⇒ 99,564 行）。
+ *   - 三个参数同时进**列表与 count**（`currentFilterParams` 是两者唯一来源 ⇒ 口径天然一致）。
+ *   - `supplyDocumentType` 接受参数（含逗号串）但实库存该列**全 NULL** ⇒ 筛出 0 行
+ *     （页面需如实说明，不能当成"故障"）。
+ *
+ * ---- 2026-11-30：按稿 v0.2 §4 P07 补「来源（Supply）承接」读面 ----
+ *
+ * 依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》第 230 行：
+ *   「从**真实 Supply 出发**，支持按物料、工厂、仓库代码/名称、来源单据类型/号码、PV 查
+ *     **Supply→Allocation→Demand→受影响顶层 SO/PI**；亦可自 P02 节点反向进入，
+ *     **支持共享 Supply 的多 Demand 承接核账**。」
+ *
+ * 我方零后端依赖可落的部分（本次）：
+ *  - 齐套行补 `orderType`（顶层 SO/PI）；dev 实测 `orderType` 500/500 有值
+ *    （PRODUCTION_INSTRUCTION 453 / SALES_ORDER 47）⇒ 可直接显示，不是恒空列。
+ *  - 新增 `supplyGroups`：**按来源单据号（Supply 身份）归组**的承接核账
+ *    （一个来源被几笔分配承接、覆盖几种物料、影响几张顶层订单、承接掉多少量）。
+ *
+ * ⚠️ `supplyGroups` 三条口径（页面必须照此说明，否则就是编数）：
+ *  ① **只归组有来源单据号的行**：dev 实测 INVENTORY 409/500 行**没有来源单据号**
+ *     ⇒ 归不到具体来源；硬归成一块会造出「一个来源」的假象。
+ *  ② 「涉及分配量」＝组内各笔**分配量**之和 ＝ 这一来源**被承接掉**多少；
+ *     **不是该来源的可用量**（稿「同一源数量不能重复作为可承接 Supply」，
+ *     且后端未提供供给侧可用量 ⇒ 前端不得编）。
+ *  ③ 笔数 / 物料数 / 订单数按**当前已加载**的分配行统计（分页浏览时跨页的不在内）
+ *     ⇒ 页面须同时给出该筛选命中的**总笔数**（count 端点）说明覆盖范围。
+ *
+ * ---- 2026-12-01：`supplyGroups` → `supplyList`（**供给清单**主表）----
+ *
+ * 依据稿 v0.2 §4 P07 第 230 行「从**真实 Supply 出发** …… 支持共享 Supply 的多 Demand 承接核账」
+ *   与 5号位 2026-11-30 4号位件 P07-R4/R6/R8 的落码，页面改成 **Supply-first**：
+ *  - 一行 = **一个来源（Supply）**；**Source 身份怎么认**：
+ *    ① 有来源单据号 ⇒（类型, 工厂, 单据号）—— 一个 PO/PI/订单，可覆盖多种物料、被多笔需求承接；
+ *    ② 没有来源单据号 ⇒（类型, 工厂, **物料编码**）—— 库存这类没有单据号，身份只能落到「物料 + 工厂」。
+ *    （⚠️ 旧口径「只归组有单据号的行」会把 409/500 的库存行整批剔掉 ⇒ 主表凭空少一大块。）
+ *  - 新增字段：`materialCodes` / `demandFactoryCodes` / `crossFactoryFactoryCodes` /
+ *    `demandCount`（(顶层订单 × 物料) 去重）/ `rows`（展开行按笔显示追溯链）。
+ *  - 新增 **`supplyWindow`**：供给清单另取一个**不分页**的窗口（前 200 笔，同一批筛选条件）
+ *    —— 若跟着分页走，来源数会随翻页跳动；取数失败不阻断列表。
+ *    `supplyWindowTruncated` ＝ 取满窗口且筛选命中更多 ⇒ 页面须写明「只归组了前 N 笔」。
+ *  - 另导出 `supplyWindowTake`（＝200）供页面写明窗口大小，页面不另写死数字。
+ *  - 口径三条不变：被承接量≠可用量 / 按窗口行统计 / 跨厂判定只看供给类型。
  */
 
 import { defineStore } from 'pinia'
@@ -60,6 +125,19 @@ const DEFAULT_PAGE_SIZE = 50
 /** 订单口径一次取满的行数（后端 take 上限 500） */
 const ORDER_SCOPE_TAKE = 500
 /**
+ * **供给清单**用的取数窗口（2026-12-01）。
+ *
+ * 供给清单是 **Supply-first 主表**：它按来源归组，若只拿当前分页（默认 50 笔），
+ *   归出来的来源数会随翻页跳动 ⇒ 另取一个**不分页**的窗口（按同一批筛选条件）。
+ * ⚠️ 后端 `take` 上限 500 ⇒ 这里取 200（够看、又不至于一次拉太多行）。
+ * ⚠️ 取到窗口上限 ⇒ 页面须写明「只归组了前 N 笔」，**不假装覆盖全量**。
+ */
+const SUPPLY_WINDOW_TAKE = 200
+/**
+ * 供给窗口大小（**ref**，页面要用 `storeToRefs` 取 ⇒ 必须是 ref 才能被解包）。
+ */
+const supplyWindowTake = ref(SUPPLY_WINDOW_TAKE)
+/**
  * 跨厂供给的供给类型码（后端 `SupplySourceType.INTER_FACTORY_ORDER`）。
  * ⚠️ 跨厂判定**只能**看供给类型，不能比「需求工厂码 ≠ 供给工厂码」：
  *   后端落库时两列写的是同一个值（`PeggingOrchestrator` 里
@@ -75,13 +153,22 @@ export interface PeggingGroupRow {
   /** 根订单号（后端未回填订单号时回落订单 ID） */
   orderNo: string
   orderId: number | null
+  /** 顶层订单类型（`SALES_ORDER` 客户订单 / `PRODUCTION_INSTRUCTION` 生产指示；缺键 ⇒ 未标注） */
+  orderType: string | null
   materialCode: string
   /** 需求量（组内取最大；组内恒定故等于该物料在本订单的需求量） */
   demandQty: number
   /** 已分配量（组内各笔求和） */
   allocatedQty: number
-  /** 缺口 = max(0, 需求量 − 已分配量) */
+  /** 缺口 = max(0, 需求量 − 已分配量)；`gapReliable=false` 时该值无意义（恒 0） */
   shortage: number
+  /**
+   * 缺口是否可信（口径是否完整）。
+   * `false` ⇒ 本次筛选只命中了该根订单该物料的**一部分**分配，
+   * 「需求量」是根订单全量、「已分配」是筛选子集 ⇒ 相减出的缺口是**假缺口**。
+   * 此时缺口列不落数字（显示「—」），「已分配」注明是筛选范围内合计。
+   */
+  gapReliable: boolean
   /** 供给来源及笔数 */
   supplyTypes: { supplyType: string; count: number }[]
   /** 来源单据号（去重后原样列出） */
@@ -98,6 +185,51 @@ export interface PeggingGroupRow {
   allocations: PeggingTraceDto[]
 }
 
+/**
+ * **供给清单**的一行（Supply-first 主表，稿 v0.2 §4 P07 第 230 行）。
+ *
+ * 一行 = **一个来源（Supply）**：按「来源单据号」归组；没有来源单据号的行
+ * （dev 实测 INVENTORY 409/500 属这类）归到「类型 + 工厂」桶，**不丢弃**
+ * —— 否则大半个数据面会凭空消失。
+ *
+ * 口径见文件头 2026-12-01 段（三条：被承接量≠可用量 / 按已加载行统计 / 跨厂判定看供给类型）。
+ */
+export interface PeggingSupplyListRow {
+  key: string
+  /** 供给类型 */
+  supplyType: string
+  /** 供给工厂码 */
+  supplyFactoryCode: string
+  /** 来源单据号（= Supply 身份）；null ⇒ 该组没有来源单据号 */
+  supplyDocumentNo: string | null
+  /** 覆盖的物料编码（去重，按首次出现顺序） */
+  materialCodes: string[]
+  /** 需求工厂码（去重） */
+  demandFactoryCodes: string[]
+  /** 跨厂：组内有跨厂订单供给，或供给厂码 ≠ 需求厂码 */
+  crossFactory: boolean
+  /** 跨厂源厂/目标厂（后端边表投影，原值透出） */
+  crossFactoryFactoryCodes: string[]
+  /** 承接笔数（**当前已加载**的分配行数） */
+  allocationCount: number
+  /** 需求条目数（(顶层订单 × 物料) 去重） */
+  demandCount: number
+  /** 受影响的顶层订单数（去重） */
+  orderCount: number
+  /** 其中客户订单（`SALES_ORDER`）张数 */
+  customerOrderCount: number
+  /** 其中生产指示（`PRODUCTION_INSTRUCTION`）张数 */
+  productionInstructionCount: number
+  /** 被承接量（各笔分配量之和 ＝ 这一来源被承接掉多少；**不是该来源的可用量**） */
+  allocatedQty: number
+  /** 承诺性（组内出现过的取值；空 ⇒ 后端未给） */
+  commitmentStatuses: string[]
+  /** 最早已知可用时间（后端未给 ⇒ null） */
+  earliestAvailableTime: string | null
+  /** 组内各笔分配（展开行按笔显示追溯链：供给 → 承接 → 需求 → 顶层订单） */
+  rows: PeggingTraceDto[]
+}
+
 export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
   /* ===== state ===== */
   const versions = ref<PlanVersionSummaryDto[]>([])
@@ -110,6 +242,11 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
   const list = ref<PeggingTraceDto[]>([])
   const loading = ref(false)
   const error = ref<string | null>(null)
+  /**
+   * **供给清单**的取数窗口（2026-12-01）：按同一批筛选条件取、不分页，
+   * 供 Supply-first 主表归组用（与分页列表 `list` 分开，互不干扰）。
+   */
+  const supplyWindow = ref<PeggingTraceDto[]>([])
   /**
    * 当前筛选条件下的总条数（`GET /api/pegging-trace/count`，5号位 2026-11-14 落码）。
    * 与列表**同一条 WHERE 文本**（六个筛选谓词 + 数据范围谓词）⇒ 筛选后也拿得到真值，
@@ -131,7 +268,17 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     /** 供给来源（候选取 summary 的真实分布） */
     supplyType: '',
     /** 承诺状态（候选取 summary 的真实分布） */
-    commitmentStatus: ''
+    commitmentStatus: '',
+    /**
+     * 需求工厂码（5号位 2026-11-23 复函 §一.9 P07 键面；后端精确匹配）
+     * ⚠️ 与 `supplyFactoryCode` 是**两个独立参数**，各自一个谓词；同时给 ⇒ 取交集
+     *   （回执明令**不合成「任一命中」**；dev 实测 BJ+ZZZ ⇒ 0 行）。
+     */
+    demandFactoryCode: '',
+    /** 供给工厂码（同上，独立参数） */
+    supplyFactoryCode: '',
+    /** 供应单据类型（逗号串；实库存此列全 NULL ⇒ 现值域下筛出 0 行） */
+    supplyDocumentType: ''
   })
 
   const pageIndex = ref(1)
@@ -188,8 +335,29 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
   const commitmentOptions = computed(() => summary.value?.commitmentStatusCounts ?? [])
 
   /**
+   * 该组的「已分配」是否覆盖了根订单该物料的**全部分配**。
+   * 只有覆盖了，缺口（需求量 − 已分配）才是真的。
+   *
+   * 不覆盖的四种情形（任一命中 ⇒ 缺口不落数字）：
+   *  ① 取数被后端 500 行上限截断；
+   *  ② 订单号命中的是**当前订单**（后端 LIKE 命中 RootOrderNo **或** CurrentOrderNo）
+   *     ⇒ 取到的是根订单分配的一部分；
+   *  ③ 叠加了**来源 / 承诺状态 / 来源单据号**筛选 ⇒ 组内被切走一部分分配；
+   *  ④ 订单号是**部分串**（后端 LIKE 模糊）⇒ 命中多个根订单，各组都只取到一部分。
+   */
+  function isGroupScopeComplete(groupOrderNo: string): boolean {
+    if (orderScopeTruncated.value) return false
+    const f = filter.value
+    if (f.supplyType || f.commitmentStatus || f.supplyDocumentNo.trim()) return false
+    const q = f.orderNo.trim()
+    if (q && groupOrderNo !== q) return false
+    return true
+  }
+
+  /**
    * 按 (订单, 物料) 归并的齐套行。
-   * 只在订单口径下使用 —— 那时取数是完整的，缺口才算得对。
+   * 只在订单口径下使用 —— 那时取数是完整的，缺口才算得对
+   * （**按根订单号查**才完整；按当前订单号查是子集 ⇒ 缺口不可信，见文件头 2026-11-26）。
    */
   const groupRows = computed<PeggingGroupRow[]>(() => {
     const map = new Map<string, PeggingGroupRow>()
@@ -202,10 +370,12 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
           key,
           orderNo,
           orderId: row.rootOrderId ?? null,
+          orderType: row.orderType ?? null,
           materialCode: row.materialCode,
           demandQty: 0,
           allocatedQty: 0,
           shortage: 0,
+          gapReliable: true,
           supplyTypes: [],
           documentNos: [],
           demandFactoryCode: row.demandFactoryCode ?? '—',
@@ -237,7 +407,11 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
       g.allocations.push(row)
     }
     for (const g of map.values()) {
-      g.shortage = Math.max(0, Number((g.demandQty - g.allocatedQty).toFixed(6)))
+      g.gapReliable = isGroupScopeComplete(g.orderNo)
+      // 口径不完整时不落缺口数字（跨口径相减出来的必然是假缺口）
+      g.shortage = g.gapReliable
+        ? Math.max(0, Number((g.demandQty - g.allocatedQty).toFixed(6)))
+        : 0
       // 跨厂判定：供给类型里有跨厂订单 **或** 供给厂码真的不同于需求厂码。
       // （后者留作后端修正后的兼容位；当前两列同源，恒为空。）
       g.otherSupplyFactoryCodes = g.supplyFactoryCodes.filter((f) => f !== g.demandFactoryCode)
@@ -247,6 +421,143 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     }
     return [...map.values()]
   })
+
+  /** 是否存在「口径不完整」的齐套行（该屏的缺口不可信，页面须出提示） */
+  const hasIncompleteGapScope = computed(() => groupRows.value.some((g) => !g.gapReliable))
+
+  /**
+   * **供给清单**（Supply-first 主表；稿 v0.2 §4 P07 第 230 行
+   * 「从**真实 Supply 出发** …… **支持共享 Supply 的多 Demand 承接核账**」）。
+   *
+   * ⚠️ **Supply 身份怎么认**（页面必须照此说明，否则用户看不懂为什么有的行合并、有的不合并）：
+   *  ① **有来源单据号** ⇒ 身份 = （供给类型, 供给工厂, **来源单据号**）
+   *     ⇒ 一个 PO / PI / 订单 ＝ 一个来源，可覆盖多种物料、被多笔需求承接
+   *       （**共享 Supply** 的读面就在这里）；
+   *  ② **没有来源单据号**（库存这类；dev 实测 INVENTORY 706,159/767,999 无单据号）
+   *     ⇒ 身份 = （供给类型, 供给工厂, **物料编码**）
+   *     —— 没有单据号时，供给身份只能落到「物料 + 工厂」这一层。
+   *
+   * ⚠️ 口径三条（详见文件头 2026-12-01 段）：
+   *  ① **被承接量**＝各笔分配量之和（＝ 这一来源被承接掉多少），**不是该来源的可用量**
+   *     （稿「同一源数量不能重复作为可承接 Supply」，后端也未提供供给侧可用量 ⇒ 前端不得编）；
+   *  ② 计数按**供给窗口**（`supplyWindow`，前 200 笔）统计 ⇒ 页面须给出该筛选命中的总笔数；
+   *  ③ 跨厂判定**只看供给类型**（`INTER_FACTORY_ORDER`），不改成比两个厂码
+   *     （后端两列同源，比不出来）。
+   */
+  const supplyList = computed<PeggingSupplyListRow[]>(() => {
+    const acc = new Map<
+      string,
+      {
+        g: PeggingSupplyListRow
+        materials: Set<string>
+        demands: Set<string>
+        orders: Set<string>
+        customerOrders: Set<string>
+        productionInstructions: Set<string>
+        demandFactories: Set<string>
+        crossCodes: Set<string>
+      }
+    >()
+    for (const row of supplyWindow.value) {
+      const docNo = (row.supplyDocumentNo ?? '').trim() || null
+      const type = row.supplyType ?? '未标注'
+      const factory = row.supplyFactoryCode ?? '未提供'
+      // 身份键：有单据号按单据；没有单据号按「物料 + 工厂」（**不丢弃** ⇒ 库存这类来源不会消失）
+      const key = docNo
+        ? `${type}|${factory}|${docNo}`
+        : `${type}|${factory}|物料:${row.materialCode}`
+      let it = acc.get(key)
+      if (!it) {
+        it = {
+          g: {
+            key,
+            supplyType: type,
+            supplyFactoryCode: factory,
+            supplyDocumentNo: docNo,
+            materialCodes: [],
+            demandFactoryCodes: [],
+            crossFactory: false,
+            crossFactoryFactoryCodes: [],
+            allocationCount: 0,
+            demandCount: 0,
+            orderCount: 0,
+            customerOrderCount: 0,
+            productionInstructionCount: 0,
+            allocatedQty: 0,
+            commitmentStatuses: [],
+            earliestAvailableTime: null,
+            rows: []
+          },
+          materials: new Set<string>(),
+          demands: new Set<string>(),
+          orders: new Set<string>(),
+          customerOrders: new Set<string>(),
+          productionInstructions: new Set<string>(),
+          demandFactories: new Set<string>(),
+          crossCodes: new Set<string>()
+        }
+        acc.set(key, it)
+      }
+      const g = it.g
+      g.allocationCount += 1
+      g.allocatedQty += Number(row.allocatedQty ?? 0)
+      it.materials.add(row.materialCode)
+      const orderNo = row.rootOrderNo ?? (row.rootOrderId != null ? String(row.rootOrderId) : '')
+      if (orderNo) {
+        it.orders.add(orderNo)
+        if (row.orderType === 'SALES_ORDER') it.customerOrders.add(orderNo)
+        else if (row.orderType === 'PRODUCTION_INSTRUCTION') it.productionInstructions.add(orderNo)
+      }
+      it.demands.add(`${orderNo}|${row.materialCode}`)
+      if (row.demandFactoryCode) it.demandFactories.add(row.demandFactoryCode)
+      for (const c of [row.crossFactorySourceFactoryCode, row.crossFactoryTargetFactoryCode]) {
+        if (c) it.crossCodes.add(c)
+      }
+      const cs = row.commitmentStatus ?? ''
+      if (cs && !g.commitmentStatuses.includes(cs)) g.commitmentStatuses.push(cs)
+      if (row.knownAvailableTime) {
+        if (!g.earliestAvailableTime || row.knownAvailableTime < g.earliestAvailableTime) {
+          g.earliestAvailableTime = row.knownAvailableTime
+        }
+      }
+      g.rows.push(row)
+    }
+    return [...acc.values()]
+      .map((it) => {
+        const g = it.g
+        g.materialCodes = [...it.materials]
+        g.demandFactoryCodes = [...it.demandFactories]
+        g.crossFactoryFactoryCodes = [...it.crossCodes]
+        g.allocatedQty = Number(g.allocatedQty.toFixed(6))
+        g.demandCount = it.demands.size
+        g.orderCount = it.orders.size
+        g.customerOrderCount = it.customerOrders.size
+        g.productionInstructionCount = it.productionInstructions.size
+        // 跨厂判定：只看供给类型（两厂码后端同源，比不出来）
+        g.crossFactory =
+          g.supplyType === CROSS_SUPPLY_TYPE ||
+          g.demandFactoryCodes.some((f) => f !== g.supplyFactoryCode)
+        return g
+      })
+      .sort(
+        (a, b) =>
+          b.allocationCount - a.allocationCount ||
+          (a.supplyDocumentNo ?? a.materialCodes.join('、') ?? '').localeCompare(
+            b.supplyDocumentNo ?? b.materialCodes.join('、') ?? ''
+          )
+      )
+  })
+
+  /**
+   * 供给窗口是否被截断（取满了窗口上限，而筛选命中的总笔数更多）
+   * ⇒ 页面须写明「只归组了前 N 笔」，**不假装覆盖全量**。
+   */
+  const supplyWindowTruncated = computed(
+    () =>
+      filteredTotal.value != null &&
+      filteredTotal.value > supplyWindow.value.length &&
+      supplyWindow.value.length >= supplyWindowTake.value
+  )
 
   /* ===== actions ===== */
   async function loadVersions(): Promise<void> {
@@ -289,7 +600,10 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
       materialCode: filter.value.materialCode.trim() || undefined,
       supplyType: filter.value.supplyType || undefined,
       commitmentStatus: filter.value.commitmentStatus || undefined,
-      supplyDocumentNo: filter.value.supplyDocumentNo.trim() || undefined
+      supplyDocumentNo: filter.value.supplyDocumentNo.trim() || undefined,
+      demandFactoryCode: filter.value.demandFactoryCode.trim() || undefined,
+      supplyFactoryCode: filter.value.supplyFactoryCode.trim() || undefined,
+      supplyDocumentType: filter.value.supplyDocumentType || undefined
     }
   }
 
@@ -376,13 +690,41 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     }
   }
 
+  /**
+   * 取**供给清单窗口**（2026-12-01）：按同一批筛选条件取前 200 笔、不分页。
+   *
+   * ⚠️ 与 `loadList` 分开取：分页列表给「分配明细 / 订单齐套」用（服务端分页），
+   *   供给清单是 Supply-first 主表（按来源归组），若跟着分页走，来源数会随翻页跳动。
+   * ⚠️ 取数失败**不阻断**列表（供给清单取不到就空着，页面显示「未取到」）。
+   */
+  async function loadSupplyWindow(): Promise<void> {
+    const id = planVersionId.value
+    if (id == null) {
+      supplyWindow.value = []
+      return
+    }
+    try {
+      const orderNo = filter.value.orderNo.trim()
+      const orderId = orderScopeId.value
+      supplyWindow.value = await peggingTraceApi.list({
+        ...currentFilterParams(id),
+        orderNo: orderNo || undefined,
+        rootOrderId: orderId ?? undefined,
+        skip: 0,
+        take: supplyWindowTake.value
+      })
+    } catch {
+      supplyWindow.value = []
+    }
+  }
+
   /** 切版本：清筛选、回第 1 页、重取汇总与列表 */
   async function setPlanVersion(id: number): Promise<void> {
     if (!Number.isFinite(id) || id <= 0) return
     planVersionId.value = id
     resetFilterState()
     pageIndex.value = 1
-    await Promise.all([loadSummary(), loadList()])
+    await Promise.all([loadSummary(), loadList(), loadSupplyWindow()])
   }
 
   function resetFilterState(): void {
@@ -392,13 +734,16 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
       materialCode: '',
       supplyDocumentNo: '',
       supplyType: '',
-      commitmentStatus: ''
+      commitmentStatus: '',
+      demandFactoryCode: '',
+      supplyFactoryCode: '',
+      supplyDocumentType: ''
     }
   }
 
-  /** 筛选生效：回第 1 页重取 */
+  /** 筛选生效：回第 1 页重取（列表 + 供给清单窗口一起重取） */
   async function applyFilter(): Promise<void> {
-    await loadList(true)
+    await Promise.all([loadList(true), loadSupplyWindow()])
   }
 
   /** 点供给来源卡片：同一个来源再点一次 = 取消该筛选 */
@@ -409,7 +754,7 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
 
   async function resetFilter(): Promise<void> {
     resetFilterState()
-    await loadList(true)
+    await Promise.all([loadList(true), loadSupplyWindow()])
   }
 
   async function setPageSize(size: number): Promise<void> {
@@ -444,6 +789,7 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     planVersionId.value = null
     summary.value = null
     list.value = []
+    supplyWindow.value = []
     error.value = null
     pageIndex.value = 1
     hasMore.value = false
@@ -461,6 +807,7 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     list,
     loading,
     error,
+    supplyWindow,
     filter,
     pageIndex,
     pageSize,
@@ -477,10 +824,15 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
     supplyTypeOptions,
     commitmentOptions,
     groupRows,
+    hasIncompleteGapScope,
+    supplyList,
+    supplyWindowTruncated,
+    supplyWindowTake,
     // actions
     loadVersions,
     loadSummary,
     loadList,
+    loadSupplyWindow,
     setPlanVersion,
     applyFilter,
     toggleSupplyType,

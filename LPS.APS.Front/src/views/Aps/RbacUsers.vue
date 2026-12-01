@@ -9,6 +9,22 @@
    - UpdateUserRequest 全量覆盖：编辑提交必须带全字段（含 email/phoneNumber 旧值或 null）
    - 密码：8-128 位 + ≠ userCode（与后端校验一致）
    - 分配角色（覆盖式 PUT）：默认全不勾选 → AssignDialog 顶部红 Alert + 二次确认
+
+  2026-11-23：「分配业务范围」弹窗按回执 Q1-Q6 裁定同步
+    （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_ProductFamily退役Factory不强制交集Department保留_回执_v1.0_20261123.md）：
+   - ProductFamily 维**退役**（Q3）⇒ 弹窗不再提供该维选项；已绑该维的用户不再预勾选
+   - 范围字典改 `listAllScopes`（自动翻页）：3号位 Q6 脚本会把 296 条生产课建成范围策略，
+     后端 pageSize 上限 200 单页取不全 ⇒ 生产课必须能列全才勾得到
+
+  2026-11-25：「分配角色」弹窗**看不到新建的角色**（缺陷修复）
+   - 现象：角色管理页新建 `aps.supervisor.teamlead`（id=54）成功，但用户页点「分配角色」
+     只列出 id 1~20 的角色 ⇒ 新建角色分不出去。
+   - 根因：`loadAux` 用 `rbacApi.listRoles({})` 不传分页 ⇒ 后端 `GetRolesPagedAsync` 默认
+     pageSize=20 且 `ORDER BY Id` 升序 ⇒ Id 大的新角色落在第 2/3 页（dev 库角色共 49 个）。
+     与范围同一坑（`listAllScopes` 已修，角色漏修）。
+   - 修复：角色改 `rbacApi.listAllRoles()`（自动翻页，pageSize=200）；自定义角色组内
+     **启用角色排前**（42 个自定义里 38 个是联调残留/已停用，否则新角色要滚很久）。
+   - 停用角色仍列出（不静默丢绑定；预勾选 id 由 AssignDialog 原样保留，提交不会误解绑）。
 -->
 <script setup lang="tsx">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -39,6 +55,7 @@ import {
   type DataScopePolicyDto,
   type UserStatus,
   USER_STATUS_LABELS,
+  RETIRED_SCOPE_TYPES,
   SCOPE_TYPE_LABELS
 } from '@/api/aps-v1'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
@@ -85,10 +102,13 @@ async function loadUsers(): Promise<void> {
 }
 
 async function loadAux(): Promise<void> {
-  // 角色 + 范围列表是 AssignDialog 预勾选用，不需要分页；后端目前无分页上限
-  const [r, s] = await Promise.all([rbacApi.listRoles({}), rbacApi.listScopes({})])
-  roles.value = r.items
-  scopes.value = s.items
+  // 角色 + 范围列表是 AssignDialog 预勾选用；两者都走自动翻页版
+  //  ⚠️ 2026-11-25：角色原先用 `listRoles({})`（不传分页 ⇒ 后端默认 pageSize=20 且 ORDER BY Id 升序）
+  //     ⇒ **Id 较大的新建角色排在第 2/3 页 ⇒ 弹窗里选不到**（角色管理页能看到新建的角色，
+  //     但这里分不出去）。与范围同一坑 ⇒ 改 `listAllRoles()`。
+  const [r, s] = await Promise.all([rbacApi.listAllRoles(), rbacApi.listAllScopes()])
+  roles.value = r
+  scopes.value = s
 }
 
 async function loadAll(): Promise<void> {
@@ -335,8 +355,12 @@ const assignShowReadBackWarning = ref(false)
 
 const roleGroups = computed<AssignGroup[]>(() => {
   // 角色列表按 isSystemRole 分两组；可扩展按 module
-  const systemRoles = roles.value.filter((r) => r.isSystemRole)
-  const customRoles = roles.value.filter((r) => !r.isSystemRole)
+  // 2026-11-25：自定义组内**启用角色排前**（dev 库 42 个自定义角色里 38 个是联调残留/已停用，
+  //   新建的业务角色若排在末尾要滚很久才能找到）；停用角色仍列出（透明，不静默丢绑定）
+  const byActiveThenId = (a: RoleSummaryDto, b: RoleSummaryDto): number =>
+    a.isActive === b.isActive ? a.id - b.id : a.isActive ? -1 : 1
+  const systemRoles = roles.value.filter((r) => r.isSystemRole).sort(byActiveThenId)
+  const customRoles = roles.value.filter((r) => !r.isSystemRole).sort(byActiveThenId)
   const groups: AssignGroup[] = []
   if (systemRoles.length) {
     groups.push({
@@ -403,6 +427,8 @@ const assignScopeShowReadBackWarning = ref(false)
 const scopeGroups = computed<AssignGroup[]>(() => {
   const map = new Map<string, DataScopePolicyDto[]>()
   for (const s of scopes.value) {
+    // Q3：ProductFamily 维已退役（无消费端点 ⇒ 空授权）⇒ 弹窗不再提供该维选项
+    if (RETIRED_SCOPE_TYPES.includes(s.scopeType)) continue
     const arr = map.get(s.scopeType) ?? []
     arr.push(s)
     map.set(s.scopeType, arr)
@@ -426,7 +452,10 @@ async function openAssignScope(row: UserSummaryDto): Promise<void> {
   assignScopeVisible.value = true
   try {
     const currentScopes = await rbacApi.getUserScopes(row.id)
-    assignScopePreCheckedIds.value = currentScopes.map((s) => s.id)
+    // 已退役维度的绑定不再展示（Q3）⇒ 也不预勾选：提交即解绑（该维是空授权，无实际影响）
+    assignScopePreCheckedIds.value = currentScopes
+      .filter((s) => !RETIRED_SCOPE_TYPES.includes(s.scopeType))
+      .map((s) => s.id)
   } catch (err) {
     console.error('openAssignScope: getUserScopes failed', err)
     assignScopePreCheckedIds.value = []

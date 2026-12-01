@@ -49,3 +49,11 @@ export const ICON_PREFIX = 'vi-'
  *    ② LoginForm.vue 登录成功后 push 的兜底路径
  */
 export const APS_HOME_PATH = '/aps/overview'
+
+/**
+ * 无任何 APS 页面权限时的兜底落点（2026-11-25）
+ *  登录后落点改成「第一个有权进的 APS 页」（router/guard.ts resolveApsLandingPath）后，
+ *  极端账号（一个 APS 页都进不去）需要有个**恒可进**的落点，否则会 403 ↔ 403 死循环。
+ *  个人中心是 constantRouterMap 里的固定路由（不进侧边栏、无 RBAC 门控）⇒ 恒可进。
+ */
+export const APS_FALLBACK_HOME = '/personal/personal-center'

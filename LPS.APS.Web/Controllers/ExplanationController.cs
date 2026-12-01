@@ -112,6 +112,73 @@ public class ExplanationController : ControllerBase
     /// 同 Run／同 PlanVersion／同 Demand 的 Q/S/U **原值**+事实类型三族（判据=UnscheduledSource，非 ObjectType）；
     /// 读侧不重算、不掩盖 S&gt;Q（211 行现值如实透出，修数=2号位 FULL-01）。
     /// </summary>
+    /// <summary>
+    /// R3（11-29 4号位件）：对账单**筛选后总数**——与列表同一 WHERE 单源；供页面「已加载 M / 共 N」。
+    /// GET /api/explanation/demand-reconciliation/count?planVersionId=…
+    /// </summary>
+    /// <summary>
+    /// ①（11-30 4号位件）：解释异常**筛选后总数**（含 orderId）——与列表同一 WHERE 单源；供「本单异常 N 条 → P08」。
+    /// GET /api/explanation/count?planVersionId=…&amp;orderId=…
+    /// </summary>
+    [HttpGet("count")]
+    public async Task<ApiResponse<int>> GetCount(
+        [FromQuery] int planVersionId,
+        [FromQuery] string? objectType = null,
+        [FromQuery] long? orderId = null,
+        [FromQuery] long? taskId = null,
+        [FromQuery] string? reasonCode = null,
+        [FromQuery] string? severity = null,
+        [FromQuery] DateTime? occurredFrom = null,
+        [FromQuery] DateTime? occurredTo = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var result = await _service.CountAsync(
+                planVersionId, objectType, orderId, taskId, reasonCode, severity,
+                occurredFrom, occurredTo,
+                scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Domain), cancellationToken);
+            return ApiResponse<int>.Success(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<int>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to count explanation facts");
+            return ApiResponse<int>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
+    [HttpGet("demand-reconciliation/count")]
+    public async Task<ApiResponse<int>> GetDemandReconciliationCount(
+        [FromQuery] int planVersionId,
+        [FromQuery] int? scheduleRunId = null,
+        [FromQuery] long? orderId = null,
+        [FromQuery] string? logicalDemandKey = null,
+        [FromQuery] string? unscheduledSource = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await _service.CountDemandReconciliationAsync(
+                planVersionId, scheduleRunId, orderId, logicalDemandKey,
+                unscheduledSource, cancellationToken);
+            return ApiResponse<int>.Success(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<int>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to count demand reconciliation facts");
+            return ApiResponse<int>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
     [HttpGet("demand-reconciliation")]
     public async Task<ApiResponse<List<DemandReconciliationRowDto>>> GetDemandReconciliation(
         [FromQuery] int planVersionId,

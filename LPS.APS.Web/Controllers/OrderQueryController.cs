@@ -67,6 +67,7 @@ private int GetCurrentUserId()
         [FromQuery] string? orderType = null,        // A5：PRODUCTION_INSTRUCTION/SALES_ORDER（缺省不过滤）
         [FromQuery] string? materialType = null,     // A5：标准 MaterialType 原值（缺省不过滤）
         [FromQuery] string? departmentCode = null,   // OR3 丙：执行部门 DeptCode 逗号多值（筛选，不收窄可见性）
+        [FromQuery] string? warehouseCategory = null,  // Owner 11-29：仓库类型分类筛选（页面显示串：中间库/M库/出口制品库/出口部品库/或 WarehouseRole 名）
         [FromQuery] DateTime? dueDateFrom = null,
         [FromQuery] DateTime? dueDateTo = null,
         [FromQuery] string? riskLevel = null,
@@ -106,7 +107,7 @@ private int GetCurrentUserId()
                 planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
                 factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
                 productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode),
+                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode), warehouseCategory: warehouseCategory,
                 dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
                 riskLevel: riskLevel, sortBy: sortBy, sortDir: sortDir,
                 skip: skip, take: take, ct: cancellationToken,
@@ -164,11 +165,48 @@ private int GetCurrentUserId()
     /// <c>stageTimingNote</c> 恒"未提供"（Q03 待 2号位，禁前端造节点）；NeedBy 列 PSA 不存在=如实缺位。
     /// 越权/不存在分态：<c>scopeDenied=true</c>（域外/工厂外，403 语义走信封位不吞 404）vs <c>found=false</c>。
     /// </summary>
+    /// <summary>
+    /// ④（11-30 4号位件）：Stage 级计划行——后端聚合（min/max 计划起止、单据原号多值、任务数、排程情况），
+    /// 前端不得把 Task 聚合成 Stage（稿第 170 行绝对边界）。
+    /// GET /api/order-query/{orderId}/stage-plan?planVersionId=…
+    /// </summary>
+    [HttpGet("{orderId:long}/stage-plan")]
+    public async Task<ApiResponse<LPS.APS.Core.Dto.StagePlanResultDto>> GetStagePlan(
+        long orderId,
+        [FromQuery] int planVersionId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (planVersionId <= 0) throw new ArgumentException("planVersionId 必填");
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var result = await _service.GetStagePlanAsync(
+                planVersionId: planVersionId, orderId: orderId,
+                allowedDomains: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Domain),
+                allowedFactories: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Factory),
+                ct: cancellationToken);
+            return ApiResponse<LPS.APS.Core.Dto.StagePlanResultDto>.Success(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<LPS.APS.Core.Dto.StagePlanResultDto>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get stage plan");
+            return ApiResponse<LPS.APS.Core.Dto.StagePlanResultDto>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
     [HttpGet("{orderId:long}/tree")]
     public async Task<ApiResponse<LPS.APS.Core.Dto.OrderTreeResultDto>> GetOrderTree(
         long orderId,
         [FromQuery] int planVersionId,
         [FromQuery] string? keyword = null,   // P03 H2：深层检索关键词（闭包全量六路 LIKE）
+        [FromQuery] int skipNodes = 0,        // R6-②：节点分页（深度序；edges/demands 不分页）
+        [FromQuery] int takeNodes = 0,        // R6-②：≤500，0=默认 nodeLimit
+        [FromQuery] string? groupBy = null,   // R8：分组维度白名单 materialType/stageCode/depth（不传=旧行为）
+        [FromQuery] string? groupKey = null,  // R8：分页限定在该分组内（与 groupBy 同用）
         CancellationToken cancellationToken = default)
     {
         try
@@ -179,6 +217,8 @@ private int GetCurrentUserId()
                 planVersionId: planVersionId, orderId: orderId, keyword: keyword,
                 allowedDomains: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Domain),
                 allowedFactories: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Factory),
+                skipNodes: skipNodes, takeNodes: takeNodes,
+                groupBy: groupBy, groupKey: groupKey,
                 ct: cancellationToken);
             return ApiResponse<LPS.APS.Core.Dto.OrderTreeResultDto>.Success(result);
         }
@@ -255,6 +295,7 @@ private int GetCurrentUserId()
         [FromQuery] string? orderType = null,        // A5：PRODUCTION_INSTRUCTION/SALES_ORDER（缺省不过滤）
         [FromQuery] string? materialType = null,     // A5：标准 MaterialType 原值（缺省不过滤）
         [FromQuery] string? departmentCode = null,   // OR3 丙：执行部门 DeptCode 逗号多值（筛选，不收窄可见性）
+        [FromQuery] string? warehouseCategory = null,  // Owner 11-29：仓库类型分类筛选（页面显示串：中间库/M库/出口制品库/出口部品库/或 WarehouseRole 名）
         [FromQuery] DateTime? dueDateFrom = null,
         [FromQuery] DateTime? dueDateTo = null,
         [FromQuery] string? riskLevel = null,
@@ -277,7 +318,7 @@ private int GetCurrentUserId()
                 planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
                 factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
                 productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode),
+                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode), warehouseCategory: warehouseCategory,
                 dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
                 riskLevel: riskLevel, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: cancellationToken);
 
@@ -318,9 +359,11 @@ private int GetCurrentUserId()
         [FromQuery] string? orderType = null,        // A5：PRODUCTION_INSTRUCTION/SALES_ORDER（缺省不过滤）
         [FromQuery] string? materialType = null,     // A5：标准 MaterialType 原值（缺省不过滤）
         [FromQuery] string? departmentCode = null,   // OR3 丙：执行部门 DeptCode 逗号多值（筛选，不收窄可见性）
+        [FromQuery] string? warehouseCategory = null,  // Owner 11-29：仓库类型分类筛选（页面显示串：中间库/M库/出口制品库/出口部品库/或 WarehouseRole 名）
         [FromQuery] DateTime? dueDateFrom = null,
         [FromQuery] DateTime? dueDateTo = null,
         [FromQuery] string? riskLevel = null,
+        [FromQuery] string? partitionBy = null,   // Owner 11-29：material（默认）/warehouse（仓库类型分类）
         CancellationToken cancellationToken = default)
     {
         try
@@ -335,9 +378,9 @@ private int GetCurrentUserId()
                 planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
                 factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
                 productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode),
+                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode), warehouseCategory: warehouseCategory,
                 dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
-                riskLevel: riskLevel, allowedFactories: scope.GetValues(DataScopeTypes.Factory),
+                riskLevel: riskLevel, partitionBy: partitionBy, allowedFactories: scope.GetValues(DataScopeTypes.Factory),
                 allowedDomains: scope.GetValues(DataScopeTypes.Domain), ct: cancellationToken);
 
             return ApiResponse<DeliveryKpiResultDto>.Success(result);
@@ -373,6 +416,7 @@ private int GetCurrentUserId()
         [FromQuery] string? orderType = null,        // A5：PRODUCTION_INSTRUCTION/SALES_ORDER（缺省不过滤）
         [FromQuery] string? materialType = null,     // A5：标准 MaterialType 原值（缺省不过滤）
         [FromQuery] string? departmentCode = null,   // OR3 丙：执行部门 DeptCode 逗号多值（筛选，不收窄可见性）
+        [FromQuery] string? warehouseCategory = null,  // Owner 11-29：仓库类型分类筛选（页面显示串：中间库/M库/出口制品库/出口部品库/或 WarehouseRole 名）
         [FromQuery] DateTime? dueDateFrom = null,
         [FromQuery] DateTime? dueDateTo = null,
         [FromQuery] string? riskLevel = null,
@@ -393,7 +437,7 @@ private int GetCurrentUserId()
                 planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
                 factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
                 productionInstructionNo: productionInstructionNo, productFamilyCode: productFamilyCode,
-                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode),
+                orderType: orderType, materialType: materialType, execDepartmentCodes: ParseCsv(departmentCode), warehouseCategory: warehouseCategory,
                 dueDateFrom: dueDateFrom, dueDateTo: dueDateTo,
                 riskLevel: riskLevel, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: cancellationToken);
 

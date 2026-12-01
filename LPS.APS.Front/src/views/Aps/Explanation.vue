@@ -91,6 +91,44 @@
  *     不是同一批（已在页面写明；统一清单端点已出函请 5号位）。
  *   - 日期范围筛选：**前端不做**（后端列表端点无时间参数）⇒ 已出函请 5号位加
  *     occurredFrom/occurredTo（@see docs/4号位致5号位_函_P08异常解释页_需日期范围参数与统一清单端点_请回执_v1.0_20261121.md）。
+ *
+ * 2026-11-21（续二）：按 v0.2 稿 §4 **P03** 改订单级导航的落点
+ *   （依据同上 §4 P08「导航：订单回P02/P03」＋ §4 P03「与P02原页展开使用同一树…」）
+ *   - 订单级「去订单详情」从 `/aps/order?orderId=…` 改指 **`/aps/order-detail`**（P03 独立详情）
+ *     ⇒ 原落点是 P02 的「订单结构」深链抽屉，该抽屉已撤（P03 独立成页），
+ *       继续指 P02 会打开一个**什么也不定位**的列表页（白跑一趟）。
+ *     P03 用**同一棵树**（同一端点 / 同一正式 PV）⇒ 看到的是这一单的同一个订单结构。
+ *
+ * 2026-11-23：消费 5号位 2026-11-21 复函（r14345～r14347）已落码的三项（依据该复函 H1/H2/H4）：
+ *   · **发生日期范围（H1/H2）**：两张表（排程解释事实 + 业务事实问题）加**服务端**日期区间筛选
+ *     `occurredFrom/occurredTo`（口径 = 落库 `CreatedAt`，两端都含；单日 `D 00:00:00 ~ D 23:59:59`）。
+ *     ⚠️ **不作用于** summary 的 KPI/总数（后端 summary 无时间参）⇒ 页面已写明「整版口径」。
+ *   · **权威对象分组计数（H4）**：Summary 新增 `objectTypeCounts[]`（ORDER/TASK/RESOURCE/STAGE/DOMAIN，空值归 UNKNOWN）。
+ *     ⚠️ 2026-11-26 用户口径「这块儿去掉吧」⇒ **该分组条整块撤除**（前端不再渲染，后端字段仍下发）。
+ *     「按类型分开看」的能力保留 = ①清单「对象类型」列 ②对象类型筛选下拉（见 11-21 条）。
+ *   · 依 5号位 复函 §五 台账：Explanation 每版至 15.5 万行、issues 现批 4 万+ 行 =「确有正式查询结果」；
+ *     规划占位**不落库**（库内全零）⇒ 页面「待落实采购需求」仅在有值时出现，现况「未提供」，**禁前端造缺口行**（已按此处置）。
+ * ⚠️ 统一异常清单端点（H3）：5号位 已给设计、下批落码 ⇒ 本轮**维持两张表**（降级路径），待其出码后一次性收敛。
+ *
+ * 2026-11-24：跳 P10 的入口判定改按**权限码** `aps.admin.run`（H1 甲案第②步）。
+ *   依据：0号位 2026-11-21 裁决 G-01 + 3号位 2026-11-23 落码（权限行 id=87，已部署）
+ *   + 4号位 2026-11-24 覆盖式 PUT 绑定到 `aps.admin.system`（45 → 46 码）。
+ *   ⇒ 与 P10 路由 meta（`apsRequiredPermissions: ['aps.admin.run']`）**同一个码** ⇒
+ *     不会出现「按钮看得见、点进去 403」的错位。⚠️ 改判后须重新登录（权限码随会话下发）。
+ *
+ * 2026-11-26：撤除**页面顶部的「按对象分组」计数条**（用户口径：「这块儿去掉吧」）。
+ *   - 撤除范围：模板里的分组条整块、配套三个 computed（`authoritativeObjectCounts` /
+ *     `objectCountsAuthoritative` / `objectTypeCounts`）与 `.group-summary*` 样式。
+ *   - ⚠️ **能力不丢**：按对象类型分开看仍有两处 = ①清单「对象类型」列 ②对象类型筛选下拉。
+ *   - 后端 `summary.objectTypeCounts[]` 仍下发，前端不再渲染（未动后端契约）。
+ *
+ * 2026-11-30：**订单级收窄**（P02/P03 深链接带 `?orderId=` 过来时）
+ *   依据 稿 v0.2 §P08「导航：传入对象身份」＋ §4 P03「从 P03 跳 P08 要带对象身份」
+ *   - 「排程解释事实」清单按这一单**服务端收窄**（后端 `/api/explanation` 已支持 `orderId`）
+ *   - 订单级总数走 `/api/explanation/count?orderId=`（与列表同一 WHERE 单源）
+ *   - ⚠️ **顶部 KPI 仍是整版口径**（`/api/explanation/summary` 无 `orderId` 参数）
+ *     ⇒ 页面用提示条把两个口径分开说，清单计数行在收窄时改显「本单共 N 条」
+ *   - 「看整版」按钮：取消收窄并**同时去掉地址栏里的 orderId**（否则刷新又收窄回来）
  */
 
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -108,6 +146,7 @@ import {
   ElAlert,
   ElButton,
   ElCard,
+  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElEmpty,
@@ -124,7 +163,6 @@ import {
   EXPLANATION_REASON_META,
   EXPLANATION_SEVERITY_LABELS,
   EXPLANATION_SEVERITY_TAG,
-  OBJECT_TYPE_LABELS,
   BIZ_ISSUE_TYPE_CODES,
   BIZ_ISSUE_FACTORY_CODES,
   bizIssueTypeLabelOf,
@@ -157,8 +195,11 @@ const domainLabelOf = (key?: string | null): string => domainStore.label(key as 
  *
  * v0.2 稿 §P08「导航」：*Run失败到P10（仅有管理员权限时）* ⇒ 非管理员不给这个入口。
  * P10 的日常管理角色是**系统管理员**（稿 §三 角色表「P10唯一管理角色」）。
+ *
+ * 2026-11-24：判定码与 P10 路由 meta 对齐 ⇒ 改按权限码 `aps.admin.run`
+ *   （原按角色 `aps.admin.system`；依据 0号位 2026-11-21 G-01 裁决 + H1 甲案第②步）。
  */
-const canGoRun = computed(() => apsAuth.isAdmin)
+const canGoRun = computed(() => apsAuth.has('aps.admin.run'))
 const {
   data,
   loading,
@@ -187,13 +228,28 @@ const { allVersions, allVersionsLoading, allVersionsError } = storeToRefs(schedu
 /** 各版本事实条数缓存 + 进度（懒取，见 explanation store） */
 const { versionFactCounts, factCountPending, factCountErrors } = storeToRefs(explanationStore)
 // actions 直接解构（Pinia 文档：storeToRefs 只包 state/getters；actions 直接解构）
-const { fetchBizPage, refreshBizIssues, changeBizPageSize, setBizFilters, loadMoreFacts } =
-  explanationStore
+const {
+  fetchBizPage,
+  refreshBizIssues,
+  changeBizPageSize,
+  setBizFilters,
+  setOccurredRange,
+  setOrderScope,
+  loadMoreFacts
+} = explanationStore
 const { loadFactCounts } = explanationStore
 
 /** 事实总数的显示文本：未取到（Summary 失败）显「未提供」，不显 0（§0.2 ②） */
 const totalFactsText = computed(() =>
   totalFacts.value === null ? '未提供' : String(totalFacts.value)
+)
+
+/** 订单级收窄状态（store 侧，与地址栏入参同步） */
+const { orderScopeId, orderScopedTotal } = storeToRefs(explanationStore)
+
+/** 订单级总数的显示文本：未取到显「未提供」，不显 0（§0.2 ②） */
+const orderScopedTotalText = computed(() =>
+  orderScopedTotal.value === null ? '未提供' : String(orderScopedTotal.value)
 )
 
 /* ===== 事实行的大白话渲染（2026-11-10） =====
@@ -204,16 +260,6 @@ const totalFactsText = computed(() =>
  *   - NetOutputQty / ScheduledShareQty / UnscheduledQty（未排数量）
  *   - DomainKey（域键，可翻中文名）
  * 这里把这些翻成人话；拿不到的分支保持原样，不编。 */
-
-/** 五个对象分组的条数（含 0），让「分组是否齐全」一眼可见 */
-const objectTypeCounts = computed<Array<{ key: string; label: string; count: number }>>(() => {
-  const groups = factsByObjectType.value ?? {}
-  return (Object.keys(OBJECT_TYPE_LABELS) as string[]).map((k) => ({
-    key: k,
-    label: OBJECT_TYPE_LABELS[k as keyof typeof OBJECT_TYPE_LABELS],
-    count: (groups as Record<string, unknown[]>)[k]?.length ?? 0
-  }))
-})
 
 /* ===== 事实清单：工厂视角重做（2026-11-10） =====
  *
@@ -477,7 +523,9 @@ const factRows = computed<FactRow[]>(() =>
  */
 
 /** 已加载的全部事实（含未入冻结字典的对象类型） */
-const allFacts = computed<ScheduleExplanationFact[]>(() => data.value?.scheduleExplanationFacts ?? [])
+const allFacts = computed<ScheduleExplanationFact[]>(
+  () => data.value?.scheduleExplanationFacts ?? []
+)
 
 /** 证据里能取到的关联对象（域级事实带样例物料 / 需求键样例） */
 function relatedObjectsOf(f: ScheduleExplanationFact): string {
@@ -685,7 +733,7 @@ interface NavItem {
  * 一行异常可以去哪些专业页（v0.2 稿 §P08 导航）。
  *
  * 稿原文：*订单回P02/P03、供给回P07/采购协同、任务到P04/P06、Run失败到P10（仅有管理员权限时）*。
- * ⇒ 订单级给「订单详情」（P03 订单结构）、任务/工段级给甘特图（P04/P06）、
+ * ⇒ 订单级给「订单详情」（**P03 订单独立详情**，2026-11-21 起）、任务/工段级给甘特图（P04/P06）、
  *    资源级给甘特图负荷图层（P12）、排程域级给域配置页（仅系统管理员）。
  *    配置缺口类的原因处理入口（批策略 / 资源日历）也一并挂在行上。
  */
@@ -693,13 +741,17 @@ function navsOf(row: FactRow): NavItem[] {
   const list: NavItem[] = []
   if (row.objectType === 'ORDER') {
     if (row.orderId != null) {
+      // 2026-11-21：订单级导航改指 **P03 订单独立详情**（v0.2 稿 §4 P08「导航：订单回P02/P03」）。
+      //   原来指 P02 的 `orderId` 深链抽屉，那抽屉已撤（P03 独立成页）⇒ 继续指 P02 会点开一个
+      //   **什么也不定位**的列表页（白跑一趟）。P03 用同一棵树，能直接看到这一单的订单结构。
       list.push({
         text: '去订单详情',
         to: {
-          path: '/aps/order',
+          path: '/aps/order-detail',
           query: {
             orderId: String(row.orderId),
-            planVersionId: String(currentVersionId.value ?? '')
+            planVersionId: String(currentVersionId.value ?? ''),
+            from: 'explanation'
           }
         }
       })
@@ -1055,6 +1107,20 @@ const incomingVersionId = computed<number | null>(() => {
   return Number.isFinite(n) && n > 0 ? n : null
 })
 
+/**
+ * URL 入参 ?orderId=（**订单级收窄**；P02/P03 深链带过来的那一单）
+ *
+ * 依据 稿 v0.2 §P08「导航」：跳转要**传入对象身份** ⇒ 收到订单后把清单按这一单收窄。
+ * 后端 `/api/explanation` 与 `/api/explanation/count` 都支持 `orderId` ⇒ 服务端过滤。
+ */
+const incomingOrderId = computed<number | null>(() => {
+  const raw = route.query.orderId
+  const s = Array.isArray(raw) ? raw[0] : raw
+  if (!s) return null
+  const n = Number(s)
+  return Number.isFinite(n) && n > 0 ? n : null
+})
+
 const versionOptions = computed<VersionOptionVm[]>(() =>
   allVersions.value.map((v: PlanVersionSummaryDto) => ({
     id: v.id,
@@ -1164,6 +1230,27 @@ function onLoadMoreFacts(): void {
   void loadMoreFacts()
 }
 
+/**
+ * 发生日期区间（2026-11-21 5号位 复函 H1/H2 已落码）：默认不限。
+ *  - 只作用于两张**列表**（排程解释事实 + 业务事实问题），服务端 `occurredFrom/occurredTo`
+ *    （口径 = 落库 `CreatedAt`，两端都含；单日请按 `D 00:00:00 ~ D 23:59:59`）。
+ *  - ⚠️ summary 的 KPI 是**整版**口径，不随此区间变化（后端 summary 无时间参）。
+ */
+// ElDatePicker 的 modelValue 类型不接受 null（清空时运行时给 null）⇒ 用 any 承接，避免 v-model 类型冲突
+const occurredRange = ref<any>(null)
+
+function onOccurredRangeChange(v: any): void {
+  occurredRange.value = v
+  const from = v?.[0] ? `${v[0]} 00:00:00` : ''
+  const to = v?.[1] ? `${v[1]} 23:59:59` : ''
+  setOccurredRange(from, to)
+  // load() 同时重取 summary（KPI 整版）+ 事实列表（按区间）+ 业务事实问题首页（按区间）。
+  // ⚠️ load() 对「业务事实问题」有空页不覆盖的守卫（避免版本切换清空），收紧到 0 条时会被漏 ⇒
+  //   再显式 fetchBizPage(1) 一次，保证业务事实问题也如实反映当前区间（含空页）。
+  explanationStore.load()
+  void fetchBizPage(1, businessFactIssuesPageSize.value)
+}
+
 /** 业务事实问题分页跳转（10-10 续改：标准 ElPagination）
  *  - 用 v-model:current-page 双向绑定后，store businessFactIssuesPage 已被 ElPagination 同步更新
  *  - 这里仅触发拉取；fetchBizPage 入参沿用 store 当前值以避免竞态
@@ -1193,6 +1280,8 @@ onMounted(async () => {
   }
   // 联动：explanation 默认与 scheduleStore 的当前选中版本（一般是生效版本）保持一致，
   // 避免首次 mount summary 拿的是 store ref 默认值 1001，与 schedule 选中版本错位
+  // ⚠️ 订单级收窄要在 load 之前设好（load 才知道要不要带 orderId 取数）
+  setOrderScope(incomingOrderId.value)
   if (currentVersionId.value != null) await explanationStore.load(currentVersionId.value)
   // 业务事实问题走**独立端点** `/api/business-fact-issues`（Summary 端点不返这个数据，
   // dev 2026-11-10 实测响应只有 7 个字段）⇒ 这里必须单独拉第一页，否则表格永远是空的。
@@ -1215,6 +1304,35 @@ watch(
     void explanationStore.load(id)
   }
 )
+
+/**
+ * 订单级收窄变化（P02/P03 再点一次「本单异常」带另一个 ?orderId=）⇒ 重新取数。
+ *
+ * ⚠️ 组件**可能不重新 mount**（同一页内改 query）⇒ 靠 watch 盯着。
+ */
+watch(
+  () => route.query.orderId,
+  () => {
+    const next = incomingOrderId.value
+    if (next === orderScopeId.value) return
+    setOrderScope(next)
+    void explanationStore.load(currentVersionId.value ?? undefined)
+  }
+)
+
+/**
+ * 取消订单级收窄（回到整版）。
+ *
+ * - 收窄状态来自地址栏 ⇒ 取消时**同时把地址栏里的 orderId 去掉**（不然刷新又收窄回来了）
+ * - KPI 本来就是整版口径，取消收窄后清单与 KPI 才是同一个口径
+ */
+function clearOrderScope(): void {
+  setOrderScope(null)
+  const q: Record<string, string | string[] | null | (string | null)[]> = { ...route.query }
+  delete q.orderId
+  void router.replace({ path: route.path, query: q })
+  void explanationStore.load(currentVersionId.value ?? undefined)
+}
 </script>
 
 <template>
@@ -1275,7 +1393,7 @@ watch(
         {{
           selectedVersionOption.sourceRunId == null ? '无' : `#${selectedVersionOption.sourceRunId}`
         }}
-        · 本版事实 {{ totalFactsText }} 条
+        · 本版事实 {{ totalFactsText }} 条<template v-if="orderScopeId !== null">（整版）</template>
       </span>
       <span v-if="factCountPending > 0" class="muted small">
         正在查各版本条数（还剩 {{ factCountPending }} 个）
@@ -1293,28 +1411,21 @@ watch(
       :title="`版本列表加载失败：${allVersionsError}`"
     />
 
-    <!-- ===== 按对象分组（2026-11-10 用户口径：这条提到页面最上面，
-         先回答"这次排产到底产生了哪几类事实"，再往下看订单清单） ===== -->
-    <div class="group-summary">
-      <span class="group-summary-label">按对象分组：</span>
-      <ElTag
-        v-for="g in objectTypeCounts"
-        :key="g.key"
-        size="small"
-        :type="g.count > 0 ? 'primary' : 'info'"
-        effect="plain"
-        class="group-summary-tag"
-      >
-        {{ g.count > 0 ? g.count : factsHasMore ? '未加载完' : 0 }}
-      </ElTag>
-      <span class="group-summary-hint">
-        {{
-          factsHasMore
-            ? `本版事实还没加载完（已显示 ${loadedFactsCount} 条 / 共 ${totalFactsText} 条）—— 标「未加载完」的分组不代表没产生，只是还没加载到`
-            : '没有数据的分组显示 0 —— 代表这次排产没产生该类事实，不是漏了'
-        }}
-      </span>
-    </div>
+    <!-- ===== 订单级收窄（2026-11-30 增；稿 v0.2 §P08「导航」：传入对象身份）=====
+         · 从 P02/P03 点「本单异常」带 ?orderId= 过来 ⇒ 清单按这一单收窄（服务端过滤）
+         · ⚠️ 顶部 KPI 与版本下拉条数取 /api/explanation/summary（**无 orderId 参数**）⇒ 仍是整版口径
+           ⇒ 这里必须把两个口径分开说，不能混成一句「共 N 条」 -->
+    <ElAlert v-if="orderScopeId !== null" type="info" :closable="false" show-icon>
+      <template #title>
+        <div class="scope-line">
+          <span>
+            已按订单 #{{ orderScopeId }} 收窄：下面「排程解释事实」清单只列这一单（服务端过滤），
+            本单共 {{ orderScopedTotalText }} 条；顶部 KPI 与版本下拉里的条数仍是整版口径。
+          </span>
+          <ElButton link type="primary" size="small" @click="clearOrderScope"> 看整版 </ElButton>
+        </div>
+      </template>
+    </ElAlert>
 
     <!-- ===== 排程解释事实（按 objectType 分组；5 码：v5.1.10 :4858） ===== -->
     <ElCard class="panel">
@@ -1325,7 +1436,10 @@ watch(
                杜绝再出现「静默只显示 50 条」那种用户看不出被截断的情况 -->
           <div class="fact-count">
             <span class="hint-text">
-              共 {{ totalFactsText }} 条 · 已显示 {{ loadedFactsCount }} 条
+              <template v-if="orderScopeId !== null">
+                本单共 {{ orderScopedTotalText }} 条 · 已显示 {{ loadedFactsCount }} 条
+              </template>
+              <template v-else> 共 {{ totalFactsText }} 条 · 已显示 {{ loadedFactsCount }} 条 </template>
             </span>
             <ElButton
               v-if="factsHasMore"
@@ -1382,6 +1496,22 @@ watch(
           clearable
           size="small"
           class="filter-keyword"
+        />
+        <!-- 发生日期范围（v0.2 §P08「现有日期范围」；5号位 2026-11-21 复函 H1/H2 已落码）：
+             两张表（排程解释事实 + 业务事实问题）同用此区间，服务端 occurredFrom/occurredTo（落库 CreatedAt）。
+             ⚠️ KPI 为整版口径，不受此区间影响。 -->
+        <ElDatePicker
+          v-model="occurredRange"
+          type="daterange"
+          size="small"
+          value-format="YYYY-MM-DD"
+          range-separator="至"
+          start-placeholder="发生日期起"
+          end-placeholder="发生日期止"
+          clearable
+          style="width: 240px"
+          title="按事实落库日期筛两张表；KPI 是整版口径，不受此影响"
+          @change="onOccurredRangeChange"
         />
         <ElSelect
           v-model="filterSeverity"
@@ -1449,9 +1579,7 @@ watch(
                   {{ EXPLANATION_SEVERITY_LABELS[row.severity] }}
                 </ElDescriptionsItem>
                 <ElDescriptionsItem label="记录时间">
-                  {{
-                    row.occurredAt ? dayjs(row.occurredAt).format('YYYY-MM-DD HH:mm') : '未提供'
-                  }}
+                  {{ row.occurredAt ? dayjs(row.occurredAt).format('YYYY-MM-DD HH:mm') : '未提供' }}
                 </ElDescriptionsItem>
                 <ElDescriptionsItem label="技术标识">
                   {{ row.objectRef || '未提供' }}
@@ -2079,6 +2207,14 @@ watch(
   text-align: center;
 }
 
+/* ===== 订单级收窄提示条（2026-11-30 增）：一句话 + 「看整版」入口 ===== */
+.scope-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* 空值占位（表格里的「—」） */
 .muted-tag {
   color: #cbd5e1;
@@ -2180,27 +2316,6 @@ watch(
 
 /* 分组总览（五类对象分组 + 条数；0 也列出来，回答"分组齐不齐"）
    2026-11-10：提到页面最上面，做成一条独立横条（跟版本条同一视觉层） */
-.group-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  background: #fff;
-  border-radius: 6px;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
-
-  .group-summary-label {
-    font-size: 12px;
-    color: #64748b;
-  }
-
-  .group-summary-hint {
-    font-size: 11px;
-    color: #94a3b8;
-  }
-}
-
 /* ===== 筛选与排序栏 ===== */
 .fact-filters {
   display: flex;

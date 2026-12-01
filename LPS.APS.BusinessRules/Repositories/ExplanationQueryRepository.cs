@@ -10,6 +10,29 @@ namespace LPS.APS.BusinessRules.Repositories;
 /// </summary>
 public class ExplanationQueryRepository : IExplanationQueryRepository
 {
+
+    // ①（11-30 4号位件）：解释列表 WHERE **单源**——列表与 /count 共用同一文本（订单级异常计数「本单异常 N 条 → P08」）。
+    private const string ExpWhere = @"
+WHERE f.PlanVersionId = @PlanVersionId
+    AND (@ObjectType IS NULL OR f.ObjectType = @ObjectType)
+    AND (@OrderId IS NULL OR f.OrderId = @OrderId)
+    AND (@TaskId IS NULL OR f.TaskId = @TaskId)
+    AND (@ReasonCode IS NULL OR f.ReasonCode = @ReasonCode)
+    AND (@Severity IS NULL OR f.Severity = @Severity)
+    -- H1（11-21 4号位件）：发生时间区间=落库时刻 CreatedAt（业务时间在 EvidenceJson 内非统一列，不做）
+    AND (@OccurredFrom IS NULL OR f.CreatedAt >= @OccurredFrom)
+    AND (@OccurredTo IS NULL OR f.CreatedAt <= @OccurredTo)";
+
+    // R3（11-29 4号位件）：对账单 WHERE **单源**——列表与 /count 共用同一文本。
+    private const string ReconWhere = @"
+WHERE PlanVersionId = @PlanVersionId
+    AND JSON_VALUE(EvidenceJson, '$.UnscheduledSource')
+        IN ('UNSCHEDULED_TASK', 'RECONCILIATION_REMAINDER', 'RECONCILIATION_FULLY_SCHEDULED')
+    AND (@ScheduleRunId IS NULL OR ScheduleRunId = @ScheduleRunId)
+    AND (@OrderId IS NULL OR OrderId = @OrderId)
+    AND (@LogicalDemandKey IS NULL OR JSON_VALUE(EvidenceJson, '$.LogicalDemandKey') = @LogicalDemandKey)
+    AND (@UnscheduledSourceFilter IS NULL OR JSON_VALUE(EvidenceJson, '$.UnscheduledSource') = @UnscheduledSourceFilter)";
+
     private readonly DatabaseConnectionManager _connectionManager;
 
     public ExplanationQueryRepository(DatabaseConnectionManager connectionManager)
@@ -67,15 +90,7 @@ SELECT
 FROM ScheduleExplanationFact f
 LEFT JOIN [Order] o ON o.Id = f.OrderId
 LEFT JOIN Material m ON m.Id = TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.MaterialId') AS int)
-WHERE f.PlanVersionId = @PlanVersionId
-    AND (@ObjectType IS NULL OR f.ObjectType = @ObjectType)
-    AND (@OrderId IS NULL OR f.OrderId = @OrderId)
-    AND (@TaskId IS NULL OR f.TaskId = @TaskId)
-    AND (@ReasonCode IS NULL OR f.ReasonCode = @ReasonCode)
-    AND (@Severity IS NULL OR f.Severity = @Severity)
-    -- H1（11-21 4号位件）：发生时间区间=落库时刻 CreatedAt（业务时间在 EvidenceJson 内非统一列，不做）
-    AND (@OccurredFrom IS NULL OR f.CreatedAt >= @OccurredFrom)
-    AND (@OccurredTo IS NULL OR f.CreatedAt <= @OccurredTo)
+" + ExpWhere + @"
 ORDER BY
     CASE f.Severity WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 ELSE 3 END,
     f.ImpactHours DESC,
@@ -188,38 +203,34 @@ ORDER BY COUNT(*) DESC";
     {
         var sql = @"
 SELECT
-    Id,
-    PlanVersionId,
-    ScheduleRunId,
-    OrderId,
-    StageCode,
-    ReasonCode,
-    Severity,
-    JSON_VALUE(EvidenceJson, '$.LogicalDemandKey')                              AS LogicalDemandKey,
-    TRY_CAST(JSON_VALUE(EvidenceJson, '$.MaterialId')          AS int)          AS MaterialId,
-    JSON_VALUE(EvidenceJson, '$.DomainKey')                                     AS DomainKey,
-    TRY_CAST(JSON_VALUE(EvidenceJson, '$.AllocationSequence')  AS int)          AS AllocationSequence,
-    TRY_CAST(JSON_VALUE(EvidenceJson, '$.NetOutputQty')        AS decimal(18,4)) AS NetOutputQty,
-    TRY_CAST(JSON_VALUE(EvidenceJson, '$.ScheduledShareQty')   AS decimal(18,4)) AS ScheduledShareQty,
-    TRY_CAST(JSON_VALUE(EvidenceJson, '$.UnscheduledQty')      AS decimal(18,4)) AS UnscheduledQty,
-    JSON_VALUE(EvidenceJson, '$.UnscheduledSource')                             AS UnscheduledSource,
-    CASE JSON_VALUE(EvidenceJson, '$.OverlapDetected')
+    f.Id,
+    f.PlanVersionId,
+    f.ScheduleRunId,
+    f.OrderId,
+    f.StageCode,
+    f.ReasonCode,
+    f.Severity,
+    JSON_VALUE(f.EvidenceJson, '$.LogicalDemandKey')                            AS LogicalDemandKey,
+    TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.MaterialId')        AS int)          AS MaterialId,
+    JSON_VALUE(f.EvidenceJson, '$.DomainKey')                                   AS DomainKey,
+    TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.AllocationSequence') AS int)         AS AllocationSequence,
+    TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.NetOutputQty')      AS decimal(18,4)) AS NetOutputQty,
+    TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.ScheduledShareQty') AS decimal(18,4)) AS ScheduledShareQty,
+    TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.UnscheduledQty')    AS decimal(18,4)) AS UnscheduledQty,
+    JSON_VALUE(f.EvidenceJson, '$.UnscheduledSource')                           AS UnscheduledSource,
+    CASE JSON_VALUE(f.EvidenceJson, '$.OverlapDetected')
          WHEN 'true'  THEN CAST(1 AS bit) WHEN 'false' THEN CAST(0 AS bit) ELSE NULL END AS OverlapDetected,
-    CASE JSON_VALUE(EvidenceJson, '$.ReasonCodeGap')
+    CASE JSON_VALUE(f.EvidenceJson, '$.ReasonCodeGap')
          WHEN 'true'  THEN CAST(1 AS bit) WHEN 'false' THEN CAST(0 AS bit) ELSE NULL END AS ReasonCodeGap,
-    JSON_VALUE(EvidenceJson, '$.UpstreamReasonCode')                            AS UpstreamReasonCode,
-    CreatedAt
-FROM ScheduleExplanationFact
-WHERE PlanVersionId = @PlanVersionId
-    AND JSON_VALUE(EvidenceJson, '$.UnscheduledSource')
-        IN ('UNSCHEDULED_TASK', 'RECONCILIATION_REMAINDER', 'RECONCILIATION_FULLY_SCHEDULED')
-    AND (@ScheduleRunId IS NULL OR ScheduleRunId = @ScheduleRunId)
-    AND (@OrderId IS NULL OR OrderId = @OrderId)
-    AND (@LogicalDemandKey IS NULL OR JSON_VALUE(EvidenceJson, '$.LogicalDemandKey') = @LogicalDemandKey)
-    AND (@UnscheduledSourceFilter IS NULL OR JSON_VALUE(EvidenceJson, '$.UnscheduledSource') = @UnscheduledSourceFilter)
+    JSON_VALUE(f.EvidenceJson, '$.UpstreamReasonCode')                          AS UpstreamReasonCode,
+    m.MaterialCode                                                              AS MaterialCode,
+    m.MaterialName                                                              AS MaterialName,
+    f.CreatedAt
+FROM ScheduleExplanationFact f
+LEFT JOIN Material m ON m.Id = TRY_CAST(JSON_VALUE(f.EvidenceJson, '$.MaterialId') AS int)" + ReconWhere + @"
 ORDER BY
-    CASE Severity WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 ELSE 3 END,
-    Id   -- tiebreaker：分页确定性（同 QueryAsync 惯例）
+    CASE f.Severity WHEN 'ERROR' THEN 1 WHEN 'WARN' THEN 2 ELSE 3 END,
+    f.Id   -- tiebreaker：分页确定性（同 QueryAsync 惯例）
 OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
         var results = await _connectionManager.QueryAsync<DemandReconciliationRowDto>(
@@ -238,4 +249,60 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
         return results.ToList();
     }
+
+    /// <summary>R3（11-29）：对账单总数——与列表**同一 ReconWhere**（筛选后总数，供「已加载 M / 共 N」）。</summary>
+    public async Task<int> CountDemandReconciliationAsync(
+        int planVersionId,
+        int? scheduleRunId = null,
+        long? orderId = null,
+        string? logicalDemandKey = null,
+        string? unscheduledSource = null,
+        CancellationToken ct = default)
+    {
+        var sql = "SELECT COUNT(*) FROM ScheduleExplanationFact" + ReconWhere;
+        return await _connectionManager.QueryFirstOrDefaultAsync<int>(
+            sql,
+            new
+            {
+                PlanVersionId = planVersionId,
+                ScheduleRunId = scheduleRunId,
+                OrderId = orderId,
+                LogicalDemandKey = logicalDemandKey,
+                UnscheduledSourceFilter = unscheduledSource
+            },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+    }
+
+
+    /// <summary>①（11-30）：解释异常**筛选后总数**（含 orderId）——与列表同一 ExpWhere；PV 域门同 QueryAsync（域外=0）。</summary>
+    public async Task<int> CountAsync(
+        int planVersionId,
+        string? objectType = null,
+        long? orderId = null,
+        long? taskId = null,
+        string? reasonCode = null,
+        string? severity = null,
+        DateTime? occurredFrom = null, DateTime? occurredTo = null,
+        IReadOnlySet<string>? allowedDomains = null,
+        CancellationToken ct = default)
+    {
+        if (!await PvDomainGateAsync(planVersionId, allowedDomains, ct))
+            return 0;
+        var sql = "SELECT COUNT(*) FROM ScheduleExplanationFact f" + ExpWhere;
+        return await _connectionManager.QueryFirstOrDefaultAsync<int>(
+            sql,
+            new
+            {
+                PlanVersionId = planVersionId,
+                ObjectType = objectType,
+                OrderId = orderId,
+                TaskId = taskId,
+                ReasonCode = reasonCode,
+                Severity = severity,
+                OccurredFrom = occurredFrom,
+                OccurredTo = occurredTo
+            },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+    }
+
 }

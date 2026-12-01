@@ -45,4 +45,18 @@ public interface IExplanationQueryRepository
         int skip = 0,
         int take = 100,
         CancellationToken ct = default);
+
+    /// <summary>R3（11-29）：对账单总数（与列表同一 WHERE 单源）。</summary>
+    Task<int> CountDemandReconciliationAsync(
+        int planVersionId, int? scheduleRunId = null, long? orderId = null,
+        string? logicalDemandKey = null, string? unscheduledSource = null,
+        CancellationToken ct = default);
+
+
+    /// <summary>①（11-30）：解释异常筛选后总数（与列表同一 WHERE 单源）。</summary>
+    Task<int> CountAsync(
+        int planVersionId, string? objectType = null, long? orderId = null, long? taskId = null,
+        string? reasonCode = null, string? severity = null, DateTime? occurredFrom = null, DateTime? occurredTo = null,
+        IReadOnlySet<string>? allowedDomains = null, CancellationToken ct = default);
+
 }

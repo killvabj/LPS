@@ -39,6 +39,33 @@ public sealed class OrderListItemDto
     /// 可变属性=两段式富化写入（同 plannedCompletionTime 族）。JSON: execDepartmentCodes</summary>
     public List<string> ExecDepartmentCodes { get; set; } = new();
 
+    // ── 仓库类型分类（Owner 11-29 指令）：Order.SourceMasterID→Master(MasterID).Warehouse→ProcessCode。
+    // FG/WIP 的"物料大分类"显示口径由此替代（materialType 原键保留不动，本组为新增）。──
+    /// <summary>ERP 主数据仓码（Master.Warehouse）。JSON: warehouseCode</summary>
+    public string? WarehouseCode { get; init; }
+    /// <summary>仓属性原值 AC/M/ZP/BP/XC/KS/BS/ST…（ProcessCode.ERPProperty）。JSON: erpProperty</summary>
+    public string? ErpProperty { get; init; }
+    /// <summary>仓角色原值（ProcessCode.WarehouseRole，如 原材料库/现场库/出口库…）。JSON: warehouseRole</summary>
+    public string? WarehouseRole { get; init; }
+    /// <summary>分类显示串：AC→中间库/M→M库/ZP→出口制品库/BP→出口部品库，其余=WarehouseRole；两段皆空=null=未提供。JSON: warehouseCategory</summary>
+    public string? WarehouseCategory { get; init; }
+
+    /// <summary>P02 R4（11-29 4号位件）：品名（Material.MaterialName；已有 JOIN 上多投影一列）。JSON: materialName</summary>
+    public string? MaterialName { get; init; }
+
+    // ── P02 R1（11-29）：行级摘要三组（页级批量聚合写入；R3 两态——事实为零给 0、无该类数据省略键）──
+    /// <summary>供给缺口行数＝该根订单 PSA 行中 DemandQty&gt;AllocatedQty 的行数；PV 无 PSA 批⇒null=未提供。JSON: supplyGapCount</summary>
+    public int? SupplyGapCount { get; set; }
+    /// <summary>供给缺口量＝Σ(DemandQty−AllocatedQty)（仅缺口行）。JSON: supplyGapQty</summary>
+    public decimal? SupplyGapQty { get; set; }
+    // ⚠supplyLateCount 不出键（=未提供）：PSA.ETA 本 PV 全空（0/99,564）、需求需用日全库无源（D05-03/11-23 无源登记）——不以他值顶替。
+    /// <summary>Stage 数＝该订单物料生效 RoutingStage 阶段集去重数；无路由行⇒null=未提供（550/3,513 料实证）。JSON: stageCount</summary>
+    public int? StageCount { get; set; }
+    /// <summary>已排 Stage 数＝该订单 Task.StageCode 去重数（无 Task⇒0=事实）。JSON: scheduledStageCount</summary>
+    public int? ScheduledStageCount { get; set; }
+    /// <summary>未排 Stage 数＝路由阶段集与已排集之差集大小；stageCount null⇒null。JSON: unscheduledStageCount</summary>
+    public int? UnscheduledStageCount { get; set; }
+
     /// <summary>客户名称（v24 有值率 59.9%；缺失源于 ERP 源头未带）。JSON: customerName</summary>
     public string? CustomerName { get; init; }
 
@@ -211,7 +238,12 @@ public sealed class OrderFacetsDto
     public List<OrderFacetItemDto> DelayStatuses { get; init; } = new();
     /// <summary>计划派生桶：ON_TRACK/DELAYED/UNSCHEDULED（UNSCHEDULED=列表缺键行的筛选名，响应永不自称该值）。</summary>
     public List<OrderFacetItemDto> RiskLevels { get; init; } = new();
-}
+
+
+    /// <summary>R3（11-29 4号位件）：订单类型候选（值为原始 PRODUCTION_INSTRUCTION/SALES_ORDER）。JSON: orderTypes</summary>
+    public List<OrderFacetItemDto> OrderTypes { get; init; } = new();
+    /// <summary>R3：仓库类型候选——**只给显示串**（现场库/追加工现场库/出口制品库…；与 warehouseCategory 筛参同一命名空间）。JSON: warehouseCategories</summary>
+    public List<OrderFacetItemDto> WarehouseCategories { get; init; } = new();}
 
 /// <summary>facets 单值项。</summary>
 public sealed class OrderFacetItemDto

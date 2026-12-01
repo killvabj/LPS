@@ -320,7 +320,6 @@ internal class PhaseTwoInitialScheduler
         }
 
         var cu = request.PlanningStart;
-        int? lastFactory = null;   // 2026-11-27：LT-only 段继承上一段已认证厂（见 TryAdvanceByWorkHours）
         var ltFacts = request.StageLeadTimes
             .Where(f => f.MaterialId == demand.MaterialId)
             .ToDictionary(f => f.StageCode, f => f, StringComparer.Ordinal);
@@ -334,7 +333,8 @@ internal class PhaseTwoInitialScheduler
 
             if (!StageTimingNodeBuilder.TryAdvanceByWorkHoursWithFactory(
                     request, demand, step.StageCode, cu, lt.LeadTimeHours, out var cuEnd, out var workReason,
-                    out var usedFactory, lt.IsLeadTimeOnly, inheritedFactoryId: lastFactory))
+                    out var usedFactory, lt.IsLeadTimeOnly,
+                    stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
             {
                 return $"［分因：无Routing Stage `{step.StageCode}` **无合法 WORK 窗口**"
                      + (string.IsNullOrWhiteSpace(workReason) ? string.Empty : $"（{workReason}）")
@@ -342,7 +342,6 @@ internal class PhaseTwoInitialScheduler
             }
 
             cu = cuEnd;
-            lastFactory = usedFactory;
         }
 
         // 走到这里说明各门禁都过 —— 理论不可达（调用点只在 `IsRoutelessTimingOnly` 返回 false 时进入）。
@@ -420,7 +419,6 @@ internal class PhaseTwoInitialScheduler
         //    禁止假 Task/假时间」）。此处用与 Phase5 **同一函数** `TryAdvanceByWorkHours` 预演，
         //    保证"放行"与"真的能产出 StageTiming 段"是同一条判据 —— 否则会出现"既未排、也无时间"的静默丢失。
         var cu = request.PlanningStart;
-        int? lastFactory = null;   // 2026-11-27：LT-only 段继承上一段已认证厂（见 TryAdvanceByWorkHours）
         var ltFacts = request.StageLeadTimes
             .Where(f => f.MaterialId == demand.MaterialId)
             .ToDictionary(f => f.StageCode, f => f, StringComparer.Ordinal);
@@ -434,14 +432,14 @@ internal class PhaseTwoInitialScheduler
 
             if (!StageTimingNodeBuilder.TryAdvanceByWorkHoursWithFactory(
                     request, demand, step.StageCode, cu, lt.LeadTimeHours, out var cuEnd, out _,
-                    out var usedFactory, lt.IsLeadTimeOnly, inheritedFactoryId: lastFactory))
+                    out var usedFactory, lt.IsLeadTimeOnly,
+                    stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
             {
                 // WORK 窗口不足 / 无部门上下文 / 无日历 ⇒ 本需求仍按未排（不假设 7×24、不假造时间）
                 return false;
             }
 
             cu = cuEnd;
-            lastFactory = usedFactory;
         }
 
         return true;
@@ -1468,6 +1466,18 @@ internal class PhaseTwoInitialScheduler
                 leadTimeOnlyCompletion, demandLandedNet: demandLandedNet, missingByQuantity: missingByQuantity,
                 parentNetOutputQty: demand.NetOutputQty);
 
+            // 2026-11-30 诊断探针（APS_CHAIN_TRACE_DEMANDS 白名单；未设环境变量 ⇒ 恒 false，零开销）：
+            //   跨物料下界「算出来」这一刻的值 + 子件表规模 + 是否判缺料 —— 用于定位 DEPORD
+            //   （下游开工早于上游完工）是「下界算出即错」还是「下界对了但排程没采用」。
+            if (ChainTrace.IsTarget(demand.LogicalDemandKey))
+            {
+                constraints.CrossMaterialParentToChildren.TryGetValue(demand.LogicalDemandKey, out var traceChildren);
+                ChainTrace.Write(demand.LogicalDemandKey, null, "P2", "-", demand.StartStageCode,
+                    "FLOOR", a: $"children={traceChildren?.Count ?? 0}",
+                    b: ChainTrace.T(dynamicMaterialFloor),
+                    note: $"childUnavailable={childUnavailable};leadTimeOnlyCount={leadTimeOnlyCompletion?.Count ?? 0};reqAvailable={ChainTrace.T(demand.RequiredAvailableTime)}");
+            }
+
             if (childUnavailable)
             {
                 // ── 归因观测（见循环上方 2026-11-02 注释）：只改报文文案，**不动任何判定** ──
@@ -2313,6 +2323,35 @@ internal class PhaseTwoInitialScheduler
 
             // 块3/块4：登记本需求完成时间（所有批所有工序 Task 的最晚 End），供父件取动态物料下界。
             var demandCompletionTime = demandTasksAll.Max(t => t.PlannedEndTime);
+
+            // ── 2026-11-30 诊断（`APS_P2_DEMAND_DUMP=<path>`；未设 ⇒ 零开销）──
+            //   目的：DEPORD 定位 —— 查清「合批落定的 Task 不计入 NewTasks」是否导致
+            //   `demandCompletion` 少算完工时间，以及 ApplyMergedTargets 刚写的更晚值
+            //   是否被下面这行无条件赋值覆盖。纯观测，不改任何判定。
+            if (DemandDumpPath is not null)
+            {
+                var prevEnd = demandCompletion.TryGetValue(demand.LogicalDemandKey, out var pe) ? pe : DateTime.MinValue;
+                var merged = outcome.MergedTargets is { Count: > 0 }
+                    ? string.Join(";", outcome.MergedTargets.Select(m =>
+                        $"{m.DemandKey}:{m.End:yyyy-MM-dd HH:mm:ss}"))
+                    : "-";
+                try
+                {
+                    System.IO.File.AppendAllText(DemandDumpPath, string.Concat(
+                        demand.LogicalDemandKey, "\t",
+                        demandTasksAll.Count.ToString(), "\t",
+                        demandCompletionTime.ToString("yyyy-MM-dd HH:mm:ss"), "\t",
+                        merged, "\t",
+                        prevEnd.ToString("yyyy-MM-dd HH:mm:ss"), "\t",
+                        (prevEnd > demandCompletionTime ? "WOULD_SHRINK" : "ok"),
+                        Environment.NewLine));
+                }
+                catch
+                {
+                    // 诊断自身故障不得影响求解
+                }
+            }
+
             demandCompletion[demand.LogicalDemandKey] = demandCompletionTime;
             demandLandedNet[demand.LogicalDemandKey] = demand.NetOutputQty;
 
@@ -2362,6 +2401,15 @@ internal class PhaseTwoInitialScheduler
     /// </summary>
     private static readonly string? FloorTracePath =
         Environment.GetEnvironmentVariable("APS_PHASE5_FLOOR_TRACE");
+
+    /// <summary>
+    /// 逐需求合批/完工登记轨迹（`APS_P2_DEMAND_DUMP=&lt;path&gt;`，未设 ⇒ null、零开销）。
+    /// 列：<c>key / newTasks数 / NewTasks最晚完工 / MergedTargets / 写入前字典值 / 标志</c>；
+    /// 标志 <c>WOULD_SHRINK</c> = 本次赋值会把 ApplyMergedTargets 刚写的更晚值改小（记账失效嫌疑）。
+    /// 纯观测：写不出去一律吞掉，绝不干扰求解。
+    /// </summary>
+    private static readonly string? DemandDumpPath =
+        Environment.GetEnvironmentVariable("APS_P2_DEMAND_DUMP");
 
     internal static void TraceCrossMaterialFloor(
         string tag,
@@ -5541,6 +5589,12 @@ internal class PhaseTwoInitialScheduler
             TimeSpan bestProcessDuration = default;
             SetupOptimizer.SetupResolution bestSetupResolution = default;
             var hasBest = false;
+            // 2026-11-29（0号位 r14511 审核 §六 / G3 裁决）：**按期最优先**。
+            //   Eligibility.Priority / 显式偏好 / 锚点都是 L4 软偏好，**不是跨层硬墙**；
+            //   若高偏好资源要很久才有空、低偏好资源今天能按期 ⇒ 必须选后者（模型 E1）。
+            var dueBound = constraints.EffectiveDueJudgementBound(demand);
+            var bestOnTime = false;      // 当前胜者是否按期
+            var bestExplicit = false;    // 当前胜者是否显式偏好/锚点（仅用于同为按期时的次序）
 
             // NotAnchor 的锚点「排最后」= **不主动挤占** ⇒ 它连「同层最早完成」也不参与竞争，
             //   只在其它资源**全部**排不进时兜底（与 `ApplyBottleneckOrdering` 把锚点移到末位同向；
@@ -5556,12 +5610,6 @@ internal class PhaseTwoInitialScheduler
             foreach (var resourceId in eligibleResources)
             {
                 var tier = TierOf(resourceId);
-
-                // 跨层早退：更差的层永远赢不了已选中的层 ⇒ 不找槽（无副作用、不增加计时）。
-                if (hasBest && tier > bestTier!.Value)
-                {
-                    continue;
-                }
 
                 // P0-04修复：Duration = StandardDuration × PlannedProcessQty ÷ CapacityFactor
                 // 第4轮Setup修复：加上SetupTime占用资源时间轴
@@ -5620,16 +5668,36 @@ internal class PhaseTwoInitialScheduler
                     continue;
                 }
 
-                // 显式排序（需求级 Preferred/Fallback、无条件锚点）：命中即胜出，与改造前逐字一致。
-                // 另：没有 Priority 事实时整条工序回落到 first-fit（见 tieringAvailable 注释）。
-                var takeImmediately = !tieringAvailable
-                    || (explicitlyRanked is not null && explicitlyRanked.Contains(resourceId));
+                var candidateExplicit = explicitlyRanked is not null && explicitlyRanked.Contains(resourceId);
+                var candidateOnTime = dueBound == DateTime.MaxValue || occSlotCandidate.End <= dueBound;
 
-                // 同层比较：更早的层优先；同层取完成更早者；同刻保留先出现的候选（稳定）。
-                if (!takeImmediately
-                    && hasBest
-                    && (tier > bestTier!.Value
-                        || (tier == bestTier.Value && occSlotCandidate.End >= bestOccSlot.End)))
+                // 评分次序（G3：按期最优先；Priority/显式偏好降为 L4 次键）：
+                //   ① 按期 > 不按期；
+                //   ② 同为按期：显式偏好/锚点 > 普通；再按 Priority 层；再按完成更早；同刻保留先出现者；
+                //   ③ 都不按期：完成更早优先；同刻再按显式偏好、Priority 层。
+                var take = false;
+                if (!hasBest)
+                {
+                    take = true;
+                }
+                else if (candidateOnTime != bestOnTime)
+                {
+                    take = candidateOnTime;
+                }
+                else if (candidateOnTime)
+                {
+                    if (candidateExplicit != bestExplicit) take = candidateExplicit;
+                    else if (tier != bestTier!.Value) take = tier < bestTier.Value;
+                    else take = occSlotCandidate.End < bestOccSlot.End;
+                }
+                else
+                {
+                    if (occSlotCandidate.End != bestOccSlot.End) take = occSlotCandidate.End < bestOccSlot.End;
+                    else if (candidateExplicit != bestExplicit) take = candidateExplicit;
+                    else take = tier < bestTier!.Value;
+                }
+
+                if (!take)
                 {
                     continue;
                 }
@@ -5641,10 +5709,12 @@ internal class PhaseTwoInitialScheduler
                 bestSetupResolution = setupResolutionCandidate;
                 bestAdjustedDuration = adjustedDuration;
                 bestProcessDuration = processDuration;
+                bestOnTime = candidateOnTime;
+                bestExplicit = candidateExplicit;
                 hasBest = true;
 
-                // 已到下界 ⇒ 不可能再有更早完成（Setup ≥ 0、工时 ≥ 最短），直接收束。
-                if (takeImmediately || occSlotCandidate.End <= earliestStart + minProcessDuration)
+                // 已到下界且按期 ⇒ 不可能再有更早的按期完成，直接收束。
+                if (candidateOnTime && occSlotCandidate.End <= earliestStart + minProcessDuration)
                 {
                     break;
                 }
@@ -5660,6 +5730,8 @@ internal class PhaseTwoInitialScheduler
                 bestSetupResolution = deferredSetupResolution;
                 bestAdjustedDuration = deferredAdjustedDuration;
                 bestProcessDuration = deferredProcessDuration;
+                bestOnTime = dueBound == DateTime.MaxValue || deferredOccSlot.End <= dueBound;
+                bestExplicit = false;
                 hasBest = true;
             }
 

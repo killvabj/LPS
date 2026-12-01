@@ -182,4 +182,88 @@ public class AllocationShareInvariantTests
 
         ex.Message.Should().Contain("未排量无法归属到Allocation");
     }
+
+    // ── E-12「仅计时」需求单列（1号位 2026-11-29 §二 四条判据）────────────────────────
+
+    private static DemandCompletionFact TimingOnlyCompletion(string key, long alloc, DateTime? completion = null,
+        bool withSegments = true) => new()
+    {
+        LogicalDemandKey = key,
+        MaterialId = 1,
+        AllocationSequence = alloc,
+        CompletionTime = completion ?? new DateTime(2026, 11, 29, 12, 0, 0),
+        AvailableTime = completion ?? new DateTime(2026, 11, 29, 12, 0, 0),
+        StageTimings = withSegments
+            ? new[]
+            {
+                new StageTimingSegmentFact
+                {
+                    StageCode = "CN_MACH",
+                    MatchLevel = "DEPT_EXACT",
+                    StartTime = new DateTime(2026, 11, 29, 8, 0, 0),
+                    EndTime = new DateTime(2026, 11, 29, 12, 0, 0)
+                }
+            }
+            : Array.Empty<StageTimingSegmentFact>()
+    };
+
+    [Fact]
+    public void 仅计时需求_有完成事实_无Task_无未排_有StageTimings_不判Inv2违例()
+    {
+        var solve = new DomainSolveResult
+        {
+            AllocationShares = new[]
+            {
+                new AllocationTaskShare { FinalDraftId = "D1", AllocationSequence = 1, ComponentQty = 10m }
+            },
+            DemandCompletions = new[] { TimingOnlyCompletion("K2", 2) }
+        };
+
+        var voucher = Voucher(Demand("K1", 1, 10m), Demand("K2", 2, 10m));
+        var map = new Dictionary<string, long> { ["D1"] = 100 };
+
+        BuildOrchestrator()
+            .Invoking(o => o.ValidateAllocationShareInvariants(solve, voucher, map))
+            .Should().NotThrow("「仅计时」需求的净量按需求单列，不参与 S+U=Q 闭合");
+    }
+
+    [Fact]
+    public void 仅计时判据第4条缺失_StageTimings为空_必须仍判Inv2违例()
+    {
+        var solve = new DomainSolveResult
+        {
+            AllocationShares = new[]
+            {
+                new AllocationTaskShare { FinalDraftId = "D1", AllocationSequence = 1, ComponentQty = 10m }
+            },
+            DemandCompletions = new[] { TimingOnlyCompletion("K2", 2, withSegments: false) }
+        };
+
+        var voucher = Voucher(Demand("K1", 1, 10m), Demand("K2", 2, 10m));
+        var map = new Dictionary<string, long> { ["D1"] = 100 };
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => BuildOrchestrator().ValidateAllocationShareInvariants(solve, voucher, map));
+        ex.Message.Should().Contain("seq=2", "三者皆无且 Timing 也空 = 静默丢失，必须追溯");
+    }
+
+    [Fact]
+    public void 仅计时判据第4条缺失_完成时间为空_必须仍判Inv2违例()
+    {
+        var solve = new DomainSolveResult
+        {
+            AllocationShares = new[]
+            {
+                new AllocationTaskShare { FinalDraftId = "D1", AllocationSequence = 1, ComponentQty = 10m }
+            },
+            DemandCompletions = new[] { TimingOnlyCompletion("K2", 2, completion: default(DateTime)) }
+        };
+
+        var voucher = Voucher(Demand("K1", 1, 10m), Demand("K2", 2, 10m));
+        var map = new Dictionary<string, long> { ["D1"] = 100 };
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => BuildOrchestrator().ValidateAllocationShareInvariants(solve, voucher, map));
+        ex.Message.Should().Contain("seq=2");
+    }
 }

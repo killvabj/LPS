@@ -58,6 +58,84 @@
  *   · `/aps/explanation` 追加角色门控 `['aps.planner','aps.admin.system']`——
  *     车间计划员拿到 `aps.plan.run`（场景7～9 发起端点码）后，仅靠权限码会把它放进 P08；
  *     稿 §9 勾稽写明 P08 = PMC＋管理员 ⇒ 角色与权限码 AND，双保险。
+ *
+ * 2026-11-24：`/aps/run`（P10 运行与版本管理）**改挂权限码 `aps.admin.run`**（H1 甲案第②步）。
+ *   依据：0号位 2026-11-21 裁决 G-01 + 3号位 2026-11-23 落码（权限行 id=87，已部署）
+ *   + 4号位 2026-11-24 覆盖式 PUT 绑定到 `aps.admin.system`（45 → 46 码）。
+ *   ⇒ 原 `apsRequiredRoles: ['aps.admin.system']` 撤除（角色字段按 H1 甲案「届时角色字段可退」）。
+ *     全库当前仅 `aps.admin.system` 持该码 ⇒ 实际可进范围与改前完全一致（不放大）。
+ *   ⚠️ 改判后**须重新登录**：权限码随会话下发，旧会话里没有该码 ⇒ P10 入口与「人工恢复」按钮不显示。
+ *
+ * 2026-11-21：新增 **`/aps/order-detail`（P03 订单独立详情）**（依据
+ *   APS_V1_P01-P13_全页面业务设计统一收口核对稿_v0.2_20261114_四项审核修订版.md §4 **P03**）：
+ *   · 稿要求 P03 是**独立工作空间**（独立路由 + 独立页面），不再以 P02 内抽屉形态存在；
+ *   · `hidden:true` ⇒ **不进侧边栏**（P03 是从 P02 行 / P07 行 / P08 深链进入的工作空间，不是菜单项）；
+ *     静态路由表不过滤 hidden ⇒ 敲 URL / 老书签仍可打开；
+ *   · 权限码 `aps.plan.view`，与 P04（/aps/gantt）一致（稿 §4 P03「查询服务对象与P04一致」）；
+ *   · **零新端点**：本页只调 `GET /api/order-query/{orderId}/tree`
+ *     （5号位 2026-11-16 矩阵 §二 B4「P03 独立详情 = 同 B3 端点」）。
+ *
+ * 2026-11-25：`/aps/procurement`（采购协同）**追加角色白名单**（依据
+ *   APS_V1_P01-P13_业务故事线_分角色讲解与操作手册初版_v0.1_20261121.md §7.7
+ *   「使用者：采购担当主用，PMC 只读」）：
+ *   · 此前只挂 `aps.plan.view`，而班组（`aps.supervisor.teamlead`）等生产侧角色**也持该码** ⇒ 能进本页，
+ *     看到「供应商承诺到货时间 / 未落实缺口」等**采购侧责任域**数据 ⇒ 易误判为班组/生产责任。
+ *   · 加 `apsRequiredRoles: ['aps.planner','aps.admin.system','aps.coordinator.material']`（与 /aps/manual-eta 同一写法，
+ *     角色与权限码 **AND**）：PMC 只读、采购担当主用、管理员全权；班组/采购侧其它角色不再进本页。
+ *   · ⚠️ 已知后果：`aps.viewer.management`（管理层查看）与 `aps.admin.aps` 也持 `aps.plan.view`，
+ *     按手册口径同样不再进本页；若业务要放开，在该 meta 加角色码即可。
+ *   · ⚠️ 菜单**不按权限过滤**（本文件头注），侧边栏仍会列出「采购协同」⇒ 越权者点进去吃 /403（既有行为，未改）。
+ *
+ * 2026-11-25：`/aps/gantt`（甘特图/资源计划）**追加角色白名单**（依据同手册 §2 角色链 + §7.4 / §7.5）：
+ *   · 手册 §2「采购担当：采购协同→P07→必要时P03」**不含 P04/P05**；§7.4 P04 使用者 =「PMC与生产管理获权角色」、
+ *     §7.5 P05 使用者 =「计划员/班组长/员工/管理者获权」⇒ 采购担当不该进本页。
+ *   · 此前只挂 `aps.plan.view`，而 `aps.coordinator.material`（采购担当）正持该码 ⇒ 能进本页；
+ *     页内「甘特图/资源负荷/MES 衔接」三个页签虽已按角色关掉，但仍剩「任务清单」P05 ⇒ 本次把**整个入口**挡掉。
+ *   · 加 `apsRequiredRoles`（与 /aps/procurement / /aps/manual-eta 同一写法，角色与权限码 **AND**）：
+ *     admin.system / admin.aps / planner / supervisor.workshop / supervisor.teamlead / operator.production / viewer.management。
+ *   · ⚠️ 白名单是**闭合集合**：班组长、员工是**用户自建**角色码，工厂换码自建角色时必须把新码补进来。
+ *   · ⚠️ 总览 `/aps/overview` **不动**：手册 §7.1 P01「使用者：所有获权用户」⇒ 采购担当看总览合规。
+ *
+ * 2026-11-25：**按用户给定的「角色 ↔ 页面」对照表**收口侧边栏菜单可见性（本次唯一依据，优先于 v0.2 稿）：
+ *   用户表（页面 ↔ 角色链）：
+ *     Domain PMC            P01→P02→P03→P07/采购协同→P08→P09
+ *     生产部门计划员（车间）  P05→P04→P06→P12→P11→P09
+ *     生产部门班组长         P05→P06→P04→P11
+ *     生产部门员工           P05→必要P06
+ *     采购担当               采购协同→P07→必要时P03
+ *   · 落地口径（三条，避免过度收口）：
+ *     ① **只改清单里的页面**（P01～P12 + 采购协同）—— 清单外的页面（审计日志 / 治理三族 / 资源日历 等）保持现状；
+ *     ② **五个业务角色按表**；表里没给链的角色（admin.system / admin.aps / viewer.management）保持现状可见；
+ *     ③ 角色与权限码仍是 **AND**（见 guard.ts）⇒ 车间计划员要进 P09 插单评估，
+ *        还须给 `aps.supervisor.workshop` 补 `aps.ctp.evaluate` 权限码。
+ *   · 逐页改动：
+ *     P01 /aps/overview      加角色白名单（只剩 PMC 链 + 三个未给链的角色）
+ *     P02 /aps/order         加角色白名单（同上）
+ *     P03 /aps/order-detail  加角色白名单（PMC 链 + 采购担当「必要时P03」）
+ *     P04/P05/P06/P11/P12 /aps/gantt  **移出 aps.planner（PMC 链不含这四页）**
+ *     P07 /aps/pegging-trace 加角色白名单（PMC 链 + 采购担当链）
+ *     P09 /aps/ctp + /aps/candidate 加角色白名单（PMC 链 + 车间计划员链）
+ *     生产指示位置 /aps/pi   本页不在清单里 ⇒ 维持现状，但按用户「车间计划员 需求与供给下的菜单都不用看到」
+ *                            把三个生产侧业务角色挡出本页
+ *   · ⚠️ 与 v0.2 稿 §3 角色表的差异（本次以用户表为准，若要回退加回角色码即可）：
+ *     PMC 失去 P04 甘特/P05 清单/P06 详情/P12 负荷/P11 MES 衔接；车间计划员与班组长失去 P02/P03。
+ *
+ * 2026-11-26：**Domain PMC（`aps.planner`）加回 `/aps/gantt`（P04 甘特 / P11 MES 衔接 / P12 资源负荷）**
+ *   （依据：用户 2026-11-26 口头指令「让 Domain PMC 也看到 P11(任务列表) P12(资源负荷页签) P04(甘特图)」）：
+ *   · 11-25 按用户「角色 ↔ 页面」对照表把 `aps.planner` 从本页白名单移出（PMC 链不含 P04/P05/P06/P11/P12），
+ *     本次**按同一批用户指示加回** ⇒ 该路由 `apsRequiredRoles` 加 `'aps.planner'`（角色与权限码仍 **AND**）。
+ *   · 页面内三个页签的可见角色白名单（`Gantt.vue` 的 `GANTT_VIEW_ROLES` / `LOAD_VIEW_ROLES` / `MES_VIEW_ROLES`）
+ *     **本就含 `'aps.planner'`** ⇒ 本路由放开 ⇒ P04 甘特图 / P12 资源负荷 / P11 MES 衔接三个页签同时可见；
+ *     「任务清单」P05 本就无角色门控 ⇒ 一并可见。**页签判据未改，仍不碰权限码。**
+ *   · ⚠️ 权限侧核实（11-26 dev `https://localhost:7044`，账号 `pmc`）：角色 `aps.planner` 持 10 个权限码，
+ *     其中 `aps.plan.view`（P04 甘特 / P12 负荷读面）与 `aps.mes.view`（P11 MES 衔接读面）**都在**；
+ *     四个端点对 pmc 实测均 **200**（gantt / resource-load / mes/status / tasks）⇒ 不存在「看得见页签却 403」。
+ *
+ * 2026-11-25：更正 `/aps/procurement` 路由注释里 A11 三列的**归因**（**页面与路由行为零改动**）
+ *   （依据 5号位-2026-11-25-复函4号位-PC1PL5两前置明示_连接键存在系采样毛刺_344of345与485同物料对_A9可用时间列系写入缺口非漏投影_乙prime可落-给4号位抄3号位0号位.md）：
+ *   - 「后端缺源」改「**来源未落实**」：关联根订单的**连接键存在**（单号[+物料]，无行级）、一 PO 多根订单；
+ *     最早需用日＝全库无需求日期列；晚到＝需求侧无源（供给侧可判）。
+ *   - 仍显「未提供」、仍不造「统一需用日」⇒ **三格行为不变**（PC1 裁定权归 3号位）。
  */
 
 const Layout = () => import('@/layout/Layout.vue')
@@ -93,7 +171,17 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           stage: 'A',
           acceptance: 'U01 / U02 / U07',
           // 第三波 RBAC：只读页 - 需持有 aps.plan.view 权限码（5 角色均持有，全员放行）
-          apsRequiredPermissions: ['aps.plan.view']
+          apsRequiredPermissions: ['aps.plan.view'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P01 排产总览只服务 **Domain PMC** 链
+          //   （Domain PMC：P01→P02→P03→P07/采购协同→P08→P09）
+          //   ⇒ 车间计划员 / 班组长 / 员工 / 采购担当 链里都没有 P01 ⇒ 不进本页。
+          //   未在对照表给出链的角色（admin.system / admin.aps / viewer.management）保持现状可见。
+          apsRequiredRoles: [
+            'aps.planner',
+            'aps.admin.aps',
+            'aps.admin.system',
+            'aps.viewer.management'
+          ]
         }
       },
 
@@ -110,7 +198,42 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           stage: 'A',
           acceptance: 'U01 / U06 / U14',
           // 第三波 RBAC：只读页 - 需持有 aps.plan.view
-          apsRequiredPermissions: ['aps.plan.view']
+          apsRequiredPermissions: ['aps.plan.view'],
+          // 2026-11-25：加**角色白名单** —— 采购担当不进本页。
+          //   依据手册 §2 角色链「采购担当：采购协同→P07→必要时P03」**不含 P04/P05**，
+          //   §7.4 P04 使用者 = 「PMC与生产管理获权角色」、§7.5 P05 使用者 = 「计划员/班组长/员工/管理者获权」。
+          //   ⇒ 此前只挂 aps.plan.view，而 aps.coordinator.material 正好持该码 ⇒ 采购担当能进甘特页
+          //     （页内三个页签已按角色关掉，只剩「任务清单」P05，但那格也不该给采购担当）。
+          //   白名单（顺序与 scripts/verify-rbac.mjs 的 ROUTES 表逐字一致，源一致性守卫会比对）：
+          //     aps.admin.system         系统管理员
+          //     aps.admin.aps            工厂参数维护员（获权结果页面）
+          //     aps.supervisor.workshop  生产部门计划员 / 车间计划员
+          //     aps.supervisor.teamlead  生产部门班组长（用户自建角色码）
+          //     aps.operator.production  生产部门员工（用户自建角色码）
+          //     aps.viewer.management    部门管理者 / 统计人员
+          //   ⚠️ 白名单是**闭合集合**：没列进去的角色码一律进不来。班组长 / 员工是**用户自建**角色码，
+          //     工厂里换码自建角色时必须把新码补进来。
+          //   ⚠️ aps.service.api 不在列：它 0 权限码，本来就进不来任何 plan.view 页。
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：**移出 aps.planner（Domain PMC）**
+          //   —— 用户给的 Domain PMC 链是「P01→P02→P03→P07/采购协同→P08→P09」，
+          //   **不含 P04 甘特 / P05 任务清单 / P06 任务详情 / P12 资源负荷**；
+          //   这四者同属 /aps/gantt 一条路由 ⇒ 挡掉本页即挡掉这四个页签。
+          //   ⚠️ 与 v0.2 稿 §角色能力表「P04 服务对象 = 部门计划员、班组长、PMC」口径**不一致**，
+          //     本次以用户 2026-11-25 给定的对照表为准；若要保留 PMC 看甘特，把 'aps.planner' 加回来即可。
+          // 2026-11-26（用户 11-26 口头指令）：**把 'aps.planner'（Domain PMC）加回来** ——
+          //   PMC 也要看 P04 甘特图 / P11 / P12 资源负荷。页面内三个页签的可见角色白名单
+          //   （Gantt.vue 的 GANTT_VIEW_ROLES / LOAD_VIEW_ROLES / MES_VIEW_ROLES）本就含 'aps.planner'
+          //   ⇒ 本路由放开即三个页签同时可见（页签判据不改权限码）。
+          //   ⚠️ 权限码仍是 AND：PMC 持 aps.plan.view（甘特/负荷）与 aps.mes.view（MES 衔接），
+          //     11-26 dev 实测四个端点（P04 gantt / P12 resource-load / P11 mes/status / P05 tasks）对 pmc 均 200。
+          apsRequiredRoles: [
+            'aps.admin.system',
+            'aps.admin.aps',
+            'aps.planner',
+            'aps.supervisor.workshop',
+            'aps.supervisor.teamlead',
+            'aps.operator.production',
+            'aps.viewer.management']
         }
       },
 
@@ -188,7 +311,52 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           stage: 'A',
           acceptance: 'U03 / U04 / U05',
           // 第三波 RBAC：只读页 - 需持有 aps.plan.view
-          apsRequiredPermissions: ['aps.plan.view']
+          apsRequiredPermissions: ['aps.plan.view'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P02 订单交付总览只服务 **Domain PMC** 链
+          //   ⇒ 车间计划员 / 班组长 / 员工 / 采购担当 链里没有 P02 ⇒ 不进本页。
+          apsRequiredRoles: [
+            'aps.planner',
+            'aps.admin.aps',
+            'aps.admin.system',
+            'aps.viewer.management'
+          ]
+        }
+      },
+      /* P03 订单独立详情 —— **不进侧边栏**（hidden），只从 P02 行 / P07 行 / P08 深链进入。
+       *
+       * 2026-11-21：新建（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P03
+       *   「订单独立详情【确认】」）：
+       *   · 稿要求 P03 是**独立工作空间**（更大空间 + 深层节点检索 + 分享稳定链接 +
+       *     返回上一个 P02 筛选位置）⇒ 独立路由 + 独立页面，**不再塞在 P02 抽屉里**。
+       *   · 稿要求「与 P02 原页展开使用**同一树、同一数据和同一正式PV**」⇒ 本页只调
+       *     `GET /api/order-query/{orderId}/tree`（5号位 2026-11-16 矩阵 §二 B4
+       *     「P03 独立详情 = 同 B3 端点，零新端点」），**不建第二套计算**。
+       *   · 稿要求「查询服务对象与 P04 一致」⇒ 权限码与 P04（/aps/gantt）同为 `aps.plan.view`。
+       *   · `hidden:true` 只影响菜单渲染（useRenderMenuItem.tsx:19 过滤），
+       *     静态路由表不过滤 ⇒ 敲 URL / 老书签仍可打开（与 /aps/setup/exact 同理）。
+       */
+      {
+        path: '/aps/order-detail',
+        component: () => import('@/views/Aps/OrderDetail.vue'),
+        name: 'ApsOrderDetail',
+        meta: {
+          title: '订单独立详情',
+          icon: 'vi-mdi:file-tree',
+          hidden: true,
+          noCache: true,
+          stage: 'A',
+          acceptance: 'P03',
+          // 第三波 RBAC：只读页 - 需持有 aps.plan.view（与 P04 /aps/gantt 一致）
+          apsRequiredPermissions: ['aps.plan.view'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P03 只在 **Domain PMC** 链
+          //   与 **采购担当** 链（「采购协同→P07→必要时P03」）里出现 ⇒ 这两个角色可进。
+          apsRequiredRoles: [
+            'aps.planner',
+            'aps.coordinator.material',
+            'aps.admin.aps',
+            'aps.admin.system',
+            'aps.viewer.management'
+          ]
         }
       },
       {
@@ -226,7 +394,20 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           stage: 'D',
           acceptance: 'U16',
           // 第三波 RBAC：只读页 - 需持有 aps.plan.view
-          apsRequiredPermissions: ['aps.plan.view']
+          apsRequiredPermissions: ['aps.plan.view'],
+          // ⚠️ 2026-11-25 更正（用户给定的「角色 ↔ 页面」对照表）：
+          //   本页是「生产指示位置」，**不是** P11 MES衔接 —— P11 是 /aps/gantt 页内的「MES 衔接」页签
+          //   （v0.2 稿 §4 P12「复用 /aps/gantt 资源负荷页签」同理），本页不在用户给的 P01～P12 清单里。
+          //   ⇒ 按「未在清单里的页面保持现状」处理：只按用户 2026-11-25「生产部门计划员 需求与供给下的
+          //     菜单都不用看到」，把三个生产侧业务角色（计划员 / 班组长 / 员工）挡在本页之外；
+          //     Domain PMC / 采购担当 / 管理层 / 管理员 维持现状可见。
+          apsRequiredRoles: [
+            'aps.planner',
+            'aps.coordinator.material',
+            'aps.admin.aps',
+            'aps.admin.system',
+            'aps.viewer.management'
+          ]
         }
       },
       {
@@ -241,7 +422,17 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           stage: 'D',
           acceptance: '06 §7.2 / 09 §六 / 13 §七 Supply-Pegging追溯',
           // 后端 `PeggingTraceController` 的 Policy 同为 PermissionCodes.PlanView
-          apsRequiredPermissions: ['aps.plan.view']
+          apsRequiredPermissions: ['aps.plan.view'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P07 供给追溯 只在
+          //   「Domain PMC P01→P02→P03→P07/采购协同→P08→P09」与「采购担当 采购协同→P07→必要时P03」两条链里
+          //   ⇒ 生产部门三角色按链不进本页。
+          apsRequiredRoles: [
+            'aps.planner',
+            'aps.coordinator.material',
+            'aps.admin.aps',
+            'aps.admin.system',
+            'aps.viewer.management'
+          ]
         }
       },
       {
@@ -249,7 +440,9 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
          * 5号位 2026-11-16《P01～P13＋采购协同 页面—接口实施矩阵 v0.1》A9/A11/A12/A13 行：
          *  - 数据面 A9  GET /api/supply-fact-trace（供给事实行：采购/在途/到厂未入库/已收货）
          *  - 数据面 A13 GET /api/procurement-manual-eta（人工到货，只读关联）
-         *  - A11 三列（关联根订单/最早需用日/晚到）后端缺源 ⇒ 显「未提供」，不造「统一需用日」
+         *  - A11 三列（关联根订单/最早需用日/晚到）**来源未落实** ⇒ 显「未提供」，不造「统一需用日」
+         *    ⚠️ 2026-11-25 勘正（5号位 复函）：关联根订单的**连接键存在**（单号[+物料]）但行级不可分、
+         *    一 PO 多根订单；最早需用日＝全库无需求日期列；晚到＝需求侧无源
          *  - A12（D-01 版本间新增/变化筛选）缺源 ⇒ 页面置灰（v0.2 §8.1 D-01 允许 V1.1）
          * ⚠️ 菜单名用 5号位矩阵里的原词「采购协同」；**正式菜单名签发权在 0号位**
          *    （我方 11-17 函 Q2 未闭）⇒ 若 0号位另发名字，改这里一处即可。
@@ -264,6 +457,14 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           noCache: true,
           stage: 'D',
           acceptance: 'P07 / 矩阵 A9·A11·A12·A13',
+          // 2026-11-25：按《APS V1 P01-P13 业务故事线 分角色讲解与操作手册 v0.1》§7.7
+          //  「使用者：采购担当主用，PMC 只读」加**角色白名单**（与 /aps/manual-eta 同一写法，AND 语义）：
+          //  - aps.plan.view 太粗：班组（aps.supervisor.teamlead）等生产侧角色也持该码 ⇒ 能进本页，
+          //    看到「供应商承诺到货时间 / 未落实缺口」等**采购侧责任域**数据，易误判成班组责任。
+          //  - 角色与权限码是 **AND**：缺任一项即拦下。
+          //  - ⚠️ 后果（已知）：aps.viewer.management / aps.admin.aps 也持 plan.view，
+          //    按手册口径不再进本页；若业务上要放开，往这一行加角色码即可。
+          apsRequiredRoles: ['aps.planner', 'aps.admin.system', 'aps.coordinator.material'],
           apsRequiredPermissions: ['aps.plan.view']
         }
       },
@@ -311,7 +512,13 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           acceptance: 'U08 / U09 / U11 / U15',
           // 第二波 RBAC：需持有 aps.ctp.evaluate 权限码（PMC / SYSTEM_ADMIN 持有）
           //  - CTP 试算是写操作；VIEWER 只持 aps.ctp.view 不持 evaluate → 被守卫拒绝
-          apsRequiredPermissions: ['aps.ctp.evaluate']
+          apsRequiredPermissions: ['aps.ctp.evaluate'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P09 场景评估 只在
+          //   「Domain PMC …→P09」与「生产部门计划员 …→P09」两条链里
+          //   ⇒ 白名单含车间计划员；班组长 / 员工 / 采购担当 按链不进。
+          //   ⚠️ 车间计划员要真正进本页，还须在「角色管理」页给 aps.supervisor.workshop 补
+          //     `aps.ctp.evaluate` 权限码（角色与权限码是 AND）—— dev 现状它只有 plan.run 等 5 码。
+          apsRequiredRoles: ['aps.planner', 'aps.supervisor.workshop', 'aps.admin.system']
         }
       },
       {
@@ -325,7 +532,10 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           acceptance: 'U10 / U11 / U12 / U13 / U14',
           // 第二波 RBAC：需持有 aps.candidate.confirm 权限码（PMC / SYSTEM_ADMIN 持有）
           //  - Candidate 激活是写操作；U11/U12 WHATIF 场景已由 canActivate 字段控制按钮，路由级仅做粗粒度门控
-          apsRequiredPermissions: ['aps.candidate.confirm']
+          apsRequiredPermissions: ['aps.candidate.confirm'],
+          // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P09 候选确认 与 /aps/ctp 同一批角色
+          //   （Domain PMC + 生产部门计划员）⇒ 车间计划员进得来（它持 aps.candidate.confirm）。
+          apsRequiredRoles: ['aps.planner', 'aps.supervisor.workshop', 'aps.admin.system']
         }
       },
       {
@@ -344,14 +554,20 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
           // 2026-11-20 门控改口径（v0.2 稿 §4 P10「**只限系统管理员进入**」）：
           //   原口径 `aps.plan.view` —— PMC 也持有 ⇒ PMC 进得来也能点「人工恢复」。
           //   现口径：**系统管理员角色**（本项目 aps.admin.system = 系统管理员）。
-          //   ⚠️ 这是**展示层分流**；端点侧门控仍待 3号位落（见致 3号位函 H1）。
-          // 2026-11-21（H1 甲案，**本次不动 meta**）：3号位 将新增权限码 `aps.admin.run`
+          // 2026-11-21（H1 甲案，当时**不动 meta**）：3号位 将新增权限码 `aps.admin.run`
           //   （运行治理管理员；计划员不持；普通候选创建与局部重排仍挂 `aps.plan.run` 不动）。
           //   ⇒ 落码后 4号位 的两步：①「角色管理→分配权限」把 `aps.admin.run` 绑到 `aps.admin.system`
           //      （覆盖式 PUT：先 GET 全量 → 追加 → 全集 PUT）；② 本 meta 改挂
           //      `apsRequiredPermissions: ['aps.admin.run']`（届时角色字段可退）。
-          //   在该码落库前保持现状（角色分流），不做半吊子改挂（挂了没码＝全员 403）。
-          apsRequiredRoles: ['aps.admin.system']
+          // 2026-11-24（H1 甲案**第②步，本次改挂**）：前置已满足 ——
+          //   ① 码已落库并已部署：权限行 id=87「运行治理管理员」（3号位 2026-11-23 建）；
+          //      dev 实测 admin 调 `POST /api/governance/run/{id}/recover` 得 400「ScheduleRun 不存在」
+          //      ⇒ 端点侧策略已注册并通过授权（pmc 同端点得 403）。
+          //   ② 4号位 已于 2026-11-24 以覆盖式 PUT 把该码绑到 `aps.admin.system`（45 → 46 码）。
+          //   ⇒ 本 meta 由角色字段改挂权限码字段，角色字段按 H1 甲案「届时角色字段可退」**撤除**
+          //     （持码角色即可进 P10）。⚠️ 全库当前仅 `aps.admin.system` 持该码
+          //     ⇒ 实际可进范围与改前**完全一致**（不放大、不缩小）。
+          apsRequiredPermissions: ['aps.admin.run']
         }
       }
     ]

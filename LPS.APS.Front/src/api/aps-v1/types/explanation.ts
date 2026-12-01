@@ -25,6 +25,23 @@
  *  - ExplanationViewDto 增 businessFactIssuesTotal/PageIndex/PageSize 3 字段（@see frontNew/src/api/aps-v1/types/common.ts PageResult<T>）
  *  - store 层做缓存（版本切换保留，仅"刷新"按钮失效）+ 累积分页 + 本地 severity desc 排序兜底
  *  - 函件 4号位-2026-10-10-business-fact-issues分页severity排序total-给5号位.md 建议 ORDER BY 加 severity + DTO 改 PageResult
+ *
+ * 2026-11-29：增 **Demand 数量对账（Q/S/U 制造净量账）** DTO
+ *   —— 依据 5号位-2026-11-29-复函4号位-订单展开工作区六项回执
+ *      _R4指令号R6三段总数R3对账count已落码_R1R2R5归1-2号位源头_类型与内制判据待0裁_7件候提交-给4号位抄3号位0号位.md
+ *   （§一 R3-① 总数端点落码 r14536～r14540；运行侧重建至 ≥r14540 后生效）：
+ *   - 端点：`GET /api/explanation/demand-reconciliation?planVersionId=&orderId=&skip=&take=`
+ *            `GET /api/explanation/demand-reconciliation/count?planVersionId=&orderId=`（**同一 WHERE 单源**）
+ *   - 后端源：`lps/LPS.APS.Core/Dto/ExplanationDtos.cs :108`（`DemandReconciliationRowDto`）
+ *   - ⚠️ **这是第二本账**（制造净量），与「需求数量账」（Pegging 正式供给）**两本账禁互加**
+ *     （v0.2 稿 §4 P02 第 3 条：若是内制需求，再分开列 Q/S/U，不混加）。
+ *   - ⚠️ **前端不重算 Q/S/U**（后端落库原值；S>Q 时 U=0 而 Q≠S+U，**由本行原值显形**，读侧不修）。
+ *
+ * 2026-11-30：对账行补 **物料码/物料名**（依据 5号位-2026-11-30-复函4号位《P02P03 三本账版面按稿重排回执》§二.4）：
+ *   - `materialCode` / `materialName`（`MaterialId → Material` LEFT JOIN **只读富化**，不造值）。
+ *   - ⚠️ **不可关联时整键省略**（`WhenWritingNull`）⇒ 页面显「未提供」，**不拿物料 Id 顶替**。
+ *   - ⚠️ 本账物料＝**本单生产对象**（614/614）；需求数量账（PSA）物料＝**被分配的组件/原料**（0/540）
+ *     ⇒ 两本账的物料**不可互相 join**（回执 §二.2/§二.3）。
  */
 
 import type { IsoDateTime } from './common'
@@ -711,4 +728,97 @@ export interface ExplanationViewDto {
   infoCount: number
   /** Summary 端点 reasonCodeCounts（按 15 码分布） */
   reasonCodeCounts: ReasonCodeCount[]
+  /**
+   * Summary 端点 `objectTypeCounts[]`（按对象类型权威计数，2026-11-21 5号位 复函 H4 已落码 r14345）。
+   *
+   * ⚠️ **空/缺键 = 后端未下发该维度**（旧部署）⇒ 页面回退到「已加载子集 + 未加载完」近似；
+   *   有值时是**权威计数**（空值归 UNKNOWN，按 count 降序）⇒ 不再有「0 代表没产生还是没加载到」的歧义。
+   */
+  objectTypeCounts?: ExplanationObjectTypeCount[]
+}
+
+/** Summary 端点按对象类型的权威计数（5号位 2026-11-21 r14345） */
+export interface ExplanationObjectTypeCount {
+  /** 对象类型（5 码 + 空值归 `UNKNOWN`） */
+  objectType: string
+  count: number
+}
+
+/* ===== Demand 数量对账（Q/S/U 制造净量账）· 2026-11-29 ===== */
+
+/**
+ * 事实类型判别位三族（后端 `EvidenceJson.UnscheduledSource`）
+ *
+ * ⚠️ **不是 ObjectType**（同 ORDER + TaskId=NULL 下混有三族）⇒ 前端按本键族判。
+ */
+export const UNSCHEDULED_SOURCE_CODES = [
+  'UNSCHEDULED_TASK',
+  'RECONCILIATION_REMAINDER',
+  'RECONCILIATION_FULLY_SCHEDULED'
+] as const
+
+export type UnscheduledSourceCode = (typeof UNSCHEDULED_SOURCE_CODES)[number]
+
+/** 三族中文名；未收录的值**原样透出**（不臆造） */
+export const UNSCHEDULED_SOURCE_LABELS: Record<string, string> = {
+  UNSCHEDULED_TASK: '未排程回执（1号位列为未排）',
+  RECONCILIATION_REMAINDER: '对账剩余量（未获承接）',
+  RECONCILIATION_FULLY_SCHEDULED: '已排满（正向证据）'
+}
+
+export function unscheduledSourceLabelOf(v?: string | null): string {
+  if (!v) return '未提供'
+  return UNSCHEDULED_SOURCE_LABELS[v] ?? v
+}
+
+/**
+ * Demand 数量对账行（**制造净量账**的一行）
+ *
+ * 端点：`GET /api/explanation/demand-reconciliation?planVersionId=&orderId=&skip=&take=`
+ * 后端源：`lps/LPS.APS.Core/Dto/ExplanationDtos.cs :108`（`DemandReconciliationRowDto`）
+ *
+ * 三量含义（**落库原文，前端不重算**）：
+ *  - `netOutputQty`＝**Q** 需求净产出量
+ *  - `scheduledShareQty`＝**S** 已排份额
+ *  - `unscheduledQty`＝**U** 未排净量
+ *    ⚠️ 写式＝max(Q−S, 0)；**S>Q 时 U=0 而 Q≠S+U** —— 由本行原值显形，读侧**不修、不掩盖**。
+ */
+export interface DemandReconciliationRowDto {
+  id: number
+  planVersionId: number
+  scheduleRunId?: number | null
+  orderId?: number | null
+  /** 阶段码（无则空 ⇒ 页面显「未提供」） */
+  stageCode?: string | null
+  /** 1号位给的冻结 15 码内原因（列原值；空＝未给） */
+  reasonCode?: string | null
+  /** INFO / WARN / ERROR（ERROR⇒确有未排净量） */
+  severity?: string | null
+  /** 需求身份键 `{PlanVersionId}_{AllocationSequence}`（原样透出，**不拆解**） */
+  logicalDemandKey?: string | null
+  /** 物料 Id（UNSCHEDULED_TASK 族 demand 未匹配时可空） */
+  materialId?: number | null
+  /** 物料编码（2026-11-30 补：`MaterialId → Material` LEFT JOIN 只读富化；**不可关联则整键省略**） */
+  materialCode?: string | null
+  /** 物料名（同上；不可关联则整键省略） */
+  materialName?: string | null
+  /** 域标识 */
+  domainKey?: string | null
+  /** 分配序号（**与 PSA 的 allocationSequence 不同族**，禁按同名字段 join） */
+  allocationSequence?: number | null
+  /** Q＝需求净产出量 */
+  netOutputQty?: number | null
+  /** S＝已排份额 */
+  scheduledShareQty?: number | null
+  /** U＝未排净量 */
+  unscheduledQty?: number | null
+  /** 事实类型判别位（三族之一） */
+  unscheduledSource?: string | null
+  /** 部分已排却被列为未排程（**非本键族＝空**） */
+  overlapDetected?: boolean | null
+  /** 未排原因缺口标记（只在确有未排净量时成立） */
+  reasonCodeGap?: boolean | null
+  /** 域外/失效原因原值留痕（非改码非映射） */
+  upstreamReasonCode?: string | null
+  createdAt?: IsoDateTime
 }

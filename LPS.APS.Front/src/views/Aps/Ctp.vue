@@ -9,6 +9,19 @@
  *  - impactedOrderCount 超阈值仅 Warning，不表示截断（U15）
  *  - 跨 Domain 时显示链式 WHATIF（V1 仅汇总展示）
  *
+ * 2026-11-26：「正式纳入」失败提示改大白话（依据 dev 实测 2026-11-26）：
+ *   - 候选运行**同步**执行（dev 单次 ~51s），axios 实例默认 30s ⇒ 前端掐断请求、页面弹英文 timeout。
+ *   - api 层已放宽超时并禁跳 /500；本页改用 `businessEntryErrorText`（超时提示写明
+ *     「后台可能仍在创建，请到『候选版本』页查看，不要重复发起」）。
+ *     ⚠️ 该口径已于 2026-11-27 作废（见下条）。
+ *
+ * 2026-11-27：「正式纳入」超时口径**反转**（依据《3号位致4号位·候选局部插单后端闭环_
+ *   请承接V2候选Run复核与V5端到端_复核请求_v1.0_20261127.md》§四 V5 端到端复核实测 + §六 差异回执）：
+ *   - dev Run 999564（客户端断开）errorMessage 全文「…：The operation was canceled.」
+ *     ⇒ 客户端断连**会取消后端这一轮**；Run 999565 实测单轮 9 分 33 秒
+ *     ⇒ api 层超时 180s → 900s，超时文案改为「本次多半已被中止 → 到『运行』页核对 → 失败可重发」。
+ *   ⇒ 本页代码零改动（文案与超时都在 api 层），此处只留口径留痕。
+ *
  * 2026-11-14 工厂视角改版：
  *  - 物料下拉改**远程搜索**：后端不带 search 时 LIMIT 200 ⇒ 200 条之外的物料在下拉里根本选不到
  *  - 工厂下拉只放 5 个真业务码（后端主数据混着 44 条 TF_* 测试夹具）
@@ -42,6 +55,40 @@
  *   §一 J1「`Order_Canonical.Id` 已投影到选单池」r14322）：
  *   选中订单时把池行的 `orderCanonicalId` 一并带入「正式纳入」弹窗 ⇒ 用户**不用再手填**。
  *   ⚠️ 该值与 `form.orderCanonicalId`（**订单号字符串**）**不是同一个 ID 空间**，两者并存不互相覆盖。
+ *
+ * 2026-11-23：按《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 **P09｜§4.9.5 统一结果组件** 收口：
+ *   · 受影响订单表补 **「变化天数」列**（正式 ACTIVE 预计完成 vs WHATIF/Candidate 预计完成）：只做两个
+ *     后端日期的减法（正=推迟/负=提前），不推算根因；表头「延期」改「**新增延期**」并注明=后端 `becomesDelayed`
+ *     （从按期变为延期）。
+ *   · **缺正式原因显「未提供」**：`reasons` 为空时显「原因未提供（页面不自行推断）」，不留空白。
+ *   ⚠️ **是否「加重」**（原已延期再往后推）需**正式客户交期**（`CtpImpactedOrder` 无 `dueDate`）⇒ 前端不臆断，
+ *     已出函 5号位补 `dueDate`/`changeKind`；**真实 Candidate 甘特**载体同样待 5号位 明确（见 P09 函）。
+ *
+ * 2026-11-26：物料下拉 **403 止血**（用户报插单评估页报 `Request failed with status code 403`）。
+ *   - 根因：`GET /api/governance/lookups/materials` 挂 `aps.setup.view`（SetupRuleController.cs:341），
+ *     而 PMC（aps.planner）**没有**这个权限码 ⇒ 403 ⇒ 英文全局 toast + 候选全空。
+ *   - 修法（纯前端，不动后端、不改 RBAC 数据）：
+ *     ① 候选取数改走**跨端点链**（`materialLookup.ts` 内部：先 `procurement-manual-eta/materials`
+ *        （挂 aps.manual_eta.view，PMC 持），403 才换 `governance/lookups/materials`），全部 403 才报错。
+ *     ② 页面 catch 到 403 只显示**页内大白话**（「当前账号没有物料主数据读取权限，物料请直接输入完整编码」），
+ *        不再把英文技术报文甩给用户，也不说成「后端挂了」。
+ *     ③ 物料框保持 **allow-create**：候选读不到时也能手打完整编码回车进表单（评估照做）。
+ *   - ⚠️ 根治口径（待 3号位/5号位）：后端在 **CTP 域**落同结构端点并挂 `aps.ctp.evaluate`，
+ *     否则车间计划员（aps.supervisor.workshop）两个端点都读不到，只能手打编码。
+ *
+ * 2026-11-26：修「**业务范围越界（Domain）：FAMILY_FRL 不在当前用户授权范围**」（ws_pmc02 评 P5517788）。
+ *   - 现象：BJ 厂 FRL 族订单点「评估」⇒ 403（页面红字 + 技术信息 403）。
+ *   - 根因（dev 实测）：后端按 materialCode+factoryCode **自动 resolve 域键**，而 resolve 只认
+ *     **IsActive=1** 的域（DomainResolver.cs:43）⇒ BJ 的 FRL 族物料落到**全厂族域** `FAMILY_FRL`；
+ *     而 BJ 计划员/车间计划员的授权域是**厂×族域** `BJ_FAMILY_FRL`（该域定义当前 IsActive=false）
+ *     ⇒ F-G4 范围二次校验 fail-closed ⇒ 403。
+ *     （实测：ws_pmc02 / pmc 无 domainKey ⇒ 403 FAMILY_FRL；带 domainKey=BJ_FAMILY_FRL ⇒ 过范围校验，
+ *       落到 501「试算能力未接入」——**该 501 与本条无关**，是 1号位/2号位 能力未接入的既有状态。）
+ *   - 修法（纯前端，不动后端、不改 RBAC 数据）：**评估显式带 `domainKey`** = 选单池所属
+ *     **计划版本的域键**（池响应顶层 `domainKey`，dev 实测 BJ_FAMILY_FRL）⇒ 契约 §3.2「显式优先」，
+ *     评估落在用户正在看的那个域里（既过得了范围校验，也与用户看的版本同域）。
+ *     拿不到版本域（纯新单 / 池未加载）⇒ 不带该字段 ⇒ 交回后端 resolve（行为与改前一致）。
+ *   - 另：403 在页内翻成大白话（「当前账号没有这个排程域的处理权限…」），不再甩内部域键给用户。
  */
 
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -53,9 +100,15 @@ import { useDomainStore } from '@/store/modules/aps/domain'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
 import { domainApi } from '@/api/aps-v1/domain'
 import { materialLookupApi } from '@/api/aps-v1/materialLookup'
-import { PRIORITY_MODE_EXPLAIN, TRIGGER_BUSINESS_EXPLAIN, triggerBusinessEntry } from '@/api/aps-v1'
+import {
+  PRIORITY_MODE_EXPLAIN,
+  TRIGGER_BUSINESS_EXPLAIN,
+  triggerBusinessEntry,
+  businessEntryErrorText
+} from '@/api/aps-v1'
 import type { BusinessEntrySubmission, DomainKey, PriorityMode } from '@/api/aps-v1'
 import OrderPoolPanel from './components/OrderPoolPanel.vue'
+import type { PoolPickPayload } from './components/OrderPoolPanel.vue'
 import NewOrderInsertDialog from './components/NewOrderInsertDialog.vue'
 import type { MaterialLookupItem } from '@/api/aps-v1/types'
 import {
@@ -63,8 +116,7 @@ import {
   ESTIMATED_BADGE_TEXT,
   reasonLabelOf,
   type CtpInput,
-  type FactorySummaryDto,
-  type OrderPoolItemDto
+  type FactorySummaryDto
 } from '@/api/aps-v1/types'
 
 import {
@@ -166,10 +218,23 @@ async function loadMaterials(query: string): Promise<void> {
   } catch (err) {
     if (seq !== materialSeq) return
     MATERIAL_OPTIONS.value = []
-    materialNotice.value = `物料查询失败，请稍后重试（${(err as Error)?.message ?? '未知错误'}）`
+    // 2026-11-26：403 = 当前账号读不到物料主数据（PMC 没有 aps.setup.view）。
+    //   不再把英文技术报文（"Request failed with status code 403"）甩给用户，
+    //   也不把它说成「后端挂了」—— 页面改成**可手打编码**，照样能评估。
+    materialNotice.value = isForbiddenError(err)
+      ? '当前账号没有物料主数据读取权限，物料请直接输入完整编码（回车确认）'
+      : '物料查询失败，请稍后重试'
   } finally {
     if (seq === materialSeq) materialLoading.value = false
   }
+}
+
+/** 是不是「没权限」（403）：后端 403 响应体为空 ⇒ 抛的是原始 axios 错误，不是 ApiError */
+function isForbiddenError(err: unknown): boolean {
+  const e = err as { code?: number | string; response?: { status?: number } } | null
+  if (!e) return false
+  if (e.code === 403) return true
+  return e.response?.status === 403
 }
 
 function onMaterialSearch(query: string): void {
@@ -182,16 +247,22 @@ function onMaterialChange(code: string): void {
 }
 
 /**
- * 选单池选中的订单带入评估表单（2026-11-18，C2）
+ * 选单池选中的订单带入评估表单（2026-11-18，C2；2026-11-26 补域键上下文）
  *
  * 只带**池里真有的三项**：订单号 / 物料 / 数量。
  * ⚠️ 工厂与客户请求交期**不带**：选单池没有工厂（要用户按自己厂选）；
  *   客户请求交期是客户提出的期望日，≠ 订单自身交期 ⇒ 两者不互相顶替。
+ *
+ * 2026-11-26：连带**所选计划版本的域键**（`BJ_FAMILY_FRL` 这类厂×族域）一起记下，
+ *   评估时显式带给后端 —— 否则后端自动 resolve 会落到另一个域 ⇒ 403 范围越界（详见 onSubmit 注释）。
  */
-function onPickOrder(row: OrderPoolItemDto): void {
+function onPickOrder(payload: PoolPickPayload): void {
+  const row = payload.row
   form.orderCanonicalId = row.orderNo ?? ''
   // 2026-11-20（J1）：数值订单规范 Id 一并带入，场景 3/4「正式纳入」不必再手填
   pickedOrderCanonicalId.value = row.orderCanonicalId ?? undefined
+  // 2026-11-26：域键 = 用户正在看的那个计划版本所属的域（授权域与之同源 ⇒ 过得了范围校验）
+  pickedDomainKey.value = payload.domainKey || null
   if (row.materialCode) {
     form.materialCode = row.materialCode
     // 物料是远程搜索下拉：把选中的物料并回选项列表，否则下拉里只剩裸编码
@@ -269,6 +340,17 @@ const insertSubmitting = ref(false)
  *   键缺（canonical 无该单号）⇒ undefined ⇒ 正式纳入弹窗退回手填兜底。
  */
 const pickedOrderCanonicalId = ref<number | undefined>(undefined)
+/**
+ * 选单池带入的**域键**（2026-11-26）＝ 所选计划版本所属的排程域（`BJ_FAMILY_FRL` 这类厂×族域）。
+ *
+ * 为什么要显式带给后端：
+ *  - 后端缺省按 materialCode+factoryCode 自动 resolve，而 resolve 只认 **IsActive=1** 的域
+ *    ⇒ BJ 的 FRL 族物料解析到**全厂族域** `FAMILY_FRL`；
+ *  - 用户的授权域却是**厂×族域** `BJ_FAMILY_FRL` ⇒ F-G4 范围二次校验判越界 ⇒ 403。
+ *  - 契约 §3.2「显式 domainKey 优先」⇒ 前端带上版本域，评估就落在用户正在看的那个域里。
+ * ⚠️ 拿不到（纯新单 / 选单池未加载）⇒ null ⇒ 不带该字段 ⇒ 交回后端 resolve。
+ */
+const pickedDomainKey = ref<string | null>(null)
 
 /** 授权排程域（dataScope 收敛后的 active 域） */
 const insertDomainOptions = computed<DomainKey[]>(() =>
@@ -370,7 +452,7 @@ async function submitInsert(payload: BusinessEntrySubmission): Promise<void> {
       `已生成候选版本 #${r.candidatePlanVersionId}，当前生效版本未变；请到「候选版本」页比较后确认采用或放弃`
     )
   } catch (err) {
-    ElMessage.error(`正式纳入失败：${(err as Error)?.message ?? '未知错误'}`)
+    ElMessage.error(businessEntryErrorText(err, '正式纳入'))
   } finally {
     insertSubmitting.value = false
   }
@@ -402,6 +484,38 @@ const delayDays = computed(() => {
   if (!result.value) return 0
   return Math.max(0, Math.round((earliestMs.value - requestedDueMs.value) / 86400_000))
 })
+
+/**
+ * 受影响订单的「变化天数」（v0.2 §4.9.5「变化天数」）：
+ *   新完成 − 原完成（按日期；正 = 推迟，负 = 提前，0 = 不变）。
+ * ⚠️ 只做两个**后端日期**的减法，不推算延期根因；「新增延期」仍以后端 `becomesDelayed` 为准，
+ *   是否「加重」需要正式客户交期（读面未提供）⇒ 不在前端臆断（已出函 5号位）。
+ */
+function impactChangeDays(row: {
+  originalCompletion?: string
+  newCompletion?: string
+}): number | null {
+  if (!row.newCompletion || !row.originalCompletion) return null
+  return dayjs(row.newCompletion)
+    .startOf('day')
+    .diff(dayjs(row.originalCompletion).startOf('day'), 'day')
+}
+/** 变化天数文案（模板用；避免在模板里写 TS 断言，eslint-plugin-vue 模板解析不支持） */
+function impactChangeText(row: { originalCompletion?: string; newCompletion?: string }): string {
+  const d = impactChangeDays(row)
+  if (d === null) return '—'
+  if (d === 0) return '不变'
+  return d > 0 ? `推迟 ${d} 天` : `提前 ${-d} 天`
+}
+/** 变化天数标签色：推迟=警告、提前=成功、无变化/未知=info（模板用它判断是否用中性文字） */
+function impactChangeType(row: {
+  originalCompletion?: string
+  newCompletion?: string
+}): 'warning' | 'success' | 'info' {
+  const d = impactChangeDays(row)
+  if (d === null || d === 0) return 'info'
+  return d > 0 ? 'warning' : 'success'
+}
 
 /** P0-04：purpose-aware 文案（标题/说明/历史过滤）
  *  - CTP 给客户承诺
@@ -447,6 +561,7 @@ const filteredHistory = computed(() =>
 /* ===== 错误 → 工厂用户看得懂的话 =====
  *  - 501：试算核心能力后端未接入（报文里带内部归属说明，不上屏）
  *  - 400 且提到 DomainKey：物料/工厂落不到同一个排程域
+ *  - 403 范围越界：原报文带内部域键（FAMILY_FRL 之类）⇒ 翻成大白话，不甩内部码给用户
  *  - 其它：原样透出正文（traceId 放次要位置，不进标题）
  */
 const friendlyError = computed(() => {
@@ -454,6 +569,9 @@ const friendlyError = computed(() => {
   if (!raw) return null
   if (errorCode.value === 501) {
     return '交期试算服务还没开通，现在算不出结论。开通后这里会直接给出按期/延期判断。'
+  }
+  if (errorCode.value === 403) {
+    return '当前账号没有这个排程域的处理权限，请联系管理员开通后再评估。'
   }
   if (/domainkey/i.test(raw)) {
     return '这个物料在这个工厂下找不到对应的排程域，换个物料或工厂再试。'
@@ -507,7 +625,12 @@ async function onSubmit(): Promise<void> {
     quantity: form.quantity,
     factoryCode: form.factoryCode,
     requestedDueDate: form.requestedDueDate,
-    purpose: form.purpose
+    purpose: form.purpose,
+    // 2026-11-26：显式带**选单池所属版本的域键**（契约 §3.2：显式 domainKey 优先，缺省才 resolve）。
+    //   不带的话后端自动 resolve 只认 IsActive=1 的域 ⇒ BJ 的 FRL 族物料落到全厂族域 FAMILY_FRL
+    //   ⇒ 用户的授权域（厂×族域 BJ_FAMILY_FRL）判不中 ⇒ 403「业务范围越界（Domain）」。
+    //   键始终显式给（没有就 undefined ⇒ JSON 里不出现该键 ⇒ 交回后端 resolve）。
+    domainKey: pickedDomainKey.value || undefined
   })
 }
 function onReset(): void {
@@ -521,13 +644,16 @@ function onReset(): void {
   })
   selectedMaterial.value = null
   materialNotice.value = null
+  // 2026-11-26：域键上下文随表单一起清（重置后再评估 ⇒ 不带旧域键 ⇒ 交回后端 resolve）
+  pickedDomainKey.value = null
   ctpStore.reset()
 }
 function onLoadHistory(entryId: number): void {
   const entry = history.value.find((h) => h.id === entryId)
   if (!entry) return
   ctpStore.loadFromHistory(entry)
-  // 兼容旧历史（撤下拉前的记录可能带 domainKey 字段，丢弃即可）
+  // 2026-11-26：历史条目里的 domainKey 是**那一轮**的评估上下文，不回灌到表单
+  //   （表单没有域键字段；再次评估时用的域键来自当前选单池上下文 pickedDomainKey）。
   const { domainKey: _drop, ...rest } = entry.input as CtpInput & { domainKey?: string }
   void _drop
   Object.assign(form, rest)
@@ -618,15 +744,24 @@ function onLoadHistory(entryId: number): void {
         </div>
         <div class="input-field">
           <span class="field-label"> 物料<span class="required-mark">*</span> </span>
+          <!-- ⚠️ 2026-11-26：`default-first-option` 必须为 true（显式绑定）。
+               Element Plus 的 checkDefaultFirstOption 会**优先把「新建项」置为高亮**，
+               回车才把手打的完整编码写进 form.materialCode（口径：手打完整编码须能直接回车生效）。
+               ⚠️ 之前写的是 `default-first-option="false"`（**字符串**）—— Vue 的 Boolean 属性
+               只对空串/属性名做转换，"false" 字符串仍是真值 ⇒ 看着禁用实则启用；
+               一旦有人"顺手修成" :default-first-option="false"，手打回车就静默失效。
+               静态断言 A18 锁住这一条。 -->
           <ElSelect
             v-model="form.materialCode"
             filterable
             remote
+            allow-create
+            :default-first-option="true"
             clearable
             reserve-keyword
             :remote-method="onMaterialSearch"
             :loading="materialLoading"
-            placeholder="输入物料编码或名称"
+            placeholder="输入物料编码或名称（也可直接输入完整编码）"
             class="field-input"
             @change="onMaterialChange"
           >
@@ -637,7 +772,9 @@ function onLoadHistory(entryId: number): void {
               :value="opt.code"
             />
             <template #empty>
-              <span class="opt-empty">{{ materialLoading ? '查询中…' : '没有匹配的物料' }}</span>
+              <span class="opt-empty">{{
+                materialLoading ? '查询中…' : '没有匹配的物料，可直接输入完整编码回车'
+              }}</span>
             </template>
           </ElSelect>
         </div>
@@ -880,6 +1017,10 @@ function onLoadHistory(entryId: number): void {
               </div>
             </div>
           </div>
+          <!-- 缺正式原因（v0.2 §4.9.5「缺正式原因显示未提供，不能由拖拽/UI推算」） -->
+          <div v-if="!resultNN.reasons.length" class="reason-empty muted">
+            原因未提供（后端未给正式瓶颈原因，页面不自行推断）
+          </div>
         </ElCard>
 
         <!-- 受影响订单 -->
@@ -909,7 +1050,26 @@ function onLoadHistory(entryId: number): void {
                 </span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="延期" width="70" align="center">
+            <!-- 变化天数（v0.2 §4.9.5：正式ACTIVE预计完成 vs WHATIF/Candidate预计完成、变化天数、提前）：
+                 两个后端日期的减法，正=推迟 / 负=提前；不推算根因 -->
+            <ElTableColumn label="变化天数" width="110" align="center">
+              <template #default="{ row }">
+                <ElTag
+                  v-if="impactChangeType(row) !== 'info'"
+                  size="small"
+                  :type="impactChangeType(row)"
+                >
+                  {{ impactChangeText(row) }}
+                </ElTag>
+                <span v-else class="muted">{{ impactChangeText(row) }}</span>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              label="新增延期"
+              width="90"
+              align="center"
+              title="候选版本里从「按期」变为「延期」的订单（后端 becomesDelayed）"
+            >
               <template #default="{ row }">
                 <ElTag size="small" :type="row.becomesDelayed ? 'danger' : 'success'">
                   {{ row.becomesDelayed ? '是' : '否' }}

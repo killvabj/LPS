@@ -1,0 +1,19 @@
+# 统一行尾：仓库内一律 LF，工作区检出也是 LF。
+# 原因：Windows 上 core.autocrlf=true 会把工作区写成 CRLF，导致同事 clone 后
+# 整个仓库行尾全变、git diff 满屏红。prettier 默认 endOfLine=lf，两边对齐。
+* text=auto eol=lf
+
+# 二进制文件，禁止行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.zip binary
+*.docx binary
+*.xlsx binary
+*.pdf binary

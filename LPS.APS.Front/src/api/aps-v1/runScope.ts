@@ -18,8 +18,22 @@
  * 2026-11-20：新增 §4.9.4 业务解释文案（依据《APS_V1_P01-P13_全页面业务设计统一收口核对稿
  *   v0.2_20261114_四项审核修订版.md》§4 P09 §4.9.4「必须在页面上显示的业务解释」）：
  *   PRIORITY_MODE_EXPLAIN（NORMAL / EXPEDITE）+ TRIGGER_BUSINESS_EXPLAIN（八码全量）。
+ *
+ * 2026-11-26：新增 `businessEntryErrorText`（依据 dev 实测 2026-11-26：候选运行同步执行
+ *   ~51s，axios 实例默认 30s ⇒ 前端掐断请求 ⇒ 用户看到英文 timeout 原文）。
+ *   超时提示必须写明「后台可能仍在创建、请到候选版本页查看、不要重复发起」——
+ *   候选版本其实已经生成（对应「写接口报错≠没写成」）。
+ *
+ * 2026-11-27：`businessEntryErrorText` 的超时文案**改写**（依据《3号位致4号位·候选局部插单后端闭环_
+ *   请承接V2候选Run复核与V5端到端_复核请求_v1.0_20261127.md》§四 V5 端到端复核实测 + §六 差异回执）：
+ *   - dev Run 999564（浏览器发起、客户端断开）errorMessage 全文
+ *     「Pegging 失败 1/1：OrderId=12912678:The operation was canceled.」
+ *     ⇒ **客户端断连会取消后端这一轮**，「后台可能仍在创建」与实测相反。
+ *   - dev Run 999565 单轮 9 分 33 秒 ⇒ 前端 180s 超时必杀（已同步改 `run.ts` timeout 为 900s）。
+ *   ⇒ 超时文案改为：本次多半已被中止 → 去「运行与版本管理」页核对该次运行结果 → 失败可重新发起。
  */
 
+import { ApiError } from './http'
 import { runApi } from './run'
 import type {
   BusinessTriggerType,
@@ -357,4 +371,23 @@ export async function triggerBusinessEntry(
     dataCutoffTime: input.dataCutoffTime,
     scope: buildScope(input.trigger, input.draft)
   })
+}
+
+/**
+ * 五业务入口统一出口失败时的**大白话**提示（订单页 / 甘特页 / CTP 页共用一份口径）。
+ *
+ * ⚠️ 2026-11-27 改口径（**推翻 2026-11-26 的旧文案**）：
+ *   旧文案写「超时 ≠ 后端没写，后台可能仍在创建，请到候选版本页查看，不要重复发起」。
+ *   dev 实测证明**恰好相反**：客户端断连（含前端超时掐断）会让后端这一轮**被取消**
+ *   —— Run 999564 errorMessage 全文「Pegging 失败 1/1：OrderId=12912678:The operation was canceled.」
+ *   ⇒ 旧文案会把用户引到「候选版本页等一个永远不会出现的候选」。
+ *   ⇒ 新文案：先说「本次多半已被中止」，再指去「运行与版本管理」页核对本次运行结果，并说明失败可重发。
+ */
+export function businessEntryErrorText(err: unknown, action: string): string {
+  const msg = (err as Error)?.message ?? ''
+  const code = (err as ApiError)?.code
+  if (code === 408 || /超时|timeout/i.test(msg)) {
+    return `${action}超时：等待后端返回超过时限，本次多半已被中止。请到「运行与版本管理」页查看该次运行的结果；如显示失败，可直接重新发起`
+  }
+  return `${action}失败：${msg || '未知错误'}`
 }

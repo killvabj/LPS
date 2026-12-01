@@ -72,12 +72,21 @@ internal class PhaseFourLocalRepair
     /// 文档：§十三 Candidate局部重排
     /// </summary>
     /// <summary>
-    /// **稳定拓扑排序：子先父后**（2026-11-25，0号位 v1.5 §3.2 → H2 修复）。
+    /// **稳定拓扑排序：子先父后**（2026-11-25，0号位 v1.5 §3.2 → H2 修复；
+    /// 2026-11-29 主账 v1.21 §2 A1-拓扑 重写为稳定 Kahn）。
     ///
     /// <para>只按 `constraints.CrossMaterialParentToChildren` 调整相对次序，不在关系里的需求保持原顺序；
     /// 无父子关系的需求之间、以及**成环**后的剩余节点，均按原顺序追加 ⇒ 不丢需求、不死循环。</para>
+    ///
+    /// <para>为什么 r14516 的「每轮减计数」仍错（0号位 反例 P→{A,C}, C→B, B→D，输入 [P,C,B,A,D]）：
+    /// 旧实现发射 A 后减 P 一次，下一轮又因 A 仍留在 <c>emitted</c> 里再减一次 ⇒ 「重复扣 A」把 P 从
+    /// 2 直接减到 0，而 C 尚未发射，父件被提前发射，结果 [A,D,B,P,C] 违反「子先父后」。</para>
+    ///
+    /// <para>本实现用标准 Kahn：每个节点**只出队一次、只传播一次**（发射时把反向邻接的父件入度减 1），
+    /// 入度 = 去重后、且存在于 <paramref name="original"/> 里的子件数；自边（parent==child）剔除；
+    /// 不在本队列里的外部前置不计入入度。环/互等剩余节点尾部追加兜底，但**不视为合法拓扑**（由调用方按原顺序继续尝试）。</para>
     /// </summary>
-    private static List<string> OrderChildrenBeforeParents(
+    internal static List<string> OrderChildrenBeforeParents(
         List<string> original,
         ConstraintContext constraints)
     {
@@ -87,16 +96,40 @@ internal class PhaseFourLocalRepair
             return original;
         }
 
-        var remainingChildren = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var key in original) remainingChildren[key] = 0;
+        var originalSet = new HashSet<string>(original, StringComparer.Ordinal);
+
+        // 去重后的正向边（parent → distinct children）与反向邻接（child → distinct parents）。
+        // 去重**只用于排序就绪计数**；原始 `CrossMaterialParentToChildren` 的多行/份额不动，由别处消费。
+        var distinctChildren = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var reverseParents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var kv in parentToChildren)
         {
-            if (!remainingChildren.ContainsKey(kv.Key)) continue;
-            foreach (var child in kv.Value)
+            if (kv.Key is null || !originalSet.Contains(kv.Key)) continue;
+
+            var children = kv.Value
+                .Where(c => c is not null && originalSet.Contains(c) && !StringComparer.Ordinal.Equals(c, kv.Key))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (children.Count == 0) continue;
+
+            distinctChildren[kv.Key] = children;
+            foreach (var child in children)
             {
-                // 只统计**本批次内**的子件
-                if (remainingChildren.ContainsKey(child)) remainingChildren[kv.Key]++;
+                if (!reverseParents.TryGetValue(child, out var parents))
+                {
+                    parents = new List<string>();
+                    reverseParents[child] = parents;
+                }
+                if (!parents.Contains(kv.Key)) parents.Add(kv.Key);
             }
+        }
+
+        // 入度 = 每个父件还剩下多少个未发射的子件。
+        var remainingChildren = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var key in original) remainingChildren[key] = 0;
+        foreach (var kv in distinctChildren)
+        {
+            remainingChildren[kv.Key] = kv.Value.Count;
         }
 
         var result = new List<string>(original.Count);
@@ -108,28 +141,27 @@ internal class PhaseFourLocalRepair
             foreach (var key in original)
             {
                 if (emitted.Contains(key)) continue;
-                if (remainingChildren[key] > 0) continue;   // 还有未处理的子件 ⇒ 父件先等
+                if (remainingChildren[key] > 0) continue;   // 还有未发射的子件 ⇒ 父件先等
+
                 result.Add(key);
                 emitted.Add(key);
                 changed = true;
-            }
 
-            if (!changed) break;
-            // 已发射节点不再计作别人的「未处理子件」
-            foreach (var kv in parentToChildren)
-            {
-                if (!remainingChildren.ContainsKey(kv.Key)) continue;
-                foreach (var child in kv.Value)
+                // 只传播一次：把「把 key 当子件的父件」入度各减 1。
+                if (reverseParents.TryGetValue(key, out var parents))
                 {
-                    if (emitted.Contains(child) && remainingChildren[kv.Key] > 0)
+                    foreach (var parent in parents)
                     {
-                        remainingChildren[kv.Key]--;
+                        if (remainingChildren.TryGetValue(parent, out var cnt) && cnt > 0)
+                        {
+                            remainingChildren[parent] = cnt - 1;
+                        }
                     }
                 }
             }
         }
 
-        // 环 / 互等：剩余节点按原顺序追加（保证不丢）
+        // 环 / 互等：剩余节点按原顺序追加（保证不丢；不视为合法拓扑）。
         foreach (var key in original)
         {
             if (!emitted.Contains(key)) result.Add(key);
@@ -2028,7 +2060,7 @@ internal class PhaseFourLocalRepair
                     {
                         ChainTrace.Write(demand.LogicalDemandKey, batchDraftKey, "P4",
                             operation.OperationCode, operation.StageCode, "RES_NO_CAPACITY",
-                            resource: resourceId.ToString(), a: $"pri={ri + 1}");
+                            resource: resourceId.ToString(), a: $"rank={ri + 1}");
                     }
                     continue; // CapacityFactor缺失/非法，跳过该资源
                 }
@@ -2057,7 +2089,7 @@ internal class PhaseFourLocalRepair
                     {
                         ChainTrace.Write(demand.LogicalDemandKey, batchDraftKey, "P4",
                             operation.OperationCode, operation.StageCode, "RES_NO_SLOT",
-                            resource: resourceId.ToString(), a: $"pri={ri + 1}",
+                            resource: resourceId.ToString(), a: $"rank={ri + 1}",
                             note: "avoidedPreviousAttempt");
                     }
                 }
@@ -2071,7 +2103,7 @@ internal class PhaseFourLocalRepair
                 {
                     ChainTrace.Write(demand.LogicalDemandKey, batchDraftKey, "P4",
                         operation.OperationCode, operation.StageCode, "RES_NO_SLOT",
-                        resource: resourceId.ToString(), a: $"pri={ri + 1}",
+                        resource: resourceId.ToString(), a: $"rank={ri + 1}",
                         b: $"need={ChainTrace.M((double)adjustedDuration)}min");
                 }
 
@@ -2084,7 +2116,7 @@ internal class PhaseFourLocalRepair
                             operation.OperationCode, operation.StageCode, "RES_LAND",
                             resource: resourceId.ToString(),
                             a: ChainTrace.T(occSlot.Start), b: ChainTrace.T(occSlot.End),
-                            note: $"pri={ri + 1};need={ChainTrace.M((double)adjustedDuration)}min"
+                            note: $"rank={ri + 1};need={ChainTrace.M((double)adjustedDuration)}min"
                                   + $";span={ChainTrace.M((occSlot.End - occSlot.Start).TotalMinutes)}min"
                                   + $";setup={ChainTrace.M((double)setupMinutes)}min");
                     }

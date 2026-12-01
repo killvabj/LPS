@@ -123,6 +123,9 @@
  *    主表 DELETE 可达、版本级 DELETE 仍不可达；静态契约段在 GROUP=rules 的 R38-R41）
  *  - OPM 段：GROUP=o-opm node scripts/verify-acceptance.mjs
  *  - CTP DomainKey 段：GROUP=a-ctp-domainkey node scripts/verify-acceptance.mjs（A01-A05 前端 + C01-C02 后端契约，3号位 C 路径落码 09-30）
+ *  - P09 选单池「老单档隐藏」段：GROUP=ctp-pool-scope node scripts/verify-acceptance.mjs（CP01-CP03 静态，不登录；2026-11-27）
+ *  - 候选版本页「显式空态 + 可读原因」段：GROUP=candidate-failed-empty node scripts/verify-acceptance.mjs
+ *    （CF01-CF08 静态，不登录；2026-11-27，依据 3号位 11-26 回执 BL2 裁乙）
  *  - ManualETA 精简段：GROUP=me-eta node scripts/verify-acceptance.mjs（ME01-ME02 静态，顶部使用说明已撤）
  *  - 资源日历段：GROUP=r-resource-calendar node scripts/verify-acceptance.mjs
  *  - Domain 段：GROUP=d-domain node scripts/verify-acceptance.mjs
@@ -192,6 +195,42 @@
  *     断言清单里出现「对象类型」列 + 对象类型筛选下拉，且页面上不再有 other-facts 分表块；
  *   · EX07 追加「对象类型」筛选判据；EX15 / EX26 / E27 / E29 / E30 同步改口径
  *     （统计行主体由「需求」改为「异常」、文案由「没写明原因」改为「原因未提供」）。
+ *
+ * 2026-11-29（依据用户 11-29 指令「销售订单→客户订单；列表列 SO/PI→订单类型；
+ *   订单类型筛选放第一排；客户名称移入高级折叠；仓库类型筛选也放折叠」＋
+ *   4号位《4号位致5号位_函_P02订单列表空字段逐列排查…_v1.0_20261129.md》）：
+ *   · 新增 **OD30a–OD30i**（订单页静态组）：列标题「订单类型」且 **key 仍留 soPi**
+ *     （`normalizeOrderColumnPref` 丢未知键 ⇒ 改 key 会让已存个人列偏好变僵尸）；
+ *     全站无「销售订单」；订单类型下拉在**第一排**；客户名称**不在**第一排而在高级区；
+ *     仓库类型下拉在高级区且候选从真实数据累计；仓库类型下拉**禁自由输入**
+ *     （后端只认显示串，错值 0 行且走 13～15 s 慢路径）；
+ *   · OD30g/OD30h/OD30i 锁「**点卡只设它自己代表的那一维**」——
+ *     KPI 数字是**当前筛选下**算出来的（实测 PV 999473：全量 10,247 / 生产指示 7,601 /
+ *     客户订单 2,646 / 现场库 7,275 / DELAYED 4,720）⇒ 点卡只能**收窄**，不能冲掉用户已选维。
+ *
+ * 2026-11-30（工厂视角改版：P03 订单详情页）OD33d 判据改读**剥掉 HTML 注释**的模板：
+ *   · 起因：「不是按期」是**页面上给用户看的文案**，但判据读的是 `treePanelCode`，
+ *     而 `strip()` 只去 JS 块注释与行注释、**不去 HTML 注释** ⇒ 文件头变更日志里
+ *     同名的整改说明会把模板里的文案顶掉 ⇒ 模板删了它断言仍绿 ⇒ **假绿**（坑 #4）。
+ *   · 改：新增 `od33Tpl = treePanelCode.replace(/<!--[\s\S]*?-->/g,'')`，OD33d 读它。
+ *   · 配套：`scripts/selfverify-order-tree-1129.mjs` 的 OD33d 变异锚点已同步
+ *     （模板改「不是按期」⇒ 判据必须转红）。
+ *
+ * 2026-12-01（依据稿 v0.2 §4 P07 第 228–239 行 + 5号位 2026-11-30 4号位件 P07-R4/R6/R8）：
+ *   · PT25 判据改写：供给清单归组口径＝**有来源单据号按「类型+工厂+单据号」**、
+ *     **没有单据号按「类型+工厂+物料编码」**（dev 实测库存 767,999 笔里 706,159 笔无单据号
+ *     ⇒ 只按单据号归会塌成一桶），且**不丢弃**同源行；另锁「独立取数窗口」。
+ *   · PT26 判据改写：页面上要有「供给清单」主表 + 「承接概览」列 + 明写
+ *     「不是该来源的可用量」，未闭合结果**单列独立页签**（稿第 235 行）。
+ *   · 配套：`scripts/selfverify-pegging-1113.mjs` 的 PT25 变异锚点已同步
+ *     （去掉「无单据号按物料+工厂」兜底 ⇒ 库存整批并成一行 ⇒ 判据必须转红）。
+ *
+ * 2026-12-01（依据 4号位致5号位 2026-12-01 函 §二 R10）：
+ *   · 新增 **PT28**：「来源单据类型」的值域＝**冻结 07 v5.1.17 §5 PSA 表第 4221 行的五值**
+ *     （STOCK / SHIPPING_INSTRUCTION / PURCHASE_ORDER / PRODUCTION_INSTRUCTION / PIPELINE），
+ *     **不得**混「供给类型」那套七码（借错域 ⇒ 2号位 落冻结五值后，下拉选任何一项都静默 0 行）。
+ *   · 判据只切**词典本体**（`export const SUPPLY_DOCUMENT_TYPE_LABELS` → 第一个收尾 `}`）
+ *     ⇒ 文件头注释里提到的码不参与判断（否则注释一改就假红）。
  */
 
 import { readFileSync, existsSync } from 'node:fs'
@@ -295,7 +334,10 @@ async function call(method, path, { token, body, query } = {}) {
  *  P16 在 1956 行调用时落在其之前 ⇒ TDZ 抛错被 catch 吞掉、四项全 false）。
  */
 const stripComments = (s) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+  s
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/\s\/\/[^\n]*/g, '')
 
 async function loginAsAdmin() {
   // 复用外部传入的 token：dev 登录限流 5/min/IP，反向破坏自证要连跑十几组，
@@ -379,8 +421,9 @@ async function verifyInterfaces(token) {
   )
 
   // U28 静态：DTO 不含前端计算的 availableTime / effectiveEta 字段（§17 撤销 — 4号位 不计算）
-  const u28 = !staticScanDtoHasField('api/aps-v1/types/manualEta.ts', 'availableTime') &&
-               !staticScanDtoHasField('api/aps-v1/types/manualEta.ts', 'effectiveEta')
+  const u28 =
+    !staticScanDtoHasField('api/aps-v1/types/manualEta.ts', 'availableTime') &&
+    !staticScanDtoHasField('api/aps-v1/types/manualEta.ts', 'effectiveEta')
   assert(
     'U28 ManualEta DTO 不含前端计算的 availableTime/effectiveEta',
     u28,
@@ -633,13 +676,21 @@ function verifyStaticScan() {
   // 下面跑 U43-U45 三个独立静态扫描
 
   const u43 = !staticFileExists('views/Aps/Approval.vue')
-  assert('U43 无 Approval.vue 路由', u43, u43 ? '确认 Approval 旧表页面未建' : '检测到 Approval.vue')
+  assert(
+    'U43 无 Approval.vue 路由',
+    u43,
+    u43 ? '确认 Approval 旧表页面未建' : '检测到 Approval.vue'
+  )
 
   const u44 = !staticCodeContains(
     ['views/Aps/*.vue'],
     /PAUSE_TASK|RESUME_TASK|\bPAUSE\b.*\b按钮|\bRESUME\b.*\b按钮/i
   )
-  assert('U44 无 PAUSE/RESUME 按钮', u44, u44 ? '确认 PAUSE/RESUME 状态闭环未引入' : '检测到 PAUSE/RESUME 关键字')
+  assert(
+    'U44 无 PAUSE/RESUME 按钮',
+    u44,
+    u44 ? '确认 PAUSE/RESUME 状态闭环未引入' : '检测到 PAUSE/RESUME 关键字'
+  )
 
   const u45 = !staticCodeContains(
     ['**/*.ts', '**/*.vue'],
@@ -666,10 +717,7 @@ function verifyStaticScan() {
   //    登录若不清，新账号（pmc）会沿用上一会话（admin）的 permissions + dataScope，
   //    /me 永不触发，按钮显隐错误
   //  - 修复点：views/login/components/LoginForm.vue signIn() 成功分支首行 useApsAuthStore().reset()
-  const s02 = staticCodeContains(
-    ['views/login/components/*.vue'],
-    /useApsAuthStore\(\)\.reset\(\)/
-  )
+  const s02 = staticCodeContains(['views/login/components/*.vue'], /useApsAuthStore\(\)\.reset\(\)/)
   assert(
     'S02 登录成功分支重置 apsAuth.userInfo（防切账号复用旧 userInfo）',
     s02,
@@ -763,7 +811,9 @@ function verifyStaticScan() {
   assert(
     'S04 datetime 工具化的页面无裸 dayjs()/toLocaleString 显示后端 DateTime',
     oldHits.length === 0,
-    oldHits.length === 0 ? '无回归' : `残留：${oldHits.slice(0, 3).join(' | ')}${oldHits.length > 3 ? '...' : ''}`
+    oldHits.length === 0
+      ? '无回归'
+      : `残留：${oldHits.slice(0, 3).join(' | ')}${oldHits.length > 3 ? '...' : ''}`
   )
 }
 
@@ -784,8 +834,7 @@ function checkSetupTimeLocalDirect(pageSrc) {
       /import\s*\{[^}]*\bformatLocalDateTimeSec\b[^}]*\}\s*from\s*['"]@\/utils\/datetime['"]/.test(
         pageSrc
       ),
-    usage:
-      /formatLocalDateTimeSec\(\s*row\.updatedAt\s*\?\?\s*row\.createdAt\s*\)/.test(pageSrc),
+    usage: /formatLocalDateTimeSec\(\s*row\.updatedAt\s*\?\?\s*row\.createdAt\s*\)/.test(pageSrc),
     noUtc: !/\bformatUtc\w*/.test(pageSrc)
   }
 }
@@ -807,10 +856,12 @@ function checkTaskSplitLocalDirect(pageSrc) {
     effectiveFrom: /row\.effectiveFrom\s*\?\s*formatLocalDate\(/.test(pageSrc),
     effectiveTo: /row\.effectiveTo\s*\?\s*formatLocalDate\(/.test(pageSrc),
     updatedAtTable: /formatLocalDateTime\(\s*row\.updatedAt\s*\)/.test(pageSrc),
-    createdAtDrawer:
-      /formatLocalDateTime\(\s*list\.find\([\s\S]*?\)\?\.createdAt\s*\)/.test(pageSrc),
-    updatedAtDrawer:
-      /formatLocalDateTime\(\s*list\.find\([\s\S]*?\)\?\.updatedAt\s*\)/.test(pageSrc)
+    createdAtDrawer: /formatLocalDateTime\(\s*list\.find\([\s\S]*?\)\?\.createdAt\s*\)/.test(
+      pageSrc
+    ),
+    updatedAtDrawer: /formatLocalDateTime\(\s*list\.find\([\s\S]*?\)\?\.updatedAt\s*\)/.test(
+      pageSrc
+    )
   }
 }
 
@@ -836,7 +887,9 @@ function verifyDatetimeLocalDirect() {
   assert(
     'DT01 静态：SetupExact / SetupDefault ⑦ 规则「更新时间」列走本地直显（SetupRuleService = DateTime.Now 落库）',
     dt01,
-    dt01 ? '两页均 formatLocalDateTimeSec(row.updatedAt ?? row.createdAt)，且无 formatUtc*' : dt01Detail
+    dt01
+      ? '两页均 formatLocalDateTimeSec(row.updatedAt ?? row.createdAt)，且无 formatUtc*'
+      : dt01Detail
   )
 
   const tsrcChecks = checkTaskSplitLocalDirect(readSrc('views/Aps/TaskSplitRuleConfig.vue'))
@@ -844,17 +897,19 @@ function verifyDatetimeLocalDirect() {
   assert(
     'DT02 静态：批策略页 5 处时间字段走本地直显（TaskSplitRuleConfigGovernanceService = DateTime.Now 落库）',
     dt02,
-    dt02
-      ? '5 处均 formatLocal*，无 formatUtc* / 无裸 dayjs'
-      : checkDetail(tsrcChecks)
+    dt02 ? '5 处均 formatLocal*，无 formatUtc* / 无裸 dayjs' : checkDetail(tsrcChecks)
   )
 
   // DT03/DT04：两套口径的**工具实现**不得互换 —— 页面全改对了、工具内部却反过来，
   // 是最难被页面级探针发现的错法（DT01/DT02 只查调用名，查不到工具体）。
   const dtSrc = readSrc('utils/datetime.ts')
   const dt03Local =
-    /export function formatLocalDateTime\([\s\S]*?dayjs\(s\)\.format\('YYYY-MM-DD HH:mm'\)/.test(dtSrc) &&
-    /export function formatLocalDateTimeSec\([\s\S]*?dayjs\(s\)\.format\('YYYY-MM-DD HH:mm:ss'\)/.test(dtSrc) &&
+    /export function formatLocalDateTime\([\s\S]*?dayjs\(s\)\.format\('YYYY-MM-DD HH:mm'\)/.test(
+      dtSrc
+    ) &&
+    /export function formatLocalDateTimeSec\([\s\S]*?dayjs\(s\)\.format\('YYYY-MM-DD HH:mm:ss'\)/.test(
+      dtSrc
+    ) &&
     /export function formatLocalDate\([\s\S]*?dayjs\(s\)\.format\('YYYY-MM-DD'\)/.test(dtSrc)
   assert(
     'DT03 静态：formatLocalDateTime/Sec/LocalDate 内部为裸 dayjs(s) 直显（治理域不做 UTC→本地位移）',
@@ -869,7 +924,9 @@ function verifyDatetimeLocalDirect() {
     /export function formatUtcDateTimeSec\([\s\S]*?dayjs\.utc\(s\)\.local\(\)\.format\('YYYY-MM-DD HH:mm:ss'\)/.test(
       dtSrc
     ) &&
-    /export function formatUtcDate\([\s\S]*?dayjs\.utc\(s\)\.local\(\)\.format\('YYYY-MM-DD'\)/.test(dtSrc)
+    /export function formatUtcDate\([\s\S]*?dayjs\.utc\(s\)\.local\(\)\.format\('YYYY-MM-DD'\)/.test(
+      dtSrc
+    )
   assert(
     'DT04 静态：formatUtcDate/UtcDateTime/UtcDateTimeSec 内部仍走 dayjs.utc(s).local()（外部 ODS/MES 真 UTC 源）',
     dt04Utc,
@@ -989,7 +1046,9 @@ function checkTsrcPreferredRequired(pageSrc) {
   return {
     rulePresent: /preferredBatchQty:\s*\[/.test(code),
     rejectEmpty:
-      /value\s*==\s*null\s*\|\|\s*Number\(value\)\s*<=\s*0[\s\S]{0,120}经济软目标批量必填/.test(code),
+      /value\s*==\s*null\s*\|\|\s*Number\(value\)\s*<=\s*0[\s\S]{0,120}经济软目标批量必填/.test(
+        code
+      ),
     lowerBound: /Number\(value\)\s*<\s*min[\s\S]{0,120}不能小于经济最小批量/.test(code),
     upperBound: /Number\(value\)\s*>\s*max[\s\S]{0,120}不能大于经济最大批量/.test(code),
     formItemRequired:
@@ -1028,26 +1087,32 @@ function checkTsrcActivate() {
   // api update 方法体（PUT 整对象替换，**不得**借机改 IsActive）
   const updStart = apiCode.indexOf('async update(')
   const updEnd = apiCode.indexOf('async deactivate(')
-  const updBlock = updStart >= 0 ? apiCode.slice(updStart, updEnd > updStart ? updEnd : updStart + 900) : ''
+  const updBlock =
+    updStart >= 0 ? apiCode.slice(updStart, updEnd > updStart ? updEnd : updStart + 900) : ''
 
   return {
-    apiMethod: /async\s+activate\s*\(\s*id\s*:\s*number\s*\)\s*:\s*Promise<TaskSplitRuleConfigDto>/.test(
-      apiCode
+    apiMethod:
+      /async\s+activate\s*\(\s*id\s*:\s*number\s*\)\s*:\s*Promise<TaskSplitRuleConfigDto>/.test(
+        apiCode
+      ),
+    apiUrl: /url:\s*`\/api\/governance\/task-split-rule-configs\/\$\{id\}\/activate`/.test(
+      actBlock
     ),
-    apiUrl: /url:\s*`\/api\/governance\/task-split-rule-configs\/\$\{id\}\/activate`/.test(actBlock),
     apiPost: /apsHttp\.post<TaskSplitRuleConfigDto>\(/.test(actBlock),
     storeAction:
       /async\s+function\s+activate\s*\(\s*id\s*:\s*number\s*\)/.test(storeCode) &&
       /taskSplitRuleConfigApi\.activate\(id\)/.test(storeCode),
     storeExposed: /^\s*activate,\s*$/m.test(storeCode),
     pageHandler:
-      /async\s+function\s+handleActivate\s*\(\s*dto\s*:\s*TaskSplitRuleConfigDto\s*\)/.test(pageCode) &&
-      /store\.activate\(dto\.id\)/.test(pageCode),
+      /async\s+function\s+handleActivate\s*\(\s*dto\s*:\s*TaskSplitRuleConfigDto\s*\)/.test(
+        pageCode
+      ) && /store\.activate\(dto\.id\)/.test(pageCode),
     pageConfirm: /ElMessageBox\.confirm\(\s*'是否确认恢复启用该批策略？'/.test(pageCode),
     pageButton: /v-else[\s\S]{0,240}@click="handleActivate\(row\)"/.test(pageCode),
-    pagePermGate: /v-else[\s\S]{0,240}:disabled="!canEdit"[\s\S]{0,240}@click="handleActivate\(row\)"/.test(
-      pageCode
-    ),
+    pagePermGate:
+      /v-else[\s\S]{0,240}:disabled="!canEdit"[\s\S]{0,240}@click="handleActivate\(row\)"/.test(
+        pageCode
+      ),
     pageGateOnStatus: /v-if="row\.isActive"/.test(pageCode),
     pageButtonLabel: /vi-mdi:play[\s\S]{0,60}启用/.test(pageSrc),
     auditCode: /'Activate'/.test(auditCode),
@@ -1327,7 +1392,8 @@ function staticScanUnimportedElementPlusComponents() {
       }
       if (name && !EP_GLOBAL_COMPONENTS.has(name) && !imported.has(name)) missing.add(name)
     }
-    if (missing.size) problems.push(`${file.slice(SRC_ROOT.length + 1)}: ${[...missing].join(', ')}`)
+    if (missing.size)
+      problems.push(`${file.slice(SRC_ROOT.length + 1)}: ${[...missing].join(', ')}`)
   }
   return problems
 }
@@ -1335,7 +1401,9 @@ function staticScanUnimportedElementPlusComponents() {
 /* ==================== [V] V1.4 收口新增端点（任务 1+2+5） ==================== */
 
 async function verifyV14Additions(token) {
-  log('\n[V] V1.4 收口新增端点（任务 1+2+5 — published-version + compare-with + validate-domain-keys）')
+  log(
+    '\n[V] V1.4 收口新增端点（任务 1+2+5 — published-version + compare-with + validate-domain-keys）'
+  )
 
   // V01: RuleSet 当前 Published 专用端点
   let r = await call('GET', '/api/governance/rule-sets', { token })
@@ -1355,7 +1423,9 @@ async function verifyV14Additions(token) {
   r = await call('GET', '/api/governance/strategy-profiles', { token })
   if (r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0) {
     const profileId = r.json.data[0].strategyProfileId ?? r.json.data[0].StrategyProfileId
-    r = await call('GET', `/api/governance/strategy-profile/${profileId}/published-version`, { token })
+    r = await call('GET', `/api/governance/strategy-profile/${profileId}/published-version`, {
+      token
+    })
     assert(
       'V03 GET /strategy-profile/{id}/published-version 专用端点',
       r.ok || r.code === 404 || r.code === 422,
@@ -1369,7 +1439,9 @@ async function verifyV14Additions(token) {
   r = await call('GET', '/api/governance/parameter-sets', { token })
   if (r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0) {
     const paramSetId = r.json.data[0].parameterSetId ?? r.json.data[0].ParameterSetId
-    r = await call('GET', `/api/governance/parameter-set/${paramSetId}/published-version`, { token })
+    r = await call('GET', `/api/governance/parameter-set/${paramSetId}/published-version`, {
+      token
+    })
     assert(
       'V02 GET /parameter-set/{id}/published-version 专用端点',
       r.ok || r.code === 404 || r.code === 422,
@@ -1404,15 +1476,14 @@ async function verifyV14Additions(token) {
   r = await call('GET', '/api/governance/active-plan', { token })
   const baseId =
     r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0
-      ? r.json.data[0].planVersionId ?? r.json.data[0].PlanVersionId
+      ? (r.json.data[0].planVersionId ?? r.json.data[0].PlanVersionId)
       : null
   if (candidates.length > 0 && baseId) {
-    const candidateId = candidates[0].planVersionId ?? candidates[0].PlanVersionId ?? candidates[0].runId
-    r = await call(
-      'GET',
-      `/api/governance/plan-version/${candidateId}/compare-with/${baseId}`,
-      { token }
-    )
+    const candidateId =
+      candidates[0].planVersionId ?? candidates[0].PlanVersionId ?? candidates[0].runId
+    r = await call('GET', `/api/governance/plan-version/${candidateId}/compare-with/${baseId}`, {
+      token
+    })
     assert(
       'V05 GET /plan-version/{candidateId}/compare-with/{baseId} 双参契约',
       r.ok || r.code === 404 || r.code === 400,
@@ -1579,7 +1650,11 @@ async function verifyJ10A(token) {
       runType: 'LOCAL_RESCHEDULE',
       purpose: 'MANUAL_ADJUSTMENT',
       domainKey: 'FAMILY_INJECTION',
-      scope: { trigger: 'RESOURCE_CALENDAR_CHANGE', priorityMode: 'EXPEDITE', changedResourceIds: [1] }
+      scope: {
+        trigger: 'RESOURCE_CALENDAR_CHANGE',
+        priorityMode: 'EXPEDITE',
+        changedResourceIds: [1]
+      }
     }
   })
   assert(
@@ -1638,11 +1713,7 @@ async function verifyJ10A(token) {
       }
     }
   })
-  assert(
-    'J07 NEW_ORDER_CTP + EXPEDITE 应 400',
-    r.code === 400,
-    `code=${r.code}（CTP 固定 NORMAL）`
-  )
+  assert('J07 NEW_ORDER_CTP + EXPEDITE 应 400', r.code === 400, `code=${r.code}（CTP 固定 NORMAL）`)
 
   // J08 GANTT_ADJUSTMENT taskTargets.targetTime 空
   // ⚠️ 后端 Validator 未覆盖此字段（仅校验 trigger 映射 / PriorityMode 轴 / orderTargets 去重），
@@ -1726,12 +1797,11 @@ function runP01P05Static() {
     'DisableGovernanceInput',
     'ForkDraftResult'
   ]
-  const missingTypes = p01Types.filter(
-    (n) => !staticScanDtoHasField('api/aps-v1/types/rule.ts', n)
-  )
+  const missingTypes = p01Types.filter((n) => !staticScanDtoHasField('api/aps-v1/types/rule.ts', n))
   assert(
     'P01 types/rule.ts 两条平行链契约齐备（主表+版本+输入+GovernanceVersionBase；不含自造的 PublishGovernanceResult）',
-    missingTypes.length === 0 && !staticScanDtoHasField('api/aps-v1/types/rule.ts', 'PublishGovernanceResult'),
+    missingTypes.length === 0 &&
+      !staticScanDtoHasField('api/aps-v1/types/rule.ts', 'PublishGovernanceResult'),
     missingTypes.length === 0 ? '契约类型齐备，无自造结果对象' : `缺失：${missingTypes.join(', ')}`
   )
 
@@ -1752,9 +1822,7 @@ function runP01P05Static() {
   assert(
     'P02 draftBuffer.ts 含 3 算法（flattenBlocks/applyEdit/buildPutBody）+ 5 工具',
     missingExports.length === 0,
-    missingExports.length === 0
-      ? '算法 + 工具齐备'
-      : `缺失：${missingExports.join(', ')}`
+    missingExports.length === 0 ? '算法 + 工具齐备' : `缺失：${missingExports.join(', ')}`
   )
 
   // P03 两个 store 各自的 actions / getters（2026-10-22 拆分后重写）
@@ -1782,7 +1850,16 @@ function runP01P05Static() {
     missingRulesActions.length === 0 ? '规则集动作齐备' : `缺失：${missingRulesActions.join(', ')}`
   )
 
-  const p03ParamActions = ['loadList', 'loadDetail', 'loadDiff', 'onSaveDraft', 'validateDraft', 'publish', 'disable', 'forkDraft']
+  const p03ParamActions = [
+    'loadList',
+    'loadDetail',
+    'loadDiff',
+    'onSaveDraft',
+    'validateDraft',
+    'publish',
+    'disable',
+    'forkDraft'
+  ]
   const missingParamActions = p03ParamActions.filter((n) => !hasFn(paramStoreSrcP03, n))
   assert(
     'P03 parameterSets.ts 含参数集 8 个动作（两条链各自独立，动作不再混在 rules.ts）',
@@ -1807,7 +1884,8 @@ function runP01P05Static() {
   )
 
   // P04 Rules.vue UI 实施
-  const rulesVueHasNewDraft = staticScanDtoHasField('views/Aps/Rules.vue', '+ 新建草稿') ||
+  const rulesVueHasNewDraft =
+    staticScanDtoHasField('views/Aps/Rules.vue', '+ 新建草稿') ||
     staticScanDtoHasField('views/Aps/Rules.vue', '新建草稿')
   assert(
     'P04 Rules.vue 含 [+ 新建草稿] 按钮 + Dialog',
@@ -1816,7 +1894,8 @@ function runP01P05Static() {
   )
 
   // 5 主题块随参数集一起搬到独立页（2026-10-22 拆分）：规则集页不该再出现参数集主题块
-  const paramVueHasBlocks = staticScanDtoHasField('views/Aps/ParameterSets.vue', 'BLOCK_LABELS') &&
+  const paramVueHasBlocks =
+    staticScanDtoHasField('views/Aps/ParameterSets.vue', 'BLOCK_LABELS') &&
     staticScanDtoHasField('views/Aps/ParameterSets.vue', 'rowsGrouped')
   assert(
     'P04 ParameterSets.vue 含 BLOCK_LABELS 字典 + rowsGrouped 计算（5 主题块在参数集页）',
@@ -1824,7 +1903,8 @@ function runP01P05Static() {
     paramVueHasBlocks ? '5 块区隔在参数集页，规则集页无残留' : '5 块区隔缺失或仍在规则集页'
   )
 
-  const rulesVueHasDialogs = staticScanDtoHasField('views/Aps/Rules.vue', 'createDraftDialog') &&
+  const rulesVueHasDialogs =
+    staticScanDtoHasField('views/Aps/Rules.vue', 'createDraftDialog') &&
     staticScanDtoHasField('views/Aps/Rules.vue', 'saveDraftDialog')
   assert(
     'P04 Rules.vue 含 createDraftDialog + saveDraftDialog 双 Dialog',
@@ -1863,7 +1943,9 @@ function runP01P05Static() {
   assert(
     'P06b 静态：buildPutBody 不 delete contentSnapshotJson（换型规则只存这一列，删了会清空 DRAFT）',
     p06bNoDelete,
-    p06bNoDelete ? '保持 spread 原样回传' : '代码里出现了 delete contentSnapshotJson —— 会清空 DRAFT 换型规则'
+    p06bNoDelete
+      ? '保持 spread 原样回传'
+      : '代码里出现了 delete contentSnapshotJson —— 会清空 DRAFT 换型规则'
   )
 
   const p06bKeepsSpread = /\.\.\.governance,/.test(draftBufferCode)
@@ -1898,8 +1980,9 @@ function runP01P05Static() {
   const p08UsesBackendStatus =
     /const\s+hasVersion\s*=\s*r\.status\s*!=\s*null/.test(ruleApiSrc) &&
     /status:\s*hasVersion\s*\?\s*normalizeRuleStatus\(r\.status\)/.test(ruleApiSrc)
-  const p08NoIsActiveDerive =
-    !/isActive\s*===\s*false\s*\?\s*'DISABLED'\s*:\s*'PUBLISHED'/.test(ruleApiSrc)
+  const p08NoIsActiveDerive = !/isActive\s*===\s*false\s*\?\s*'DISABLED'\s*:\s*'PUBLISHED'/.test(
+    ruleApiSrc
+  )
   const p08TypeHasFlag = /hasVersion:\s*boolean/.test(readSrc('api/aps-v1/types/rule.ts'))
   const p08NoVersionConst =
     /export\s+const\s+NO_VERSION\s*=\s*'NO_VERSION'/.test(readSrc('api/aps-v1/types/common.ts')) &&
@@ -1961,7 +2044,9 @@ function runP01P05Static() {
   const sp01ViewFiltersKpi =
     /const\s+kpiStatuses\s*=\s*computed/.test(spVueSrc) &&
     /STRATEGY_V1_REACHABLE_STATUSES\.includes\(s\)/.test(spVueSrc)
-  const sp01ViewNoFullSixIterate = !/v-for="\(meta,\s*key\)\s+in\s+STRATEGY_STATUS_META"/.test(spVueSrc)
+  const sp01ViewNoFullSixIterate = !/v-for="\(meta,\s*key\)\s+in\s+STRATEGY_STATUS_META"/.test(
+    spVueSrc
+  )
   const sp01SurfacesUnexpected =
     /statusCounts\.value\[s\]\s*>\s*0/.test(spVueSrc) && /unexpected/.test(spVueSrc)
   const sp01All =
@@ -1982,12 +2067,15 @@ function runP01P05Static() {
    */
   const spDraftSrc = readSrc('views/Aps/components/StrategyDraftDialog.vue')
   const sp03ShowsCodes =
-    /row\.ruleSetVersionCode/.test(spVueSrc) && /row\.parameterSetVersionCode/.test(spVueSrc) &&
+    /row\.ruleSetVersionCode/.test(spVueSrc) &&
+    /row\.parameterSetVersionCode/.test(spVueSrc) &&
     /currentVersion\.ruleSetVersionCode/.test(spVueSrc) &&
     /runTrace\.ruleSetVersionCode/.test(spVueSrc)
   const sp03NoRawIdColumn =
-    !/prop="ruleSetVersionId"/.test(spVueSrc) && !/prop="parameterSetVersionId"/.test(spVueSrc) &&
-    !/label="规则集版本 ID"/.test(spVueSrc) && !/label="参数集版本 ID"/.test(spVueSrc)
+    !/prop="ruleSetVersionId"/.test(spVueSrc) &&
+    !/prop="parameterSetVersionId"/.test(spVueSrc) &&
+    !/label="规则集版本 ID"/.test(spVueSrc) &&
+    !/label="参数集版本 ID"/.test(spVueSrc)
   assert(
     'SP03 静态：策略版本表/详情/追溯展示 ruleSetVersionCode、parameterSetVersionCode 编码（不露裸 Id）',
     sp03ShowsCodes && sp03NoRawIdColumn,
@@ -2033,24 +2121,21 @@ function runP01P05Static() {
   const sp05Dialog = readSrc('views/Aps/components/StrategyDraftDialog.vue')
   const sp05Types = readSrc('api/aps-v1/types/strategyProfile.ts')
   const sp05NoPaging =
-    /listRuleSets\(\s*\)/.test(sp05Dialog) &&
-    !/listRuleSets\(\s*\{[^}]*pageSize/.test(sp05Dialog)
+    /listRuleSets\(\s*\)/.test(sp05Dialog) && !/listRuleSets\(\s*\{[^}]*pageSize/.test(sp05Dialog)
   assert(
     'SP05a 静态：策略 DRAFT 取规则集主表不带 pageSize（后端硬顶 500 会截掉有版本的 id 1 / 538）',
     sp05NoPaging,
     sp05NoPaging ? '全量取数' : '仍带分页参数，会漏掉前 500 条之外的有版本规则集'
   )
-  const sp05FilterHasVersion = /\.filter\(\s*\(r\)\s*=>\s*r\.isActive\s*&&\s*r\.status\s*!=\s*null/.test(
-    sp05Dialog
-  )
+  const sp05FilterHasVersion =
+    /\.filter\(\s*\(r\)\s*=>\s*r\.isActive\s*&&\s*r\.status\s*!=\s*null/.test(sp05Dialog)
   assert(
     'SP05b 静态：一级规则集下拉只列「已配版本」的（698 条里 695 条无版本行，列出来选了就是空）',
     sp05FilterHasVersion,
     sp05FilterHasVersion ? '已按 status 过滤' : '未过滤无版本的规则集，用户选完才发现下拉是空的'
   )
-  const sp05StatusDeclared = /interface RuleSetDto\s*\{[\s\S]{0,600}status\?:\s*string\s*\|\s*null/.test(
-    sp05Types
-  )
+  const sp05StatusDeclared =
+    /interface RuleSetDto\s*\{[\s\S]{0,600}status\?:\s*string\s*\|\s*null/.test(sp05Types)
   assert(
     'SP05c 静态：RuleSetDto 声明后端版本摘要字段 status（WhenWritingNull：有版本才有，是判「已配版本」的唯一依据）',
     sp05StatusDeclared,
@@ -2077,9 +2162,8 @@ function runP01P05Static() {
     sp06NoPaging,
     sp06NoPaging ? '全量取数' : '仍带分页参数，会漏掉前 500 条之外的有版本参数集'
   )
-  const sp06FilterHasVersion = /\.filter\(\s*\(p\)\s*=>\s*p\.isActive\s*&&\s*p\.status\s*!=\s*null/.test(
-    sp05Dialog
-  )
+  const sp06FilterHasVersion =
+    /\.filter\(\s*\(p\)\s*=>\s*p\.isActive\s*&&\s*p\.status\s*!=\s*null/.test(sp05Dialog)
   assert(
     'SP06b 静态：一级参数集下拉只列「已配版本」的（722 条里 719 条无版本行，列出来选了就是空）',
     sp06FilterHasVersion,
@@ -2120,14 +2204,17 @@ function runP01P05Static() {
       ? '又加了 timeout 兜底：会把将来真实的慢响应静默容忍掉，根因被掩盖'
       : '已恢复默认超时'
   )
-  const sp07NoRawAxiosText = !/ElMessage\.error\(`[^`]*\$\{\(err as Error\)\.message\}/.test(sp05Dialog)
+  const sp07NoRawAxiosText = !/ElMessage\.error\(`[^`]*\$\{\(err as Error\)\.message\}/.test(
+    sp05Dialog
+  )
   assert(
     'SP07b 静态：策略 DRAFT 四处加载失败提示不再把 axios 原文（timeout of 30000ms exceeded）抛给用户',
     sp07NoRawAxiosText,
     sp07NoRawAxiosText ? '已是大白话' : '仍有 ElMessage.error 拼接 err.message'
   )
 
-  const rulesVueHasDisableButton = staticScanDtoHasField('views/Aps/Rules.vue', 'vi-mdi:archive" /> 停用') ||
+  const rulesVueHasDisableButton =
+    staticScanDtoHasField('views/Aps/Rules.vue', 'vi-mdi:archive" /> 停用') ||
     staticScanDtoHasField('views/Aps/Rules.vue', 'vi-mdi:archive" />\n              停用') ||
     /vi-mdi:archive"\s*\/>\s*停用/.test(readSrc('views/Aps/Rules.vue'))
   assert(
@@ -2136,21 +2223,27 @@ function runP01P05Static() {
     rulesVueHasDisableButton ? '按钮文案对齐' : '按钮仍是「退役」或缺图标的「停用」'
   )
 
-  const rulesVueHasDisableDialogTitle = staticScanDtoHasField('views/Aps/Rules.vue', 'title="停用已发布规则集"')
+  const rulesVueHasDisableDialogTitle = staticScanDtoHasField(
+    'views/Aps/Rules.vue',
+    'title="停用已发布规则集"'
+  )
   assert(
     'P06.2 Rules.vue Disable Dialog 标题 = 「停用已发布规则集」（不再是「退役...」）',
     rulesVueHasDisableDialogTitle,
     rulesVueHasDisableDialogTitle ? 'Dialog 标题已对齐' : 'Dialog 标题未替换'
   )
 
-  const rulesVueNoRetireUserFacing = !/退役后不可恢复|确认退役|>退役</.test(readSrc('views/Aps/Rules.vue'))
+  const rulesVueNoRetireUserFacing = !/退役后不可恢复|确认退役|>退役</.test(
+    readSrc('views/Aps/Rules.vue')
+  )
   assert(
     'P06.3 Rules.vue 无「退役后不可恢复/确认退役/>退役<」用户可见残留（注释/文档引用 RETIRED 不计）',
     rulesVueNoRetireUserFacing,
     rulesVueNoRetireUserFacing ? '无残留' : '仍有「退役」用户可见文案'
   )
 
-  const rulesVueCallsDisable = /rulesStore\.disable\(/.test(readSrc('views/Aps/Rules.vue')) &&
+  const rulesVueCallsDisable =
+    /rulesStore\.disable\(/.test(readSrc('views/Aps/Rules.vue')) &&
     !/rulesStore\.retire\(/.test(readSrc('views/Aps/Rules.vue'))
   assert(
     'P06.4 Rules.vue 调 rulesStore.disable()（不再调 rulesStore.retire）',
@@ -2158,7 +2251,8 @@ function runP01P05Static() {
     rulesVueCallsDisable ? '调用栈已切到 disable' : '仍调用 retire 或未切到 disable'
   )
 
-  const storeActionRenamed = /async\s+function\s+disable\s*\(/.test(readSrc('store/modules/aps/rules.ts')) &&
+  const storeActionRenamed =
+    /async\s+function\s+disable\s*\(/.test(readSrc('store/modules/aps/rules.ts')) &&
     !/async\s+function\s+retire\s*\(/.test(readSrc('store/modules/aps/rules.ts'))
   assert(
     'P06.5 rules.ts store action = disable()（不再是 retire()）',
@@ -2168,7 +2262,8 @@ function runP01P05Static() {
 
   // 停用结果不再造对象：后端只返一句文本，store 发布/停用后重取列表读真状态（R04/R15 同源）
   const rulesStoreSrcP06 = readSrc('store/modules/aps/rules.ts')
-  const storeStateRenamed = /canDisable\b/.test(rulesStoreSrcP06) &&
+  const storeStateRenamed =
+    /canDisable\b/.test(rulesStoreSrcP06) &&
     !/lastRetire\b/.test(rulesStoreSrcP06) &&
     !/canRetire\b/.test(rulesStoreSrcP06) &&
     !/lastDisable\b/.test(rulesStoreSrcP06)
@@ -2178,16 +2273,18 @@ function runP01P05Static() {
     storeStateRenamed ? 'state/getter 已对齐' : '仍有 lastDisable/lastRetire 自造结果对象'
   )
 
-  const apiMethodRenamed = /async\s+disableRuleSet\s*\(input:\s*DisableRuleInput\)\s*:\s*Promise<void>/.test(
-    readSrc('api/aps-v1/rule.ts')
-  )
+  const apiMethodRenamed =
+    /async\s+disableRuleSet\s*\(input:\s*DisableRuleInput\)\s*:\s*Promise<void>/.test(
+      readSrc('api/aps-v1/rule.ts')
+    )
   assert(
     'P06.7 rule.ts API 方法 = disableRuleSet(input: DisableRuleInput): Promise<void>（调 /disable 端点）',
     apiMethodRenamed,
     apiMethodRenamed ? 'API 方法签名已对齐' : 'API 方法仍叫 retire 或返回自造结果对象'
   )
 
-  const typesRenamed = /export\s+interface\s+DisableRuleInput\b/.test(readSrc('api/aps-v1/types/rule.ts')) &&
+  const typesRenamed =
+    /export\s+interface\s+DisableRuleInput\b/.test(readSrc('api/aps-v1/types/rule.ts')) &&
     !/export\s+interface\s+DisableRuleResult\b/.test(readSrc('api/aps-v1/types/rule.ts')) &&
     !/export\s+interface\s+RetireRuleInput\b/.test(readSrc('api/aps-v1/types/rule.ts')) &&
     !/export\s+interface\s+RetireRuleResult\b/.test(readSrc('api/aps-v1/types/rule.ts'))
@@ -2200,18 +2297,20 @@ function runP01P05Static() {
   // P07 静态：Rules.vue KPI + Tab 用 UI 流程 3 态子集（v1.4 §二十 6 态冻结；前端无 submit/approve/archive 入口）
   // 历史：2026-10-12 用户观察到 SUBMITTED/APPROVED/ARCHIVED 在 KPI/Tab 中永远是 0 噪声；3 态即可覆盖 UI 实际流程
   // 保留 RULE_STATUSES（6 态）作 wire 兼容；新增 RULE_STATUSES_UI（3 态）专供 KPI/Tab v-for
-  const commonHasUiSubset = /export\s+const\s+RULE_STATUSES_UI\s*=\s*\[\s*'DRAFT'\s*,\s*'PUBLISHED'\s*,\s*'DISABLED'\s*\]/.test(
-    readSrc('api/aps-v1/types/common.ts')
-  )
+  const commonHasUiSubset =
+    /export\s+const\s+RULE_STATUSES_UI\s*=\s*\[\s*'DRAFT'\s*,\s*'PUBLISHED'\s*,\s*'DISABLED'\s*\]/.test(
+      readSrc('api/aps-v1/types/common.ts')
+    )
   assert(
     'P07.1 common.ts 导出 RULE_STATUSES_UI = [DRAFT, PUBLISHED, DISABLED]（6 态 RULE_STATUSES 保留供类型/normalize）',
     commonHasUiSubset,
     commonHasUiSubset ? '常量定义齐备' : 'RULE_STATUSES_UI 缺失或元素错'
   )
 
-  const commonHasSixStates = /export\s+const\s+RULE_STATUSES\s*=\s*\[\s*'DRAFT'\s*,\s*'SUBMITTED'\s*,\s*'APPROVED'\s*,\s*'PUBLISHED'\s*,\s*'DISABLED'\s*,\s*'ARCHIVED'\s*\]/.test(
-    readSrc('api/aps-v1/types/common.ts')
-  )
+  const commonHasSixStates =
+    /export\s+const\s+RULE_STATUSES\s*=\s*\[\s*'DRAFT'\s*,\s*'SUBMITTED'\s*,\s*'APPROVED'\s*,\s*'PUBLISHED'\s*,\s*'DISABLED'\s*,\s*'ARCHIVED'\s*\]/.test(
+      readSrc('api/aps-v1/types/common.ts')
+    )
   assert(
     'P07.2 common.ts 保留 6 态 RULE_STATUSES（DDL 冻结兼容；normalize 与 Record 键空间仍按 6 态）',
     commonHasSixStates,
@@ -2227,16 +2326,24 @@ function runP01P05Static() {
     rulesVueKpiLoopUi3 ? '页签已切 3 态' : '页签仍遍历 6 态'
   )
 
-  const rulesVueTabLoopUi3 = readSrc('views/Aps/Rules.vue').match(/v-for="key in (RULE_STATUSES|RULE_STATUSES_UI)"/g) ?? []
-  const tabsAllUi = rulesVueTabLoopUi3.length === 1 && rulesVueTabLoopUi3.every((s) => s.includes('RULE_STATUSES_UI'))
+  const rulesVueTabLoopUi3 =
+    readSrc('views/Aps/Rules.vue').match(/v-for="key in (RULE_STATUSES|RULE_STATUSES_UI)"/g) ?? []
+  const tabsAllUi =
+    rulesVueTabLoopUi3.length === 1 &&
+    rulesVueTabLoopUi3.every((s) => s.includes('RULE_STATUSES_UI'))
   assert(
     'P07.4 Rules.vue 只有状态页签一处 v-for 遍历状态，且用 RULE_STATUSES_UI',
     tabsAllUi,
-    tabsAllUi ? '唯一一处且为 3 态' : `命中 ${rulesVueTabLoopUi3.length} 处：${rulesVueTabLoopUi3.join(' | ')}`
+    tabsAllUi
+      ? '唯一一处且为 3 态'
+      : `命中 ${rulesVueTabLoopUi3.length} 处：${rulesVueTabLoopUi3.join(' | ')}`
   )
 
-  const rulesVueSixTabGone = !/<ElRadioButton[^>]*v-for="key in RULE_STATUSES"/.test(readSrc('views/Aps/Rules.vue')) &&
-    !/<div[^>]*v-for="key in RULE_STATUSES"\s*:key="key"\s*class="kpi-pill"/.test(readSrc('views/Aps/Rules.vue'))
+  const rulesVueSixTabGone =
+    !/<ElRadioButton[^>]*v-for="key in RULE_STATUSES"/.test(readSrc('views/Aps/Rules.vue')) &&
+    !/<div[^>]*v-for="key in RULE_STATUSES"\s*:key="key"\s*class="kpi-pill"/.test(
+      readSrc('views/Aps/Rules.vue')
+    )
   assert(
     'P07.5 Rules.vue 已无遍历 6 态的 v-for（防 SUBMITTED/APPROVED/ARCHIVED 噪声恢复）',
     rulesVueSixTabGone,
@@ -2252,17 +2359,14 @@ async function verifyParameterSetDraft(token) {
 
   // P06 探测：取一个 RuleSet id（来自列表）
   let r = await call('GET', '/api/governance/rule-sets', { token })
-  const firstRuleSet = r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0
-    ? r.json.data[0]
-    : null
+  const firstRuleSet =
+    r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0 ? r.json.data[0] : null
   // 后端实测返回 { id, ruleSetCode, ... }（camelCase）；前端 v1.4 §二十契约可能返 ruleSetId
-  const ruleSetId =
-    firstRuleSet?.ruleSetId ?? firstRuleSet?.RuleSetId ?? firstRuleSet?.id ?? null
+  const ruleSetId = firstRuleSet?.ruleSetId ?? firstRuleSet?.RuleSetId ?? firstRuleSet?.id ?? null
 
   r = await call('GET', '/api/governance/parameter-sets', { token })
-  const firstParamSet = r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0
-    ? r.json.data[0]
-    : null
+  const firstParamSet =
+    r.ok && Array.isArray(r.json?.data) && r.json.data.length > 0 ? r.json.data[0] : null
   const parameterSetId =
     firstParamSet?.parameterSetId ?? firstParamSet?.ParameterSetId ?? firstParamSet?.id ?? null
 
@@ -2449,8 +2553,10 @@ async function verifyParameterSetDraft(token) {
       !/addedCount/.test(src)
     // 两个页面各自渲染自己的 diff（参数集页独立后不再共用规则集页的对比 Tab）
     p16View =
-      /changedFields/.test(rulesVueSrc) && noFakeCounts(rulesVueSrc) &&
-      /changedFields/.test(psVueSrc) && noFakeCounts(psVueSrc)
+      /changedFields/.test(rulesVueSrc) &&
+      noFakeCounts(rulesVueSrc) &&
+      /changedFields/.test(psVueSrc) &&
+      noFakeCounts(psVueSrc)
     p16PsDiff =
       /async\s+diffVersions\s*\(/.test(psApiSrc) && /\/parameter-set\/version\/diff/.test(psApiSrc)
   } catch {
@@ -2493,7 +2599,9 @@ async function verifyParameterSetDraft(token) {
   assert(
     'P17 静态：参数集发布按独立权限码 aps.parameter.publish 闸住（D-1，不随规则发布权获得）',
     p17Gate,
-    p17Gate ? '参数集 store 已在自己的发布入口前置判权' : '参数集发布未按 aps.parameter.publish 前置拦截，或规则集侧仍在越权判码'
+    p17Gate
+      ? '参数集 store 已在自己的发布入口前置判权'
+      : '参数集发布未按 aps.parameter.publish 前置拦截，或规则集侧仍在越权判码'
   )
 
   /* ===== P18 mock 角色 preset 的 D-1 参数集发布码归属 =====
@@ -2546,7 +2654,6 @@ async function verifyParameterSetDraft(token) {
       ? '仅 admin.aps 持该码；admin.system 与其余 mock 角色均未持'
       : '唯一持有者缺失，或该码被误发给 admin.system / 非发布角色（或锚点不唯一）'
   )
-
 }
 
 /* ==================== [P19/P20] 枚举错误文案中文映射 + 锚点提示（纯静态，不登录）====================
@@ -2566,9 +2673,7 @@ function runEnumMappingStatic() {
    *  - 反向探针自证可失败：删掉任一 marker / 改用英文名替换 / 改回硬编码后端词 → 转红
    */
   const vmSrc = readSrc('api/aps-v1/validationMessages.ts')
-  const vmCode = vmSrc
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '')
+  const vmCode = vmSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
   const p19HasFile = vmCode.length > 0
   assert(
     'P19 静态：存在枚举错误文案中文映射层 api/aps-v1/validationMessages.ts',
@@ -2581,7 +2686,9 @@ function runEnumMappingStatic() {
   assert(
     'P19 静态：映射层按 message 字段名前缀区分三条枚举（G1 一个错误码两个字段 ⇒ 不能只按 code 映射）',
     p19MarkerOk,
-    p19MarkerOk ? '三条判别词齐备' : `缺：${p19Markers.filter((m) => !vmCode.includes(m)).join(', ')}`
+    p19MarkerOk
+      ? '三条判别词齐备'
+      : `缺：${p19Markers.filter((m) => !vmCode.includes(m)).join(', ')}`
   )
 
   const p19UsesOwnLabels = /lookupParameterEnum\(/.test(vmCode)
@@ -2704,7 +2811,9 @@ function runParameterSetUxStatic() {
   assert(
     'P29 静态：类型列显示中文（是/否 · 数字 · 文本），不直出 BOOLEAN / NUMBER',
     p29Ok,
-    p29Ok ? '中文类型名' : `映射表${p29Map ? '有' : '缺'} / 渲染处${p29Used ? '已用' : '仍直出 row.type'}`
+    p29Ok
+      ? '中文类型名'
+      : `映射表${p29Map ? '有' : '缺'} / 渲染处${p29Used ? '已用' : '仍直出 row.type'}`
   )
 
   /* -------- P30 删除确认框用中文名 -------- */
@@ -2730,11 +2839,14 @@ function runParameterSetUxStatic() {
   assert(
     'P32 静态：文本清单在参数表里可编辑（原先加完就变只读 JSON 串，只能删了重加）',
     p32Ok,
-    p32Ok ? '文本清单走多行编辑' : `展开判定${p32Draft ? '有' : '缺'} / 页面编辑入口${p32Page ? '有' : '缺'}`
+    p32Ok
+      ? '文本清单走多行编辑'
+      : `展开判定${p32Draft ? '有' : '缺'} / 页面编辑入口${p32Page ? '有' : '缺'}`
   )
 
   /* -------- P33 目录边界并入 -------- */
-  const p33Ok = /lookupParameterLimits\(block, path\) \?\? \{ min: def\?\.min, max: def\?\.max \}/.test(draft)
+  const p33Ok =
+    /lookupParameterLimits\(block, path\) \?\? \{ min: def\?\.min, max: def\?\.max \}/.test(draft)
   assert(
     'P33 静态：字段目录的 min/max 并入参数行（parameterSetEnums 已有口径优先）',
     p33Ok,
@@ -2754,7 +2866,9 @@ function runParameterSetUxStatic() {
       page
     )
   const p34Example = /addFieldExamples\(blockKey\)/.test(page)
-  const p34FromCatalog = /listBlockFields\(blockKey\)[\s\S]{0,120}\.map\(\(f\) => f\.label\)/.test(page)
+  const p34FromCatalog = /listBlockFields\(blockKey\)[\s\S]{0,120}\.map\(\(f\) => f\.label\)/.test(
+    page
+  )
   // 截到标签结束 `>`：`:disabled` 排在 class 之后，只截到 class 会漏判
   const addBtnTag = page.match(/<ElButton[\s\S]{0,600}?class="block-add-btn"[\s\S]{0,400}?>/)
   const p34BtnVisible = !!addBtnTag && !/\blink\b/.test(addBtnTag[0])
@@ -2820,11 +2934,11 @@ function runParameterSetUxStatic() {
   ]
   const p35List = JSON.stringify([...inertPaths].sort()) === JSON.stringify(expectedInert)
   const p35Excluded = forbiddenInert.every((p) => !inertPaths.includes(p))
-  const p35Helper = /isInertBlockField\(block: BlockKey, path: string\): boolean[\s\S]{0,80}INERT_FIELD_PATHS\[block\][\s\S]{0,40}\.includes\(path\)/.test(
-    catalog
-  )
-  const p35Wired =
-    (draft.match(/inert: isInertBlockField\(block, keyPath\)/g) ?? []).length === 2
+  const p35Helper =
+    /isInertBlockField\(block: BlockKey, path: string\): boolean[\s\S]{0,80}INERT_FIELD_PATHS\[block\][\s\S]{0,40}\.includes\(path\)/.test(
+      catalog
+    )
+  const p35Wired = (draft.match(/inert: isInertBlockField\(block, keyPath\)/g) ?? []).length === 2
   const p35Ok = p35List && p35Excluded && p35Helper && p35Wired
   assert(
     'P35 静态：无消费者字段表恰好 12 项（锁 4/供 3/采 1/求解 4/守门 0），且不含已消费/待激活字段',
@@ -2941,9 +3055,7 @@ function runParameterSetUxStatic() {
    *  - 反向破坏自证：把 refreshDiff 改成不调 pickDiffPair / 把 loadDetail 里的 refreshDiff 删掉
    *    / 把旧 targetVer 写法塞回去 ⇒ 必转红 */
   const pdSrc = readSrc('api/aps-v1/parameterDiff.ts')
-  const pdCode = pdSrc
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '')
+  const pdCode = pdSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
   const p41HasPicker = /export function pickDiffPair\s*\(/.test(pdCode)
   // ⚠️ 判据必须落在**具体函数体**上：只判「整个文件里出现过 await refreshDiff()」会假绿 ——
   //   onSaveDraft 里也有一次调用，摘掉 loadDetail 里的那次探针仍绿。
@@ -3219,10 +3331,7 @@ function runWarehouseRefStatic() {
     /buffer\.value\.dirty\[block\]\s*=\s*true/.test(psStore) &&
     /buffer\.value\.dirty\.procurement\s*=\s*true/.test(psStore)
   const p23Ok =
-    p23KeepRendered &&
-    p23RemovedKinds.length === 0 &&
-    p23MissingActions.length === 0 &&
-    p23Writes
+    p23KeepRendered && p23RemovedKinds.length === 0 && p23MissingActions.length === 0 && p23Writes
   assert(
     'P23 静态：采购只渲染工作簿收录的「采购仓库优先级」；提前期/到货偏移编辑器已撤，四个写动作与载荷回写保留',
     p23Ok,
@@ -3245,7 +3354,8 @@ function runWarehouseRefStatic() {
       : `下拉控件${p24SelectOk ? '有' : '缺'} 自由文本${p24NoFreeText ? '无' : '有'} ⇒ 可拼出假编码`
   )
   // 下拉项必须来自字典（不能是前端自造清单）
-  const p24FromDict = /store\.warehouseDict/.test(editorSrc) && /optionsFor\(|unusedOptions\(/.test(editorSrc)
+  const p24FromDict =
+    /store\.warehouseDict/.test(editorSrc) && /optionsFor\(|unusedOptions\(/.test(editorSrc)
   assert(
     'P24 静态：下拉选项来自后端字典（store.warehouseDict），不是前端自造清单',
     p24FromDict,
@@ -3278,19 +3388,23 @@ function runWarehouseRefStatic() {
   )
 
   /* -------- P25 fork 前置提示（非阻断） -------- */
-  const p25Hint =
-    psView.includes('forkSourceUnknownCodes') && psView.includes('仓库字典里找不到')
+  const p25Hint = psView.includes('forkSourceUnknownCodes') && psView.includes('仓库字典里找不到')
   const p25StoreFn = fnBodyOf(psStore, 'checkForkSourceWarehouseRefs')
   const p25HasCheck = p25StoreFn.length > 0 && /getParameterSetVersion/.test(p25StoreFn)
   const p25Ok = p25Hint && p25HasCheck
   assert(
     'P25 静态：fork 对话框前置提示源版本里的未知仓库编码（3号位 §四）',
     p25Ok,
-    p25Ok ? '提示落点 + 预检动作齐备' : `提示${p25Hint ? '有' : '缺'} 预检${p25HasCheck ? '有' : '缺'}`
+    p25Ok
+      ? '提示落点 + 预检动作齐备'
+      : `提示${p25Hint ? '有' : '缺'} 预检${p25HasCheck ? '有' : '缺'}`
   )
   // 非阻断：预检不许抛错/弹确认框挡住 fork
   const p25NoThrow = !/throw\s/.test(p25StoreFn) && !/ElMessageBox|confirm\(/.test(p25StoreFn)
-  const p25ForkBody = fnBodyOf(stripComments(readSrc('views/Aps/ParameterSets.vue')), 'onCreateDraft')
+  const p25ForkBody = fnBodyOf(
+    stripComments(readSrc('views/Aps/ParameterSets.vue')),
+    'onCreateDraft'
+  )
   const p25ForkNotBlocked = !/ElMessageBox|confirm\(/.test(p25ForkBody)
   assert(
     'P25 静态：fork 预检只是提示、不阻断（预检失败不挡 fork）',
@@ -3300,7 +3414,8 @@ function runWarehouseRefStatic() {
 
   /* -------- P26 通用参数表剔除四处落点 -------- */
   const p26Filter =
-    /isWarehouseRefRow\(/.test(psStore) && /if\s*\(\s*isWarehouseRefRow\(row\.block,\s*row\.path\)\s*\)\s*return/.test(psStore)
+    /isWarehouseRefRow\(/.test(psStore) &&
+    /if\s*\(\s*isWarehouseRefRow\(row\.block,\s*row\.path\)\s*\)\s*return/.test(psStore)
   assert(
     'P26 静态：通用参数表剔除四处仓库落点（避免同一数据两处显示、只读 JSON 与编辑器打架）',
     p26Filter,
@@ -3340,8 +3455,9 @@ function runWarehouseRefStatic() {
 
   /* -------- P36 采购类两个落点：原材料库独立分组置顶 -------- */
   const p36Tag = /<ElOptionGroup[^>]*label="原材料库"/.test(editorSrc)
-  const p36Kinds =
-    /groupRaw[\s\S]{0,300}procurement-priority[\s\S]{0,300}purchase-lt/.test(editorSrc)
+  const p36Kinds = /groupRaw[\s\S]{0,300}procurement-priority[\s\S]{0,300}purchase-lt/.test(
+    editorSrc
+  )
   // 三个落点各有一处分组渲染（优先级行编辑 / 优先级添加 / 默认采购提前期）
   const p36Count = (editorSrc.match(/label="原材料库"/g) || []).length
   const p36Ok = p36Tag && p36Kinds && p36Count >= 3
@@ -3462,7 +3578,9 @@ function runAnchorResourceStatic() {
   assert(
     'A02 静态：载入参数集时调用补键（存量块没有这个键 ⇒ 页面得有可编辑的录入项）',
     a02Called,
-    a02Called ? '载入即补键' : 'loadDetail 里没有调用 ensureAnchorResourceCodeKey ⇒ 存量参数集永远看不到录入项'
+    a02Called
+      ? '载入即补键'
+      : 'loadDetail 里没有调用 ensureAnchorResourceCodeKey ⇒ 存量参数集永远看不到录入项'
   )
 
   /* -------- A03 只对非空块补键 -------- */
@@ -3508,7 +3626,9 @@ function runAnchorResourceStatic() {
   assert(
     'A06 静态：写动作写 workingBlocks 并置脏 solverStrategy（不落库 = 改完看不到）',
     a06Write && a06Dirty,
-    a06Write && a06Dirty ? '写入 + 置脏齐备' : `写入${a06Write ? '有' : '无'} 置脏${a06Dirty ? '有' : '无'}`
+    a06Write && a06Dirty
+      ? '写入 + 置脏齐备'
+      : `写入${a06Write ? '有' : '无'} 置脏${a06Dirty ? '有' : '无'}`
   )
 
   /* -------- A07 写入 trim -------- */
@@ -3627,7 +3747,8 @@ function runParameterSetFieldsStatic() {
   const pf03Collect = fnBodyOf(psPage, 'collectAddFieldValue')
   const pf03UndefinedGuard = (pf03Collect.match(/undefined\s*\?\s*null/g) || []).length >= 3
   const pf03EmptyGuard =
-    /\?\s*t\s*:\s*null/.test(pf03Collect) && /items\.length\s*\?\s*items\s*:\s*null/.test(pf03Collect)
+    /\?\s*t\s*:\s*null/.test(pf03Collect) &&
+    /items\.length\s*\?\s*items\s*:\s*null/.test(pf03Collect)
   const pf03Ok = pf03NoPrefill && pf03UndefinedGuard && pf03EmptyGuard
   assert(
     'PF03 静态：不注入任何默认值（目录无默认值字段 + 未填的控件一律判为「没填」）',
@@ -3672,7 +3793,9 @@ function runParameterSetFieldsStatic() {
   assert(
     'PF05 静态：写动作走 applyEdit 写 workingBlocks 并置脏（改完看得见、存得进）',
     pf05Write && pf05Dirty,
-    pf05Write && pf05Dirty ? '写入 + 置脏齐备' : `写入${pf05Write ? '有' : '无'} 置脏${pf05Dirty ? '有' : '无'}`
+    pf05Write && pf05Dirty
+      ? '写入 + 置脏齐备'
+      : `写入${pf05Write ? '有' : '无'} 置脏${pf05Dirty ? '有' : '无'}`
   )
 
   /* -------- PF06 零新端点 -------- */
@@ -3688,8 +3811,7 @@ function runParameterSetFieldsStatic() {
   const pf07EnumPaths = ["path: 'Mode'", "path: 'BottleneckMode'", "path: 'PiSort.SortBy'"]
   const pf07MissingEnum = pf07EnumPaths.filter((p) => !catSrc.includes(p))
   const pf07UseRegistry = /lookupParameterEnum\s*\(/.test(psPage)
-  const pf07Ok =
-    pf07EnumCount === 3 && pf07MissingEnum.length === 0 && pf07UseRegistry
+  const pf07Ok = pf07EnumCount === 3 && pf07MissingEnum.length === 0 && pf07UseRegistry
   assert(
     'PF07 静态：枚举字段只声明「是枚举」，选项与数字序号取自 parameterSetEnums（唯一真源）',
     pf07Ok,
@@ -3739,8 +3861,8 @@ function runParameterSetFieldsStatic() {
     pf09Ok
       ? '删除原语 + 置脏 + 空壳剪枝 + 逐入口门控齐备'
       : `removePath${pf09Remove ? '有' : '缺'} 置脏${pf09Dirty ? '有' : '缺'} 锚点剪枝${pf09PruneAnchor ? '有' : '缺'} ` +
-        `删叶子${pf09DelKey ? '有' : '缺'} 剪空壳${pf09PruneEmpty ? '有' : '缺'} ` +
-        `按钮${pf09BtnIdx >= 0 ? '有' : '缺'} 仅可编辑行${pf09OnlyEditable ? '有' : '缺'} 门控${pf09Gate ? '有' : '缺'}`
+          `删叶子${pf09DelKey ? '有' : '缺'} 剪空壳${pf09PruneEmpty ? '有' : '缺'} ` +
+          `按钮${pf09BtnIdx >= 0 ? '有' : '缺'} 仅可编辑行${pf09OnlyEditable ? '有' : '缺'} 门控${pf09Gate ? '有' : '缺'}`
   )
 }
 
@@ -3876,7 +3998,7 @@ function runParameterMaintenanceStatic() {
     pm01Ok
       ? 'C10/D6/E4/F4/H3 全部命中，无 A/B 误标'
       : `条目=${pm01Total} 标注数=${pm01Annotated} 类型=${pm01Types ? '有' : '缺'} ` +
-        `A/B误标=${pm01NoAB ? '无' : '有'} 不符=${pm01Bad.slice(0, 5).join('; ') || '无'}`
+          `A/B误标=${pm01NoAB ? '无' : '有'} 不符=${pm01Bad.slice(0, 5).join('; ') || '无'}`
   )
 
   /* -------- PM02 flattenBlocks 输出 hidden/fixed + 禁改 -------- */
@@ -4028,9 +4150,7 @@ function runParameterMaintenanceStatic() {
   assert(
     'PM09 静态：锁块两个取值域提示写真实字典码（VIP/GENERAL、SALES_ORDER/PRODUCTION_INSTRUCTION），不再写「如 SO / WO」',
     pm09Ok,
-    pm09Ok
-      ? '两处提示均指向真实码'
-      : `VipTierValue=[${pm09Vip}] ProtectedOrderTypes=[${pm09Order}]`
+    pm09Ok ? '两处提示均指向真实码' : `VipTierValue=[${pm09Vip}] ProtectedOrderTypes=[${pm09Order}]`
   )
 
   /* -------- PM10 R1 台账 K1~K12 与字段目录逐项一致（2026-11-07 3号位回执 §二 / §五）--------
@@ -4154,7 +4274,8 @@ function runParameterMaintenanceStatic() {
     'OnTimeTarget.IsPrimaryObjective',
     'Split.LimitMandatorySplit'
   ].map((p) => annOf(p))
-  const pm11K8Ok = !!annK8 && annK8.tag.includes('受控废弃') && !annK8.note.includes('接入后自动生效')
+  const pm11K8Ok =
+    !!annK8 && annK8.tag.includes('受控废弃') && !annK8.note.includes('接入后自动生效')
   // K1：字段已撤出维护面 ⇒ 既没有徽标文案，目录分类也必须是 F（隐藏）
   const pm11K1Ok = annK1 === null && classOf('Trigger.AllowPmcManualProtection') === 'F'
   const pm11DOk = annD.every((a) => !!a && !a.note.includes('接入后自动生效'))
@@ -4201,15 +4322,15 @@ function runParameterMaintenanceStatic() {
     !/value: 'WO'/.test(enumsSrc)
   const pm12RowOk =
     (dbSrc.match(/stringDomain: lookupParameterStringDomain\(block, path\)/g) || []).length >= 2
-  const pm12MultiAt = psPage.indexOf(
-    'v-else-if="row.stringDomain && row.type === \'TEXT_LIST\'"'
-  )
+  const pm12MultiAt = psPage.indexOf('v-else-if="row.stringDomain && row.type === \'TEXT_LIST\'"')
   const pm12TextAt = psPage.indexOf('v-else-if="row.type === \'TEXT_LIST\'"')
   const pm12PageOk =
     pm12MultiAt >= 0 &&
     pm12TextAt >= 0 &&
     pm12MultiAt < pm12TextAt &&
-    /v-else-if="row\.stringDomain && row\.type === 'TEXT_LIST'"[\s\S]{0,400}?multiple/.test(psPage) &&
+    /v-else-if="row\.stringDomain && row\.type === 'TEXT_LIST'"[\s\S]{0,400}?multiple/.test(
+      psPage
+    ) &&
     /v-else-if="row\.stringDomain"/.test(psPage) &&
     /v-else-if="addFieldDef\.kind === 'TEXT_LIST' && addFieldStringDomain"/.test(psPage) &&
     /v-else-if="addFieldDef\.kind === 'TEXT' && addFieldStringDomain"/.test(psPage)
@@ -4248,9 +4369,10 @@ function runParameterMaintenanceStatic() {
   const pm13ListSrc = (catSrc.match(/NOT_IN_WORKBOOK_FIELDS[\s\S]*?\n\}/) || [''])[0]
   const pm13ListOk =
     pm13ListSrc.length > 0 && pm13Paths.every((p) => pm13ListSrc.includes(`'${p}'`))
-  const pm13WiredOk = /export function isHiddenBlockField[\s\S]{0,400}?isNotInWorkbookField\(block, path\)/.test(
-    catSrc
-  )
+  const pm13WiredOk =
+    /export function isHiddenBlockField[\s\S]{0,400}?isNotInWorkbookField\(block, path\)/.test(
+      catSrc
+    )
   const pm13PayloadClean = !/NOT_IN_WORKBOOK_FIELDS|isNotInWorkbookField/.test(psStore)
   const pm13Ok = pm13ListOk && pm13WiredOk && pm13PayloadClean
   assert(
@@ -4374,7 +4496,9 @@ function runPlanningYieldStatic() {
   assert(
     'PY02 静态：通用参数表剔除 PlanningYields 行（数组不该用单值控件渲染）',
     py02Ok,
-    py02Ok ? '剔行判定 + 调用点齐备' : `判定${py02Predicate ? '有' : '缺'} 调用${py02Call ? '有' : '缺'}`
+    py02Ok
+      ? '剔行判定 + 调用点齐备'
+      : `判定${py02Predicate ? '有' : '缺'} 调用${py02Call ? '有' : '缺'}`
   )
 
   /* -------- PY03 store 写动作（写 workingBlocks + 置脏）+ getter -------- */
@@ -4424,7 +4548,7 @@ function runPlanningYieldStatic() {
     py05Ok
       ? '端点 + 远程搜索 + 无夹具码'
       : `端点${py05Endpoint ? '对' : '错'} 走api${py05UseApi ? '是' : '否'} 远程搜${py05Remote ? '是' : '否'} ` +
-        `夹具码文件数${py05FixtureHit.length}`
+          `夹具码文件数${py05FixtureHit.length}`
   )
 
   /* -------- PY06 良率区间 0 < p <= 100（后端发布校验口径） -------- */
@@ -4435,7 +4559,9 @@ function runPlanningYieldStatic() {
   assert(
     'PY06 静态：良率输入夹 0.01~100（后端 0 < YieldPercent <= 100）',
     py06Ok,
-    py06Ok ? '上下界 + 兜底夹取齐备' : `min${py06Min ? '有' : '缺'} max${py06Max ? '有' : '缺'} 夹取${py06Clamp ? '有' : '缺'}`
+    py06Ok
+      ? '上下界 + 兜底夹取齐备'
+      : `min${py06Min ? '有' : '缺'} max${py06Max ? '有' : '缺'} 夹取${py06Clamp ? '有' : '缺'}`
   )
 
   /* -------- PY07 重复键口径与后端一致（大小写不敏感 + 工序空归一） -------- */
@@ -4534,7 +4660,9 @@ function runO01Static() {
   assert(
     'O01 静态：views/Aps/Opm.vue 存在 + 含 OPM_META + 三态运行时 label 引用',
     opmVueExists && opmVueHasLabels,
-    opmVueExists && opmVueHasLabels ? '页面骨架齐备' : 'Opm.vue 不全（文件/OPM_META 三态 label 缺失）'
+    opmVueExists && opmVueHasLabels
+      ? '页面骨架齐备'
+      : 'Opm.vue 不全（文件/OPM_META 三态 label 缺失）'
   )
 
   // O01-5 router/modules/aps.ts 注册 /operation-planning-mode 路由
@@ -4553,7 +4681,8 @@ function runO01Static() {
 
   // O01-6 api/aps-v1/index.ts 重导出 opmApi + MOCK_OPM_MATERIAL_ID
   const indexContent = readSrc('api/aps-v1/index.ts')
-  const indexHasOpm = indexContent.includes('opmApi') && indexContent.includes('MOCK_OPM_MATERIAL_ID')
+  const indexHasOpm =
+    indexContent.includes('opmApi') && indexContent.includes('MOCK_OPM_MATERIAL_ID')
   assert(
     'O01 静态：api/aps-v1/index.ts 重导出 opmApi + MOCK_OPM_MATERIAL_ID',
     indexHasOpm,
@@ -4577,9 +4706,7 @@ function runO01Static() {
   assert(
     'O01 静态：Opm.vue 已移除 3 处冗余文案（使用说明 / 演示数据提示 / 三态取值说明）',
     noUsageHelp && noMockHint && noThreeStateDesc,
-    noUsageHelp && noMockHint && noThreeStateDesc
-      ? '瘦身完成'
-      : '仍有冗余文案未清'
+    noUsageHelp && noMockHint && noThreeStateDesc ? '瘦身完成' : '仍有冗余文案未清'
   )
 
   // O01-9 Opm.vue 行内 ElOption 暴露 OPM_META[m].description 作为 tooltip（替代被删的 ElDescriptions 卡片）
@@ -4593,7 +4720,8 @@ function runO01Static() {
   // O01-10 Opm.vue 不再 import 被删组件/常量（ElDescriptions / ElDescriptionsItem / MOCK_OPM_MATERIAL_ID）
   const epImportBlock = opmVueContent.match(/import\s*\{[\s\S]*?\}\s*from\s*['"]element-plus['"]/m)
   const epBlockText = epImportBlock ? epImportBlock[0] : ''
-  const noDescImportClean = !epBlockText.includes('ElDescriptions') && !epBlockText.includes('ElDescriptionsItem')
+  const noDescImportClean =
+    !epBlockText.includes('ElDescriptions') && !epBlockText.includes('ElDescriptionsItem')
   const noMockImport = !opmVueContent.includes('MOCK_OPM_MATERIAL_ID')
   assert(
     'O01 静态：Opm.vue 已清理 element-plus import 中的 ElDescriptions / ElDescriptionsItem 与 MOCK_OPM_MATERIAL_ID',
@@ -4624,7 +4752,7 @@ function runO01Static() {
   const materialApiOk =
     /async\s+searchMaterials\s*\(/.test(materialLookupContent) &&
     materialLookupContent.includes('/api/governance/lookups/materials') &&
-    materialLookupContent.includes("params: { search: q }")
+    materialLookupContent.includes('params: { search: q }')
   assert(
     'O04 静态：api/aps-v1/materialLookup.ts 含 searchMaterials（GET lookups/materials）',
     materialApiOk,
@@ -4651,8 +4779,20 @@ function runO01Static() {
   const hasNewLabel = opmVueContent.includes('物料编码')
   assert(
     'O04 静态：Opm.vue 顶部 ElInput number → ElAutocomplete（materialCodeInput/selectedMaterial/value-key=code）',
-    noOldInput && hasAutocomplete && hasValueKey && hasFetchSuggestions && hasCodeInput && hasSelectedMaterial && hasNewLabel,
-    noOldInput && hasAutocomplete && hasValueKey && hasFetchSuggestions && hasCodeInput && hasSelectedMaterial && hasNewLabel
+    noOldInput &&
+      hasAutocomplete &&
+      hasValueKey &&
+      hasFetchSuggestions &&
+      hasCodeInput &&
+      hasSelectedMaterial &&
+      hasNewLabel,
+    noOldInput &&
+      hasAutocomplete &&
+      hasValueKey &&
+      hasFetchSuggestions &&
+      hasCodeInput &&
+      hasSelectedMaterial &&
+      hasNewLabel
       ? '顶部改造完成'
       : '顶部仍含旧 ElInput number 或缺新 ElAutocomplete 关键属性'
   )
@@ -4670,7 +4810,9 @@ function runO01Static() {
 
   // O05-2 Opm.vue 工具栏内新增紧凑三态摘要（hasList + 3 ElTag + 共 N 条）
   const hasSummaryFormItem = /<ElFormItem[^>]*class="opm-summary"/.test(opmVueContent)
-  const hasSummaryHasListGuard = /<ElFormItem[^>]*v-if="hasList"[^>]*class="opm-summary"/.test(opmVueContent)
+  const hasSummaryHasListGuard = /<ElFormItem[^>]*v-if="hasList"[^>]*class="opm-summary"/.test(
+    opmVueContent
+  )
   const hasThreeTags =
     opmVueContent.includes('OPM_META.FINITE_RESOURCE.label') &&
     opmVueContent.includes('OPM_META.UNCONSTRAINED.label') &&
@@ -4678,7 +4820,9 @@ function runO01Static() {
     opmVueContent.includes('modeCounts.FINITE_RESOURCE') &&
     opmVueContent.includes('modeCounts.UNCONSTRAINED') &&
     opmVueContent.includes('modeCounts.WAIT_ONLY')
-  const hasSummaryTotal = /summary-total[^>]*>\s*共\s*<strong>/.test(opmVueContent) || /class="summary-total"[^>]*>\s*共/.test(opmVueContent)
+  const hasSummaryTotal =
+    /summary-total[^>]*>\s*共\s*<strong>/.test(opmVueContent) ||
+    /class="summary-total"[^>]*>\s*共/.test(opmVueContent)
   assert(
     'O05 静态：Opm.vue 工具栏内新增紧凑三态摘要（v-if=hasList + 3 ElTag + 共 N 条）',
     hasSummaryFormItem && hasSummaryHasListGuard && hasThreeTags && hasSummaryTotal,
@@ -4755,6 +4899,11 @@ async function verifyOpm(token) {
  *  - C 路径（3号位 09-30 落码）：CtpEvaluateRequest.DomainKey 改 optional + service 自动 resolve
  *  - 4号位 09-30 撤下拉（用户拍板）：前端不再传 domainKey，纯由后端 resolve
  *  - A01-A05 翻成「撤下拉」反断言（前端不再含 domainKey 链路）
+ *  - ⚠️ **2026-11-26 口径反转**（A01/A03 随之翻正）：
+ *    dev 实看 ws_pmc02 评 BJ 厂 FRL 族订单 ⇒ 403「业务范围越界（Domain）：FAMILY_FRL …」。
+ *    根因：后端 auto-resolve 只认 IsActive=1 的域 ⇒ 落到**全厂族域** FAMILY_FRL；
+ *    而该账号授权域是**厂×族域** BJ_FAMILY_FRL（域定义当前 IsActive=false）⇒ 范围校验 fail-closed。
+ *    ⇒ 前端**恢复**显式透传：带**选单池所属计划版本的域键**（A19 两条口径）。
  *  - C01-C02 后端契约层断言保留
  *  - CTP-EVAL01/02 动态（10-09 v1.0 真实落地回执 §五 4号位 兑现）：
  *    - 验收依据：frontNew/docs/APS_V1_CTP主数据迁移_3号位致4号位_真实落地回执_v1.0_20261009.md §四/§五
@@ -4768,18 +4917,28 @@ async function verifyOpm(token) {
 async function verifyCtpDomainKey(token) {
   log('\n[A] CTP 评估域键（a-ctp-domainkey — 09-30 CTP 422 修复 / 4号位撤前端下拉）')
 
-  // A01 静态：types/ctp.ts CtpInput 不含 domainKey 字段定义（撤下拉后纯前端不再传）
-  //   - 用 `\bdomainKey\s*:` 排除注释里的字样（如 `CtpEvaluateRequest.DomainKey 改 optional`）
+  // A01 静态：types/ctp.ts CtpInput **含可选的** domainKey 字段
+  //   - 2026-11-26 口径反转：09-30「前端不再传」被 dev 实看推翻（后端 auto-resolve 落到另一个域 ⇒ 403 越界）
+  //   - 字段必须**可选**（`domainKey?: string`）⇒ 拿不到版本域时不带该键，交回后端 resolve
   const ctpTypesContent = readSrc('api/aps-v1/types/ctp.ts')
   const ctpInputBlock = (() => {
     const m = ctpTypesContent.match(/export\s+interface\s+CtpInput\b\s*\{([\s\S]*?)\n\}/)
     return m ? m[1] : ''
   })()
-  const a01 = ctpInputBlock.length > 0 && !/\bdomainKey\s*:\s*/.test(ctpInputBlock)
+  const a01 =
+    ctpInputBlock.length > 0 &&
+    /\bdomainKey\?\s*:\s*string/.test(ctpInputBlock) &&
+    !/\bdomainKey\s*:\s*string/.test(ctpInputBlock)
   assert(
-    'A01 静态：types/ctp.ts CtpInput 不含 domainKey 字段定义（撤下拉后纯前端不再传）',
+    'A01 静态：types/ctp.ts CtpInput 含**可选** domainKey 字段（2026-11-26 恢复透传）',
     a01,
-    a01 ? '已撤' : ctpInputBlock.length === 0 ? '未定位 CtpInput 块' : '仍含 domainKey 字段'
+    a01
+      ? '可选字段已就位'
+      : ctpInputBlock.length === 0
+        ? '未定位 CtpInput 块'
+        : !/\bdomainKey\?\s*:\s*string/.test(ctpInputBlock)
+          ? '缺可选 domainKey 字段'
+          : 'domainKey 成了必填（拿不到版本域时会发空串 ⇒ 后端按空串处理）'
   )
 
   // A02 静态：Ctp.vue 无 ElSelect v-model="form.domainKey"（前端下拉已撤）
@@ -4791,16 +4950,26 @@ async function verifyCtpDomainKey(token) {
     a02 ? '已撤' : '仍含下拉'
   )
 
-  // A03 静态：Ctp.vue onSubmit 不再传 domainKey（前端 evaluate() 调用无该字段）
+  // A03 静态：Ctp.vue onSubmit **显式带** domainKey，且值来自选单池上下文（pickedDomainKey）
+  //   - 2026-11-26 口径反转（同 A01）：显式带域键 ⇒ 后端不再 auto-resolve ⇒ 不再 403 越界
+  //   - 必须**键始终显式给**（没域键时给 undefined ⇒ JSON 里不出现该键 ⇒ 交回后端 resolve）
   const onSubmitBlock = (() => {
     const m = ctpVueContent.match(/async\s+function\s+onSubmit[\s\S]*?\n\}/)
     return m ? m[0] : ''
   })()
-  const a03 = onSubmitBlock.length > 0 && !/\bdomainKey\b/.test(onSubmitBlock)
+  const a03 =
+    onSubmitBlock.length > 0 &&
+    /domainKey\s*:\s*pickedDomainKey\.value\s*\|\|\s*undefined/.test(onSubmitBlock)
   assert(
-    'A03 静态：Ctp.vue onSubmit 不含 domainKey（前端 evaluate() 不再传该字段）',
+    'A03 静态：Ctp.vue onSubmit 显式带 domainKey（取自 pickedDomainKey；无则 undefined）',
     a03,
-    a03 ? '已撤' : onSubmitBlock.length === 0 ? '未定位 onSubmit' : 'onSubmit 仍含 domainKey'
+    a03
+      ? '域键透传已接'
+      : onSubmitBlock.length === 0
+        ? '未定位 onSubmit'
+        : !/domainKey\s*:/.test(onSubmitBlock)
+          ? 'onSubmit 没传 domainKey（后端 auto-resolve ⇒ 可能 403 越界）'
+          : 'domainKey 不是取自 pickedDomainKey（或没做 undefined 兜底）'
   )
 
   // A04 静态：store/ctp.ts defaultInput 不含 domainKey（默认值已撤）
@@ -4818,13 +4987,15 @@ async function verifyCtpDomainKey(token) {
   assert(
     'A04 静态：store/ctp.ts defaultInput 不含 domainKey 字段定义（默认值已撤）',
     a04,
-    a04 ? '已撤' : defaultInputBlock.length === 0 ? '未定位 defaultInput' : 'defaultInput 仍含 domainKey 字段'
+    a04
+      ? '已撤'
+      : defaultInputBlock.length === 0
+        ? '未定位 defaultInput'
+        : 'defaultInput 仍含 domainKey 字段'
   )
 
   // A05 静态：Ctp.vue 不含 noDomainAccess / 空态 ElAlert「无任何 Domain 权限」（撤下拉后无空态兜底）
-  const a05 =
-    !/\bnoDomainAccess\b/.test(ctpVueContent) &&
-    !/无任何 Domain 权限/.test(ctpVueContent)
+  const a05 = !/\bnoDomainAccess\b/.test(ctpVueContent) && !/无任何 Domain 权限/.test(ctpVueContent)
   assert(
     'A05 静态：Ctp.vue 不含 noDomainAccess / 空态警告（撤下拉后无 UI 空态兜底）',
     a05,
@@ -4841,9 +5012,10 @@ async function verifyCtpDomainKey(token) {
    */
   // A07 静态：Ctp.vue 导入 domainApi 且含 FACTORY_OPTIONS 为 ref（不再硬编码 const 数组）
   //   - 反例：`const FACTORY_OPTIONS = [{ code: 'F-SUZ-01', ... }]` → 失败
-  const factoryImportMatch = /import\s*\{[^}]*\bdomainApi\b[^}]*\}\s*from\s*['"]@\/api\/aps-v1\/domain['"]/.test(
-    ctpVueContent
-  )
+  const factoryImportMatch =
+    /import\s*\{[^}]*\bdomainApi\b[^}]*\}\s*from\s*['"]@\/api\/aps-v1\/domain['"]/.test(
+      ctpVueContent
+    )
   const factoryRefMatch =
     /\bFACTORY_OPTIONS\s*=\s*ref\s*<[^>]*FactorySummaryDto[^>]*>\s*\(\s*\[\s*\]\s*\)/.test(
       ctpVueContent
@@ -4906,8 +5078,9 @@ async function verifyCtpDomainKey(token) {
   const callsListActiveMaterials =
     /\bmaterialLookupApi\s*\.\s*listActiveMaterials(OrThrow)?\s*\(\s*\)/.test(ctpVueContent)
   // 远程搜索：按片段查（后端 LIKE），否则 200 条之外的物料选不到
-  const callsSearchMaterials =
-    /\bmaterialLookupApi\s*\.\s*searchMaterials(OrThrow)?\s*\(/.test(ctpVueContent)
+  const callsSearchMaterials = /\bmaterialLookupApi\s*\.\s*searchMaterials(OrThrow)?\s*\(/.test(
+    ctpVueContent
+  )
   // 同 A08：不得有假物料兜底（M-001 ~ M-007 在 dev 实库零重合）
   const noMaterialFallback =
     !/MATERIAL_FALLBACK/.test(ctpVueContent) && !/'M-001'/.test(ctpVueContent)
@@ -4938,7 +5111,8 @@ async function verifyCtpDomainKey(token) {
   //   - 失败分支必须同时把选项置空 + 写错误提示；只置空会变成「页面看着正常但没有可选项」
   //   - 反向自证：删掉 optionLoadError 赋值 → 转红
   const a10 =
-    (/optionLoadError\s*\.\s*value\s*=/.test(onMountedBlock) || /optionLoadError\.value\s*=/.test(ctpVueContent)) &&
+    (/optionLoadError\s*\.\s*value\s*=/.test(onMountedBlock) ||
+      /optionLoadError\.value\s*=/.test(ctpVueContent)) &&
     /v-if="optionLoadError"/.test(ctpVueContent)
   assert(
     'A10 静态：下拉数据源失败时如实提示（optionLoadError），不静默伪装成空列表',
@@ -4957,12 +5131,12 @@ async function verifyCtpDomainKey(token) {
   const ctpReasonTyped = /reasonCode:\s*ReasonCode\b/.test(ctpTypesContent)
   // 2026-10-31：CTP 页改走全站唯一口径 `reasonLabelOf`（共享函数内查冻结 REASON_CODE_LABELS + 待核对· 兜底）
   const ctpSharedDict =
-    /import\s*\{[^}]*reasonLabelOf[^}]*\}[\s\S]*?from\s*'@\/api\/aps-v1\/types'/.test(ctpVueContent) &&
-    /reasonLabelOf\(r\.reasonCode\)/.test(ctpVueContent)
-  const ctpDegrade =
-    /export function reasonLabelOf\([\s\S]*?待核对·/.test(
-      readSrc('api/aps-v1/types/explanation.ts')
-    )
+    /import\s*\{[^}]*reasonLabelOf[^}]*\}[\s\S]*?from\s*'@\/api\/aps-v1\/types'/.test(
+      ctpVueContent
+    ) && /reasonLabelOf\(r\.reasonCode\)/.test(ctpVueContent)
+  const ctpDegrade = /export function reasonLabelOf\([\s\S]*?待核对·/.test(
+    readSrc('api/aps-v1/types/explanation.ts')
+  )
   const ctpNoBareIndex =
     !/REASON_LABEL\s*\[\s*r\.reasonCode\s*\]/.test(ctpVueContent) &&
     !/REASON_CODE_LABELS\s*\[/.test(ctpVueContent)
@@ -5048,14 +5222,145 @@ async function verifyCtpDomainKey(token) {
     const m = ctpStoreContent.match(/async\s+function\s+evaluate[\s\S]*?\n  \}/)
     return m ? m[0] : ''
   })()
-  const catchClearsResult = /catch\s*\([^)]*\)\s*\{[\s\S]*?result\.value = null/.test(
-    evaluateBody
-  )
+  const catchClearsResult = /catch\s*\([^)]*\)\s*\{[\s\S]*?result\.value = null/.test(evaluateBody)
   const a17 = evaluateBody.length > 0 && catchClearsResult
   assert(
     'A17 静态：CTP 评估失败清空旧结论（catch 里 result = null）',
     a17,
     catchClearsResult ? '已清空' : '未清空旧结论'
+  )
+
+  /* -------- A18 静态（2026-11-26 物料下拉 403 止血）--------
+   * 现象：PMC（aps.planner）进 /aps/ctp ⇒ GET /api/governance/lookups/materials 403
+   *   （该端点挂 aps.setup.view，PMC 没有这个码）⇒ 英文全局 toast + 物料候选全空。
+   * 三条口径：
+   *   ① 取数走**跨端点链**：先试本域读得到的端点，**只有 403 才换下一个**，全程静音（不弹英文 toast）；
+   *   ② 403 在**页内**用大白话说明，并明说「可直接手打编码」，不夹带英文技术报文；
+   *   ③ 物料框 allow-create（候选读不到时也能手打完整编码进表单）。
+   * 反向自证：见 scripts/selfverify-ctp-1114.mjs A18。
+   */
+  const materialLookupContent = readSrc('api/aps-v1/materialLookup.ts')
+  const materialSourceBlock = (() => {
+    const m = materialLookupContent.match(/const MATERIAL_SOURCES[\s\S]*?\n\s*\]/)
+    return m ? m[0] : ''
+  })()
+  const materialChainBlock = (() => {
+    const i = materialLookupContent.indexOf('async function fetchMaterialsFromAnySource')
+    if (i < 0) return ''
+    const j = materialLookupContent.indexOf('\n}', i)
+    return j < 0 ? '' : materialLookupContent.slice(i, j)
+  })()
+  const a18Chain =
+    materialSourceBlock.includes("url: '/api/procurement-manual-eta/materials'") &&
+    materialSourceBlock.includes("url: '/api/governance/lookups/materials'") &&
+    /silent:\s*true/.test(materialChainBlock) &&
+    /noErrorRedirect:\s*true/.test(materialChainBlock) &&
+    /if\s*\(\s*!isForbidden\(err\)\s*\)\s*throw err/.test(materialChainBlock) &&
+    /new ApiError\([^)]*403/.test(materialChainBlock)
+  assert(
+    'A18 静态：物料取数走跨端点链（403 才换端点 / 全程静音不弹英文 toast / 全 403 抛 403）',
+    a18Chain,
+    a18Chain
+      ? '跨端点链已接（pme→setup，静音）'
+      : !materialSourceBlock.includes("url: '/api/procurement-manual-eta/materials'")
+        ? 'MATERIAL_SOURCES 缺 pme 端点'
+        : !/silent:\s*true/.test(materialChainBlock)
+          ? '取数没静音（403 会弹全局英文 toast）'
+          : !/if\s*\(\s*!isForbidden\(err\)\s*\)\s*throw err/.test(materialChainBlock)
+            ? '不是「只有 403 才换端点」（其它错误被吞了）'
+            : '全 403 时未抛 403'
+  )
+
+  const loadMaterialsBlock = (() => {
+    const i = ctpVueContent.indexOf('async function loadMaterials')
+    if (i < 0) return ''
+    const j = ctpVueContent.indexOf('\n}', i)
+    return j < 0 ? '' : ctpVueContent.slice(i, j)
+  })()
+  const materialSelectTag = (() => {
+    const m = ctpVueContent.match(/<ElSelect\b[^>]*v-model="form\.materialCode"[^>]*>/)
+    return m ? m[0] : ''
+  })()
+  const a18Page =
+    /isForbiddenError\(err\)/.test(loadMaterialsBlock) &&
+    /当前账号没有物料主数据读取权限/.test(loadMaterialsBlock) &&
+    !/\?\.\s*message/.test(loadMaterialsBlock) &&
+    /\ballow-create\b/.test(materialSelectTag) &&
+    // 手打回车生效靠 EP 把「新建项」高亮 ⇒ default-first-option 必须为 true；
+    // 写成 default-first-option="false" 是**字符串**（真值），看似禁用实则启用，容易被后人"修错"。
+    /default-first-option/.test(materialSelectTag) &&
+    !/default-first-option\s*=\s*"false"/.test(materialSelectTag)
+  assert(
+    'A18 静态：403 在页内翻成大白话（可手打编码）+ 物料框 allow-create/default-first-option + 不夹带英文报文',
+    a18Page,
+    a18Page
+      ? '页内中文提示 + allow-create + default-first-option 已接'
+      : !/isForbiddenError\(err\)/.test(loadMaterialsBlock)
+        ? 'loadMaterials catch 未区分 403'
+        : !/当前账号没有物料主数据读取权限/.test(loadMaterialsBlock)
+          ? '缺「没有物料主数据读取权限」提示'
+          : /\?\.\s*message/.test(loadMaterialsBlock)
+            ? '失败提示仍夹带英文技术报文'
+            : !/\ballow-create\b/.test(materialSelectTag)
+              ? '物料框缺 allow-create（候选读不到就填不进编码）'
+              : 'default-first-option 未显式开启（手打回车会静默失效）'
+  )
+
+  /* -------- A19 静态（2026-11-26 CTP 域范围越界 403）--------
+   * 现象：ws_pmc02 在 /aps/ctp 评 BJ 厂 FRL 族订单 ⇒ 403「业务范围越界（Domain）：FAMILY_FRL …」。
+   * 根因（dev 实测）：后端 auto-resolve 只认 IsActive=1 的域 ⇒ BJ+FRL 落到**全厂族域** FAMILY_FRL；
+   *   而该账号授权域是**厂×族域** BJ_FAMILY_FRL（域定义当前 IsActive=false）⇒ 范围校验 fail-closed。
+   * 修法（纯前端）：评估**显式带**选单池所属**计划版本的域键**（池响应顶层 domainKey）。
+   * 两条口径：
+   *   ① 选单池把域键**随行抛出**（不硬编码、不猜）；
+   *   ② 页面取域键只用池上下文，且**不出现任何硬编码域键**（换厂/换域即失效的那种写法）。
+   * 反向自证：见 scripts/selfverify-ctp-1114.mjs A19。
+   */
+  const poolPanelContent = readSrc('views/Aps/components/OrderPoolPanel.vue')
+  const poolPickBlock = (() => {
+    const i = poolPanelContent.indexOf('function onPick(row: PoolRow)')
+    if (i < 0) return ''
+    const j = poolPanelContent.indexOf('\n}', i)
+    return j < 0 ? '' : poolPanelContent.slice(i, j)
+  })()
+  const a19Pool =
+    poolPickBlock.length > 0 &&
+    /emit\(\s*['"]pick['"]/.test(poolPickBlock) &&
+    /domainKey\s*:\s*data\.value\?\.domainKey\s*\?\?\s*null/.test(poolPickBlock)
+  assert(
+    'A19 静态：选单池把所选版本的域键随行抛出（domainKey 取自池响应顶层）',
+    a19Pool,
+    a19Pool
+      ? '域键上下文已随行抛出'
+      : poolPickBlock.length === 0
+        ? '未定位 OrderPoolPanel.onPick'
+        : !/domainKey\s*:\s*data\.value\?\.domainKey/.test(poolPickBlock)
+          ? 'onPick 没带池响应的 domainKey'
+          : 'onPick 没有 emit pick'
+  )
+
+  const onPickOrderBlock = (() => {
+    const i = ctpVueContent.indexOf('function onPickOrder')
+    if (i < 0) return ''
+    const j = ctpVueContent.indexOf('\n}', i)
+    return j < 0 ? '' : ctpVueContent.slice(i, j)
+  })()
+  // 页面**不得**硬编码域键：BJ_FAMILY_FRL / FAMILY_FRL 之类只能来自后端响应
+  //   （去注释后再扫：注释里可以写「为什么是这两个键」，代码里不能写死）
+  const ctpVueCodeOnly = ctpVueContent
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const a19Page =
+    /pickedDomainKey\.value\s*=\s*payload\.domainKey/.test(onPickOrderBlock) &&
+    !/BJ_FAMILY_FRL|FAMILY_FRL/.test(ctpVueCodeOnly)
+  assert(
+    'A19 静态：页面域键只取选单池上下文（payload.domainKey）+ 不硬编码域键',
+    a19Page,
+    a19Page
+      ? '域键来源唯一（选单池响应）'
+      : !/pickedDomainKey\.value\s*=\s*payload\.domainKey/.test(onPickOrderBlock)
+        ? 'onPickOrder 没从选单池载荷取域键'
+        : '页面代码里硬编码了域键（换厂即失效）'
   )
 
   /* -------- C01/C02 静态（lps/ C 路径契约层，3号位 09-30 落码）--------
@@ -5119,7 +5424,9 @@ async function verifyCtpDomainKey(token) {
    *   - 用 `VERIFY_CTP_EVAL=1` 守门（默认跳过，避免无 dev 时炸 32 次请求）
    */
   if (process.env.VERIFY_CTP_EVAL !== '1') {
-    skip('CTP-EVAL01/02 动态：8 物料 × 4 工厂 = 32 路径全 501（设置 VERIFY_CTP_EVAL=1 跑，dev 联调）')
+    skip(
+      'CTP-EVAL01/02 动态：8 物料 × 4 工厂 = 32 路径全 501（设置 VERIFY_CTP_EVAL=1 跑，dev 联调）'
+    )
   } else {
     const realMaterials = [
       { productFamily: 'VALVE', materialCode: 'FINAL_ASSY-51-SYE100-3-2A-ZZ' },
@@ -5158,12 +5465,20 @@ async function verifyCtpDomainKey(token) {
           eval422Count++
           evalFailures.push({ mat: m.materialCode, factory, code: 422, msg: r.json?.message ?? '' })
         } else {
-          evalFailures.push({ mat: m.materialCode, factory, code: r.code, msg: r.json?.message ?? '' })
+          evalFailures.push({
+            mat: m.materialCode,
+            factory,
+            code: r.code,
+            msg: r.json?.message ?? ''
+          })
         }
       }
     }
 
-    const eval01All501 = eval400Count === 0 && eval422Count === 0 && eval501Count === realMaterials.length * realFactories.length
+    const eval01All501 =
+      eval400Count === 0 &&
+      eval422Count === 0 &&
+      eval501Count === realMaterials.length * realFactories.length
     assert(
       'CTP-EVAL01 动态：CTP 评估 501 契约行为（核心试算未接入；禁止 400/422）',
       eval01All501,
@@ -5173,13 +5488,18 @@ async function verifyCtpDomainKey(token) {
     )
 
     const eval02No400 =
-      eval400Count === 0 && eval422Count === 0 && evalFailures.every((f) => f.code !== 400 && f.code !== 422)
+      eval400Count === 0 &&
+      eval422Count === 0 &&
+      evalFailures.every((f) => f.code !== 400 && f.code !== 422)
     assert(
       'CTP-EVAL02 动态：8 真实物料 × 4 工厂 = 32 路径 全部 501（域键 resolve 已命中，无 400 多域歧义）',
       eval02No400,
       eval02No400
         ? `32/32 全 501（域键 resolve 全命中）`
-        : `失败路径：${evalFailures.map((f) => `${f.mat}@${f.factory}=${f.code}(${f.msg.slice(0, 60)})`).slice(0, 3).join(' | ')}`
+        : `失败路径：${evalFailures
+            .map((f) => `${f.mat}@${f.factory}=${f.code}(${f.msg.slice(0, 60)})`)
+            .slice(0, 3)
+            .join(' | ')}`
     )
   }
 }
@@ -5247,8 +5567,9 @@ async function verifyManualEta(token) {
   // ME05 静态：ManualEta.vue 不含 field-hint「必填」字样（红星已标识，必填文字冗余）
   //   - 反例：<div class="field-hint">必填</div>
   //   - 注意：此处依赖 ME04 已撤掉 field-hint 类（因为用户原话"必填的前面已经有红星标识了也去掉'必填'两字"）
-  const me05 =
-    !/<div\s+class\s*=\s*["']field-hint["']\s*>\s*必填\s*<\/div>/.test(manualEtaVueContent)
+  const me05 = !/<div\s+class\s*=\s*["']field-hint["']\s*>\s*必填\s*<\/div>/.test(
+    manualEtaVueContent
+  )
   assert(
     'ME05 静态：ManualEta.vue 不含「必填」field-hint（红星已标识，文字冗余）',
     me05,
@@ -5329,7 +5650,8 @@ async function verifyManualEta(token) {
    */
   const me09Vue = readSrc('views/Aps/ManualEta.vue')
   const me09a =
-    !/materialLookupApi\.listActiveMaterials\s*\(/.test(me09Vue) && /manualEtaApi\.searchMaterials\s*\(/.test(me09Vue)
+    !/materialLookupApi\.listActiveMaterials\s*\(/.test(me09Vue) &&
+    /manualEtaApi\.searchMaterials\s*\(/.test(me09Vue)
   assert(
     'ME09a 静态：ManualEta.vue 物料候选走 manualEtaApi.searchMaterials（远程搜索，不再拉前 200 条全量）',
     me09a,
@@ -5340,8 +5662,14 @@ async function verifyManualEta(token) {
   assert('ME09b 静态：ManualEta.vue 含 MaterialLookupItem 类型', me09b, me09b ? '已含' : '缺类型')
 
   // 11-14：候选类型扩成 MaterialCandidate（两种来源统一：supply-combos 的组合 / materials 的纯物料）
-  const me09c = /materialOptions\s*=\s*ref<(MaterialLookupItem|MaterialCandidate)\[\]>/.test(me09Vue)
-  assert('ME09c 静态：ManualEta.vue materialOptions ref<候选数组>', me09c, me09c ? '已含' : '缺 ref')
+  const me09c = /materialOptions\s*=\s*ref<(MaterialLookupItem|MaterialCandidate)\[\]>/.test(
+    me09Vue
+  )
+  assert(
+    'ME09c 静态：ManualEta.vue materialOptions ref<候选数组>',
+    me09c,
+    me09c ? '已含' : '缺 ref'
+  )
 
   const me09d =
     /<ElSelect\b[^>]*remote/.test(me09Vue) &&
@@ -5360,15 +5688,28 @@ async function verifyManualEta(token) {
     me09e ? '已撤' : '仍在预拉'
   )
 
-  const me09f = /watch\s*\(\s*\(\s*\)\s*=>\s*form\.value\.materialKey[\s\S]*?materialId\s*=\s*found\.masterId[\s\S]*?materialCode\s*=\s*found\.code/.test(me09Vue)
-  assert('ME09f 静态：ManualEta.vue watch 同步 materialKey → materialId + materialCode', me09f, me09f ? '已同步' : '缺 watch 同步')
+  const me09f =
+    /watch\s*\(\s*\(\s*\)\s*=>\s*form\.value\.materialKey[\s\S]*?materialId\s*=\s*found\.masterId[\s\S]*?materialCode\s*=\s*found\.code/.test(
+      me09Vue
+    )
+  assert(
+    'ME09f 静态：ManualEta.vue watch 同步 materialKey → materialId + materialCode',
+    me09f,
+    me09f ? '已同步' : '缺 watch 同步'
+  )
 
   const me09g =
     /<ElSelect\b[^>]*v-model="materialKeyModel"/.test(me09Vue) ||
     /<ElSelect\b[^>]*v-model="form\.materialKey"/.test(me09Vue)
-  assert('ME09g 静态：ManualEta.vue 含 ElSelect 绑物料 v-model（materialKeyModel 或 form.materialKey）', me09g, me09g ? '已含' : '缺下拉')
+  assert(
+    'ME09g 静态：ManualEta.vue 含 ElSelect 绑物料 v-model（materialKeyModel 或 form.materialKey）',
+    me09g,
+    me09g ? '已含' : '缺下拉'
+  )
 
-  const me09h = !/v-model="form\.materialId"/.test(me09Vue) || /v-model="form\.materialId"\s*\/?>\s*<!--\s*hidden/.test(me09Vue)
+  const me09h =
+    !/v-model="form\.materialId"/.test(me09Vue) ||
+    /v-model="form\.materialId"\s*\/?>\s*<!--\s*hidden/.test(me09Vue)
   // 兜底：原 materialId ElInput 必须移除；除非是显式 hidden 注释占位
   const me09hStrict = !/ElInput[^>]*v-model="form\.materialId"/.test(me09Vue)
   assert(
@@ -5397,23 +5738,40 @@ async function verifyManualEta(token) {
    *  - ManualEta.vue syncFilterDraft 把 selectedMaterialCodes 赋值给 filterDraft.materialCodes
    */
   const me10Types = readSrc('api/aps-v1/types/manualEta.ts')
-  const me10a = /export\s+interface\s+ManualEtaListFilter\b[^}]*\bmaterialCodes\s*\?\s*:\s*string\[\]/.test(me10Types)
-  assert('ME10a 静态：types/manualEta.ts ManualEtaListFilter 含 materialCodes?: string[]', me10a, me10a ? '已含' : '缺字段')
+  const me10a =
+    /export\s+interface\s+ManualEtaListFilter\b[^}]*\bmaterialCodes\s*\?\s*:\s*string\[\]/.test(
+      me10Types
+    )
+  assert(
+    'ME10a 静态：types/manualEta.ts ManualEtaListFilter 含 materialCodes?: string[]',
+    me10a,
+    me10a ? '已含' : '缺字段'
+  )
 
   const me10Api = manualEtaApiContent
-  const me10b = /out\.materialCodes\s*=\s*filter\.materialCodes\.join\(',\s*'\)/.test(me10Api) ||
-    /if\s*\(\s*filter\s*\?\s*\.\s*materialCodes\s*\?\s*\.\s*length\s*\)\s*out\.materialCodes\s*=/.test(me10Api)
-  assert('ME10b 静态：manualEtaApi.serializeFilter 序列化 materialCodes 为逗号分隔', me10b, me10b ? '已序列化' : '缺序列化分支')
+  const me10b =
+    /out\.materialCodes\s*=\s*filter\.materialCodes\.join\(',\s*'\)/.test(me10Api) ||
+    /if\s*\(\s*filter\s*\?\s*\.\s*materialCodes\s*\?\s*\.\s*length\s*\)\s*out\.materialCodes\s*=/.test(
+      me10Api
+    )
+  assert(
+    'ME10b 静态：manualEtaApi.serializeFilter 序列化 materialCodes 为逗号分隔',
+    me10b,
+    me10b ? '已序列化' : '缺序列化分支'
+  )
 
   const me10c =
-    /baseFilter\s*\(\)[\s\S]*?materialCodes\s*:\s*selectedMaterialCodes\.value\.length/.test(me09Vue)
+    /baseFilter\s*\(\)[\s\S]*?materialCodes\s*:\s*selectedMaterialCodes\.value\.length/.test(
+      me09Vue
+    )
   assert(
     'ME10c 静态：ManualEta.vue baseFilter 把 selectedMaterialCodes 透传给 materialCodes',
     me10c,
     me10c ? '已透传' : '仍硬编码 undefined'
   )
 
-  const me10d = !/materialIds\s*:\s*undefined,\s*\/\/\s*DTO\s+是\s+materialIds/.test(me09Vue) ||
+  const me10d =
+    !/materialIds\s*:\s*undefined,\s*\/\/\s*DTO\s+是\s+materialIds/.test(me09Vue) ||
     /UI\s+用\s+code\s+选/.test(me09Vue)
   // 兜底：原注释「简单起见先传 undefined」必须替换/扩展为 materialCodes 路径，否则前端 bug 复发
   assert(
@@ -5429,31 +5787,55 @@ async function verifyManualEta(token) {
    *  - api/manualEta.ts serializeFilter 总是显式传 pageIndex / pageSize（避免后端默认 100）
    */
   const me11a =
-    /export\s+interface\s+ManualEtaListFilter\b[^}]*\bpageIndex\s*\?\s*:\s*number/.test(me10Types) &&
+    /export\s+interface\s+ManualEtaListFilter\b[^}]*\bpageIndex\s*\?\s*:\s*number/.test(
+      me10Types
+    ) &&
     /export\s+interface\s+ManualEtaListFilter\b[^}]*\bpageSize\s*\?\s*:\s*number/.test(me10Types)
-  assert('ME11a 静态：types/manualEta.ts ManualEtaListFilter 含 pageIndex / pageSize', me11a, me11a ? '已含' : '缺分页字段')
+  assert(
+    'ME11a 静态：types/manualEta.ts ManualEtaListFilter 含 pageIndex / pageSize',
+    me11a,
+    me11a ? '已含' : '缺分页字段'
+  )
 
   const me11Store = readSrc('store/modules/aps/manualEta.ts')
   const me11b =
     /\bpageIndex\s*=\s*ref\(\s*1\s*\)/.test(me11Store) &&
     /\bpageSize\s*=\s*ref\(\s*20\s*\)/.test(me11Store) &&
     /\btotal\s*=\s*ref\(\s*0\s*\)/.test(me11Store)
-  assert('ME11b 静态：store/manualEta.ts 含 pageIndex / pageSize / total 三个 ref', me11b, me11b ? '已含' : '缺分页 ref')
+  assert(
+    'ME11b 静态：store/manualEta.ts 含 pageIndex / pageSize / total 三个 ref',
+    me11b,
+    me11b ? '已含' : '缺分页 ref'
+  )
 
   const me11c =
-    /\breturn\s*\{[\s\S]*?\bpageIndex\b[\s\S]*?\bpageSize\b[\s\S]*?\btotal\b[\s\S]*?load\b/.test(me11Store)
-  assert('ME11c 静态：store/manualEta.ts return 暴露 pageIndex / pageSize / total', me11c, me11c ? '已暴露' : 'return 缺分页暴露')
+    /\breturn\s*\{[\s\S]*?\bpageIndex\b[\s\S]*?\bpageSize\b[\s\S]*?\btotal\b[\s\S]*?load\b/.test(
+      me11Store
+    )
+  assert(
+    'ME11c 静态：store/manualEta.ts return 暴露 pageIndex / pageSize / total',
+    me11c,
+    me11c ? '已暴露' : 'return 缺分页暴露'
+  )
 
   const me11d =
     /Array\.isArray\(resp\)/.test(me11Store) &&
     /resp\s*\?\s*\.\s*items/.test(me11Store) &&
     /resp\s*\?\s*\.\s*total/.test(me11Store)
-  assert('ME11d 静态：store/manualEta.ts load() 处理 PageResult + 数组两种形态', me11d, me11d ? '双形态兼容' : 'load() 缺形态兼容')
+  assert(
+    'ME11d 静态：store/manualEta.ts load() 处理 PageResult + 数组两种形态',
+    me11d,
+    me11d ? '双形态兼容' : 'load() 缺形态兼容'
+  )
 
   const me11e =
     /\bpageIndex\s*:\s*filter\s*\?\s*\.\s*pageIndex\s*\?\?\s*1\b/.test(manualEtaApiContent) &&
     /\bpageSize\s*:\s*filter\s*\?\s*\.\s*pageSize\s*\?\?\s*20\b/.test(manualEtaApiContent)
-  assert('ME11e 静态：api/manualEta.ts serializeFilter 显式传 pageIndex / pageSize（避免后端默认）', me11e, me11e ? '已显式' : '缺显式分页参数')
+  assert(
+    'ME11e 静态：api/manualEta.ts serializeFilter 显式传 pageIndex / pageSize（避免后端默认）',
+    me11e,
+    me11e ? '已显式' : '缺显式分页参数'
+  )
 
   /* -------- ME12 静态：ManualEta.vue ElPagination 渲染 + 翻页 / 改页长回调 -------
    *  - 导入 ElPagination
@@ -5461,31 +5843,49 @@ async function verifyManualEta(token) {
    *  - 模板含 <ElPagination> 且绑定 :total / :page-size / :current-page
    *  - onPageChange + onSizeChange 调用 store.load 并切到第 1 页（改页长时）
    */
-  const me12a = /import\s*\{[^}]*\bElPagination\b[^}]*\}\s*from\s*['"]element-plus['"]/.test(me09Vue)
+  const me12a = /import\s*\{[^}]*\bElPagination\b[^}]*\}\s*from\s*['"]element-plus['"]/.test(
+    me09Vue
+  )
   assert('ME12a 静态：ManualEta.vue 导入 ElPagination', me12a, me12a ? '已导入' : '缺导入')
 
   const me12b =
     /\bpageIndex\b/.test(me09Vue) && /\bpageSize\b/.test(me09Vue) && /\btotal\b/.test(me09Vue)
   // storeToRefs 解构（与已有 list / error 同位置）
-  assert('ME12b 静态：ManualEta.vue 解构 pageIndex / pageSize / total', me12b, me12b ? '已解构' : 'storeToRefs 缺分页字段')
+  assert(
+    'ME12b 静态：ManualEta.vue 解构 pageIndex / pageSize / total',
+    me12b,
+    me12b ? '已解构' : 'storeToRefs 缺分页字段'
+  )
 
   const me12c =
     /<ElPagination\b[^>]*:total="total"/.test(me09Vue) &&
     /<ElPagination\b[^>]*:page-size="pageSize"/.test(me09Vue) &&
     /<ElPagination\b[^>]*:current-page="pageIndex"/.test(me09Vue)
-  assert('ME12c 静态：ManualEta.vue ElPagination 绑定 total / page-size / current-page', me12c, me12c ? '已绑定' : '缺分页属性绑定')
+  assert(
+    'ME12c 静态：ManualEta.vue ElPagination 绑定 total / page-size / current-page',
+    me12c,
+    me12c ? '已绑定' : '缺分页属性绑定'
+  )
 
   const me12d =
     /@current-change\s*=\s*["']onPageChange["']/.test(me09Vue) &&
     /@size-change\s*=\s*["']onSizeChange["']/.test(me09Vue)
-  assert('ME12d 静态：ManualEta.vue ElPagination 绑定 @current-change / @size-change', me12d, me12d ? '已绑定' : '缺事件回调')
+  assert(
+    'ME12d 静态：ManualEta.vue ElPagination 绑定 @current-change / @size-change',
+    me12d,
+    me12d ? '已绑定' : '缺事件回调'
+  )
 
   const me12e =
     /async\s+function\s+onPageChange[\s\S]*?store\s*\.\s*load\s*\(/.test(me09Vue) &&
     /async\s+function\s+onSizeChange[\s\S]*?store\s*\.\s*load\s*\(\s*baseFilter\(\)\s*,\s*bucket\.value\s*,\s*\{[\s\S]*?pageIndex\s*:\s*1/.test(
       me09Vue
     )
-  assert('ME12e 静态：ManualEta.vue onPageChange / onSizeChange 调 store.load（改页长 → 跳回第 1 页）', me12e, me12e ? '已闭环' : '缺回调函数体')
+  assert(
+    'ME12e 静态：ManualEta.vue onPageChange / onSizeChange 调 store.load（改页长 → 跳回第 1 页）',
+    me12e,
+    me12e ? '已闭环' : '缺回调函数体'
+  )
 
   // 11-12 改版：筛选不再是「点按钮才生效」，而是 @change 即时重查（onFilterChange → reload(true)），
   //   分页重置由 reload(resetPage) 统一负责 ⇒ 判据从「applyFilter 重置 pageIndex」改为
@@ -5507,12 +5907,20 @@ async function verifyManualEta(token) {
    *  - ManualEta.vue 含 warehouseNameMap computed（基于 warehouseOptions 派生 code → name）
    *  - 表格"收货仓库"列展示 `${code} · ${name}` 形式（name 找不到时只显示 code）
    */
-  const me13a = /warehouseNameMap\s*=\s*computed/.test(me09Vue) &&
-    /warehouseOptions\.value/.test(me09Vue)
-  assert('ME13a 静态：ManualEta.vue 含 warehouseNameMap computed（基于下拉数据）', me13a, me13a ? '已含' : '缺派生映射')
+  const me13a =
+    /warehouseNameMap\s*=\s*computed/.test(me09Vue) && /warehouseOptions\.value/.test(me09Vue)
+  assert(
+    'ME13a 静态：ManualEta.vue 含 warehouseNameMap computed（基于下拉数据）',
+    me13a,
+    me13a ? '已含' : '缺派生映射'
+  )
 
   const me13b = /warehouseNameMap\.get\(\s*row\.receivingWarehouse\s*\)/.test(me09Vue)
-  assert('ME13b 静态：ManualEta.vue 表格"收货仓库"列用 warehouseNameMap 查 name', me13b, me13b ? '已查' : '缺 name 展示')
+  assert(
+    'ME13b 静态：ManualEta.vue 表格"收货仓库"列用 warehouseNameMap 查 name',
+    me13b,
+    me13b ? '已查' : '缺 name 展示'
+  )
 
   /* -------- ME14 静态：upsert / cancel 业务键 = 4 字段复合主键（10-09 修复）--------
    *  - 与 5号位 `ProcurementManualEtaRepository.MERGE ON` 对齐：poNo + lineNo + materialId + receivingWarehouse
@@ -5521,18 +5929,35 @@ async function verifyManualEta(token) {
    *  - receivingWarehouse 可选字段：sameBusinessKey 需对 undefined/null/'' 三态一致
    */
   const me14Store = me11Store
-  const me14a = /function\s+sameBusinessKey\s*\(\s*a\s*:\s*ManualEtaDto\s*,\s*b\s*:\s*ManualEtaDto\s*\)/.test(me14Store)
-  assert('ME14a 静态：store/manualEta.ts 含 sameBusinessKey(a, b) helper', me14a, me14a ? '已含' : '缺同键 helper')
+  const me14a =
+    /function\s+sameBusinessKey\s*\(\s*a\s*:\s*ManualEtaDto\s*,\s*b\s*:\s*ManualEtaDto\s*\)/.test(
+      me14Store
+    )
+  assert(
+    'ME14a 静态：store/manualEta.ts 含 sameBusinessKey(a, b) helper',
+    me14a,
+    me14a ? '已含' : '缺同键 helper'
+  )
 
   const me14b =
     /sameBusinessKey\(\s*x\s*,\s*result\s*\)/.test(me14Store) &&
     /sameBusinessKey\(\s*currentDetail\.value/.test(me14Store)
-  assert('ME14b 静态：store/manualEta.ts upsert / cancel 列表与 currentDetail 都用 4 键查重', me14b, me14b ? '已闭环' : 'findIndex 仍用 poNo+lineNo 二键')
+  assert(
+    'ME14b 静态：store/manualEta.ts upsert / cancel 列表与 currentDetail 都用 4 键查重',
+    me14b,
+    me14b ? '已闭环' : 'findIndex 仍用 poNo+lineNo 二键'
+  )
 
   const me14c =
     /a\.materialId\s*===\s*b\.materialId/.test(me14Store) &&
-    /\(a\.receivingWarehouse\s*\?\?\s*''\)\s*===\s*\(b\.receivingWarehouse\s*\?\?\s*''\)/.test(me14Store)
-  assert('ME14c 静态：sameBusinessKey 含 materialId + receivingWarehouse（4 键完整）', me14c, me14c ? '4 键齐备' : '缺 materialId / receivingWarehouse 对齐')
+    /\(a\.receivingWarehouse\s*\?\?\s*''\)\s*===\s*\(b\.receivingWarehouse\s*\?\?\s*''\)/.test(
+      me14Store
+    )
+  assert(
+    'ME14c 静态：sameBusinessKey 含 materialId + receivingWarehouse（4 键完整）',
+    me14c,
+    me14c ? '4 键齐备' : '缺 materialId / receivingWarehouse 对齐'
+  )
 
   /* -------- ME15 静态：指标条改读后端真实计数（11-12 工厂视角改版）--------
    *  - 旧口径（10-12 ME13）：store 端「翻页累加」近似 totalActive / totalCancelled
@@ -5639,10 +6064,9 @@ async function verifyManualEta(token) {
     me17a,
     me17a ? '已是紧凑行' : '缺紧凑指标条样式'
   )
-  const me17b =
-    ["'全部记录'", "'生效中'", "'已取消'", "'已过期'", "'7 天内到期'"].every((s) =>
-      me15View.includes(s)
-    )
+  const me17b = ["'全部记录'", "'生效中'", "'已取消'", "'已过期'", "'7 天内到期'"].every((s) =>
+    me15View.includes(s)
+  )
   assert(
     'ME17b 静态：指标条 5 个分类标签齐备（全部记录 / 生效中 / 已取消 / 已过期 / 7 天内到期）',
     me17b,
@@ -5661,9 +6085,7 @@ async function verifyManualEta(token) {
   )
   const me18b =
     (me15View.match(/@change="onFilterChange"/g) || []).length >= 3 &&
-    /async function onFilterChange\(\): Promise<void> \{[\s\S]{0,200}?reload\(true\)/.test(
-      me15View
-    )
+    /async function onFilterChange\(\): Promise<void> \{[\s\S]{0,200}?reload\(true\)/.test(me15View)
   assert(
     'ME18b 静态：三个筛选下拉都绑 @change="onFilterChange" 且回调重查并回到第 1 页',
     me18b,
@@ -5741,9 +6163,7 @@ async function verifyManualEta(token) {
    *  - 旧版用 aps.manual_eta.edit 门控 ⇒ 有 edit 无 cancel 的账号点取消会撞 403
    */
   const me23a =
-    /const canCancel = computed\(\(\) => apsAuth\.has\('aps\.manual_eta\.cancel'\)\)/.test(
-      me15View
-    )
+    /const canCancel = computed\(\(\) => apsAuth\.has\('aps\.manual_eta\.cancel'\)\)/.test(me15View)
   const me23b = /:disabled="!canCancel \|\| !row\.isActive"/.test(me15View)
   const me23All = me23a && me23b
   assert(
@@ -5891,8 +6311,9 @@ async function verifyManualEta(token) {
     /f\.cancelledOnly\s*=\s*true/.test(me29Cancelled) &&
     /f\.activeOnly\s*=\s*false/.test(me29Cancelled)
   // c. api 序列化 cancelledOnly
-  const me29c =
-    /if\s*\(\s*filter\?\.cancelledOnly\s*\)\s*out\.cancelledOnly\s*=\s*true/.test(me28Api)
+  const me29c = /if\s*\(\s*filter\?\.cancelledOnly\s*\)\s*out\.cancelledOnly\s*=\s*true/.test(
+    me28Api
+  )
   // d. 视图「已取消」可点
   const me29Kpi = meSlice(me15View, "key: 'cancelled'", 'clickable: true')
   const me29d = me29Kpi.length > 0 && /label:\s*'已取消'/.test(me29Kpi)
@@ -5940,7 +6361,9 @@ async function verifyManualEta(token) {
   const me31c = !/pageSize:\s*200/.test(me28StoreCode) && !/pageSize:\s*200/.test(me28Api)
   // d. 候选是编码串数组（facets 返回形态），不是主数据对象
   const me31d =
-    /poNoOptions\.value\s*=\s*\[\s*\.\.\.\(f\?\.poNos\s*\?\?\s*\[\]\)\s*\]\.sort\(\)/.test(me15Store) &&
+    /poNoOptions\.value\s*=\s*\[\s*\.\.\.\(f\?\.poNos\s*\?\?\s*\[\]\)\s*\]\.sort\(\)/.test(
+      me15Store
+    ) &&
     /materialFilterOptions\.value\s*=\s*\[\s*\.\.\.\(f\?\.materialCodes\s*\?\?\s*\[\]\)\s*\]\.sort\(\)/.test(
       me15Store
     )
@@ -5994,8 +6417,10 @@ async function verifyManualEta(token) {
     /seq\s*!==\s*materialSearchSeq/.test(me15View) &&
     /if\s*\(seq\s*===\s*materialSearchSeq\)\s*materialSearching\.value\s*=\s*false/.test(me15View)
   const me33d =
-    !/loadMaterialOptions/.test(me15View) && !/materialLookupApi\.listActiveMaterials\s*\(/.test(me15View)
-  const me33e = /materialSelected/.test(me15View) && /materialId\s*=\s*found\.masterId/.test(me15View)
+    !/loadMaterialOptions/.test(me15View) &&
+    !/materialLookupApi\.listActiveMaterials\s*\(/.test(me15View)
+  const me33e =
+    /materialSelected/.test(me15View) && /materialId\s*=\s*found\.masterId/.test(me15View)
   assert(
     'ME33 静态：抽屉物料候选改远程搜索（api searchMaterials + ElSelect remote + 请求序号守卫）',
     me33a && me33b && me33c && me33d && me33e,
@@ -6346,7 +6771,9 @@ async function verifyResourceCalendar(token) {
     'RC04 静态：api/aps-v1/resourceCalendar.ts 含 9 端点 + 资源主表正式端点 listResources + 撤过渡 listResourceCandidates',
     missingApi.length === 0 && legacyTransitionGone,
     missingApi.length === 0
-      ? legacyTransitionGone ? 'API 封装齐备 + 撤过渡已清' : '缺过渡清场'
+      ? legacyTransitionGone
+        ? 'API 封装齐备 + 撤过渡已清'
+        : '缺过渡清场'
       : `缺方法：${missingApi.join(',')}；撤过渡=${legacyTransitionGone}`
   )
 
@@ -6435,7 +6862,12 @@ async function verifyResourceCalendar(token) {
   ].filter((t) => pageTemplateOnly.includes(t))
   assert(
     'RC06 静态：3 文件存在 + 3 Tab + 上下文态提示保留（本级未登记 ×2 / 已停用），内部协调提示已清出页面',
-    pageExists && bulkDlgExists && slotDlgExists && hasTabs && hasAlerts && internalLeaks.length === 0,
+    pageExists &&
+      bulkDlgExists &&
+      slotDlgExists &&
+      hasTabs &&
+      hasAlerts &&
+      internalLeaks.length === 0,
     `文件:${pageExists}/${bulkDlgExists}/${slotDlgExists}；Tab=${hasTabs}；上下文提示=${hasAlerts}；残留内部提示=${internalLeaks.join(',') || '无'}`
   )
 
@@ -6484,8 +6916,7 @@ async function verifyResourceCalendar(token) {
   const bulkTpl = templateOf('views/Aps/components/CalendarBulkDialog.vue')
   const slotTpl = templateOf('views/Aps/components/ManualSlotCreateDialog.vue')
   // 10-14：铺窗语义由「追加」正名为「覆盖」（后端先删该区间旧窗再逐天 INSERT），RC29 盯那条黄条
-  const hasBizHints =
-    slotTpl.includes('人工能力槽不是员工') && slotTpl.includes('小工序')
+  const hasBizHints = slotTpl.includes('人工能力槽不是员工') && slotTpl.includes('小工序')
   const leakWords = ['发函', '5号位', '2号位', '待交付', 'expose', '§', '过渡方案']
   const tplLeaks = []
   for (const [name, tpl] of [
@@ -6527,10 +6958,7 @@ async function verifyResourceCalendar(token) {
 
   /* -------- R11 接受类（默认跳过） -------- */
   if (process.env.VERIFY_ALLOW_WRITE !== '1') {
-    skip(
-      'RC11 接受类（批量铺窗 / 新建人工槽）',
-      'VERIFY_ALLOW_WRITE 未设置=1（会写真实数据）'
-    )
+    skip('RC11 接受类（批量铺窗 / 新建人工槽）', 'VERIFY_ALLOW_WRITE 未设置=1（会写真实数据）')
   } else {
     r = await call('POST', '/api/resource-calendar/slots', {
       token,
@@ -6563,7 +6991,8 @@ async function verifyResourceCalendar(token) {
   const rc27NoSelectVersion = !/function\s+selectVersion\s*\(/.test(pageContent)
   const rc27NoScheduleStore = !/useScheduleStore|scheduleStore\./.test(pageContent)
   const rc27NoDisplayedVersions = !/displayedVersions|currentVersionId/.test(pageContent)
-  const rc27All = rc27NoVersionBar && rc27NoSelectVersion && rc27NoScheduleStore && rc27NoDisplayedVersions
+  const rc27All =
+    rc27NoVersionBar && rc27NoSelectVersion && rc27NoScheduleStore && rc27NoDisplayedVersions
   assert(
     'RC27 静态：撤 RC19 版本选择器（无 version-bar / selectVersion / useScheduleStore / displayedVersions）',
     rc27All,
@@ -6582,7 +7011,9 @@ async function verifyResourceCalendar(token) {
   const rc20OnTabChangeNoAwait = (() => {
     // onTabChange 函数体：void (async () => {...})() 之前不能有顶层 await
     // （IIFE 内部的 await 是合法的 fire-and-forget 模式）
-    const match = pageContent.match(/async\s+function\s+onTabChange\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\s*\}\s*\n/)
+    const match = pageContent.match(
+      /async\s+function\s+onTabChange\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\s*\}\s*\n/
+    )
     if (!match) return false
     const body = match[1]
     // 找 void (async 起点
@@ -6593,10 +7024,10 @@ async function verifyResourceCalendar(token) {
     const hasTopLevelAwait = /^\s*await\s+/m.test(topLevel)
     return !hasTopLevelAwait
   })()
-  const rc20HasThreeLazyPanes =
-    (pageContent.match(/<ElTabPane[^>]*lazy/g) || []).length >= 3
+  const rc20HasThreeLazyPanes = (pageContent.match(/<ElTabPane[^>]*lazy/g) || []).length >= 3
   const rc20OnTabChangeKeepsLoadedTabsGuard = /loadedTabs\.value\.has\(name\)/.test(pageContent)
-  const rc20OnTabChangeKeepsErrorHandling = /catch\s*\{[\s\S]*?错误[\s\S]*?\}/.test(pageContent) ||
+  const rc20OnTabChangeKeepsErrorHandling =
+    /catch\s*\{[\s\S]*?错误[\s\S]*?\}/.test(pageContent) ||
     /catch\s*\{[\s\S]*?store handleError[\s\S]*?\}/.test(pageContent)
   const rc20All =
     rc20OnTabChangeNoAwait &&
@@ -6611,7 +7042,9 @@ async function verifyResourceCalendar(token) {
       : `noAwait=${rc20OnTabChangeNoAwait} lazy=${rc20HasThreeLazyPanes} guard=${rc20OnTabChangeKeepsLoadedTabsGuard} err=${rc20OnTabChangeKeepsErrorHandling}`
   )
 
-  info('RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞')
+  info(
+    'RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞'
+  )
 
   /* -------- RC21 静态：Resource Calendar gantt 慢响应兜底（10-12 增；RC23 收 G1 / RC27 撤版本条后收敛） --------
    *  原意图："页面首次刷新 gantt/143 很快，但从 tab 切回 device 时这个接口卡 1min"
@@ -6625,8 +7058,7 @@ async function verifyResourceCalendar(token) {
   const rc21ScheduleContent = readSrc('api/aps-v1/schedule.ts')
   // 作用域限定在 getGantt 函数体：2026-10-17 R1 加了 window 入参 + 说明注释，
   // 原来「500 字符窗口」已不够长（会把 timeout 漏在窗口外而假红）。
-  const rc21GetGanttBlock =
-    rc21ScheduleContent.match(/async\s+getGantt\([\s\S]*?\n  \}/)?.[0] ?? ''
+  const rc21GetGanttBlock = rc21ScheduleContent.match(/async\s+getGantt\([\s\S]*?\n  \}/)?.[0] ?? ''
   const rc21GetGanttHasTimeout = /timeout:\s*30_?000/.test(rc21GetGanttBlock)
   assert(
     'RC21 静态：getGantt 显式 30s 超时（页面侧触发源已由 RC23/RC27 撤除，兜底留在 API 层）',
@@ -6644,10 +7076,10 @@ async function verifyResourceCalendar(token) {
   const rc22IntroNoElCard = !/<ElCard[^>]*class="rc-intro"/.test(pageContent)
   const rc22IntroStillHasContent =
     /<div class="rc-intro">[\s\S]*?intro-title[\s\S]*?资源日历维护[\s\S]*?<\/div>/.test(pageContent)
-  const rc22IntroKeepsHelp =
-    /class="intro-help"[\s\S]*?能不能排产，看厂和部门开没开/.test(pageContent)
-  const rc22IntroKeepsRoleSwitcher =
-    /class="role-switcher"[\s\S]*?mockActiveRole/.test(pageContent)
+  const rc22IntroKeepsHelp = /class="intro-help"[\s\S]*?能不能排产，看厂和部门开没开/.test(
+    pageContent
+  )
+  const rc22IntroKeepsRoleSwitcher = /class="role-switcher"[\s\S]*?mockActiveRole/.test(pageContent)
   const rc22All =
     rc22IntroNoElCard &&
     rc22IntroStillHasContent &&
@@ -6728,7 +7160,9 @@ async function verifyResourceCalendar(token) {
   //  ⚠️ 必须断言**两处**都带参数：本页两个窗口端点曾一起踩坑，
   //    只断言「存在一处」的话删掉设备那处仍能蒙混过关（四号位 自证时实测到此盲区）
   const rc26ParamsCount = (
-    apiContent.match(/params:\s*\{\s*pageIndex:\s*query\.pageIndex,\s*pageSize:\s*query\.pageSize\s*\}/g) ?? []
+    apiContent.match(
+      /params:\s*\{\s*pageIndex:\s*query\.pageIndex,\s*pageSize:\s*query\.pageSize\s*\}/g
+    ) ?? []
   ).length
   const rc26ApiParams =
     rc26ParamsCount >= 2 &&
@@ -6794,7 +7228,9 @@ async function verifyResourceCalendar(token) {
   )
 
   const rc26StatusByTotal =
-    /function\s+statusOf\(totals:\s*Record<number,\s*number>,\s*key:\s*number\)/.test(storeContent) &&
+    /function\s+statusOf\(totals:\s*Record<number,\s*number>,\s*key:\s*number\)/.test(
+      storeContent
+    ) &&
     /deviceWindowTotals/.test(storeContent) &&
     /slotWindowTotals/.test(storeContent)
   assert(
@@ -6820,7 +7256,9 @@ async function verifyResourceCalendar(token) {
   const rc28StatusRowShowsDept =
     /currentResourceDept/.test(pageContent) &&
     /所属部门：\{\{ currentResourceDept \}\}/.test(pageTemplateOnly)
-  const rc28TypeHasDept = /productionDepartmentName/.test(readSrc('api/aps-v1/types/resourceCalendar.ts'))
+  const rc28TypeHasDept = /productionDepartmentName/.test(
+    readSrc('api/aps-v1/types/resourceCalendar.ts')
+  )
   const rc28All = rc28DropdownShowsDept && rc28StatusRowShowsDept && rc28TypeHasDept
   assert(
     'RC28 静态：设备归属部门可见（下拉 label 带部门 + 状态行「所属部门」标签，用已返回的 productionDepartmentName）',
@@ -6878,11 +7316,8 @@ async function verifyResourceCalendar(token) {
   const rc30RemovedFieldNameHint =
     !/availableFlag\s*=\s*false/.test(bulkTpl) && !bulkTpl.includes('禁用窗口（')
   const rc30RemovedSummaryAlerts =
-    !bulkTpl.includes('本次将生成') &&
-    !bulkTpl.includes('追加语义') &&
-    !bulkTpl.includes('不覆盖')
-  const rc30RemovedExistingTable =
-    !bulkTpl.includes('现有窗口') && !/<ElTable/.test(bulkTpl)
+    !bulkTpl.includes('本次将生成') && !bulkTpl.includes('追加语义') && !bulkTpl.includes('不覆盖')
+  const rc30RemovedExistingTable = !bulkTpl.includes('现有窗口') && !/<ElTable/.test(bulkTpl)
   const rc30KeepsOverwriteAlert = bulkTpl.includes('这段日期是「覆盖」，不是「追加」')
   const rc30All =
     rc30RemovedInternalId &&
@@ -6985,12 +7420,11 @@ async function verifyResourceCalendar(token) {
    *  ④ 工序过滤后端是**精确匹配**（`ms.OperationName = @Op`），输入框不得再暗示"自由文本"
    *  - 反向探针自证可失败：删任一处刷新调用 / 删回退分支 / 改回只读 totals / 占位符改回"自由文本" → 转红
    */
-  const rc33Refresh1 =
-    /已生成 \$\{inserted\} 条设备窗口[\s\S]{0,160}?loadResolvePreview\(\)/.test(pageContent)
-  const rc33Refresh2 =
-    /已新增一段设备时段[\s\S]{0,160}?loadResolvePreview\(\)/.test(pageContent)
-  const rc33Refresh3 =
-    /设备窗口已删除[\s\S]{0,200}?loadResolvePreview\(\)/.test(pageContent)
+  const rc33Refresh1 = /已生成 \$\{inserted\} 条设备窗口[\s\S]{0,160}?loadResolvePreview\(\)/.test(
+    pageContent
+  )
+  const rc33Refresh2 = /已新增一段设备时段[\s\S]{0,160}?loadResolvePreview\(\)/.test(pageContent)
+  const rc33Refresh3 = /设备窗口已删除[\s\S]{0,200}?loadResolvePreview\(\)/.test(pageContent)
   const rc33PageClamp =
     (storeContent.match(/!items\.length && res\.page > 1 && res\.total > 0/g) ?? []).length >= 2 &&
     (storeContent.match(/nextPageIndex: res\.page - 1/g) ?? []).length >= 2
@@ -7147,10 +7581,14 @@ async function verifyResourceCalendar(token) {
         : `ok=${pDevResolve.ok} items=${dItems?.length ?? '-'} body=${JSON.stringify(pDevResolve.json ?? {}).slice(0, 200)}`
     )
   } else {
-    skip('RC34b 动态：人工槽 resolve-preview + 设备侧 isAuthorized（VERIFY_RC25_RESOLVE=0 显式关闭）')
+    skip(
+      'RC34b 动态：人工槽 resolve-preview + 设备侧 isAuthorized（VERIFY_RC25_RESOLVE=0 显式关闭）'
+    )
   }
 
-  info('RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞 + RC21 gantt 慢响应兜底 + RC22 页面说明区 ElCard→div 收口 + RC23 G1 撤过渡切正式端点 + RC27 撤版本选择器')
+  info(
+    'RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞 + RC21 gantt 慢响应兜底 + RC22 页面说明区 ElCard→div 收口 + RC23 G1 撤过渡切正式端点 + RC27 撤版本选择器'
+  )
 
   /* -------- RC23 静态：Resource Calendar G1 撤过渡切正式端点（10-12 增） --------
    *  触发：用户问"现实中需要手填资源ID吗"——答案否；
@@ -7177,7 +7615,8 @@ async function verifyResourceCalendar(token) {
   const rc23HasResourceInterface = /export\s+interface\s+Resource\s*\{/.test(rc23Types)
   const rc23HasHasCalendarField = /hasCalendar/.test(rc23Types)
   // 2. api 含 listResources + URL '/api/resource'
-  const rc23ApiHasListResources = /async\s+function\s+listResources\s*\(/.test(apiContentCodeOnly) ||
+  const rc23ApiHasListResources =
+    /async\s+function\s+listResources\s*\(/.test(apiContentCodeOnly) ||
     /listResources\s*\(/.test(apiContentCodeOnly)
   const rc23ApiCallsApiResource = /\/api\/resource(?!\-calendar)/.test(apiContentCodeOnly)
   // 3. view 用 ElSelectV2（虚拟滚动）
@@ -7190,8 +7629,8 @@ async function verifyResourceCalendar(token) {
   const rc23StoreUsesResources = /const\s+resources\s*=\s*ref/.test(rc23Store)
   const rc23StoreUsesLoadResources = /async\s+function\s+loadResources\s*\(/.test(rc23Store)
   const rc23StoreHasResourcesLoading = /resourcesLoading/.test(rc23Store)
-  const rc23StoreNotUsingCandidates = !/resourceCandidates/.test(rc23Store) &&
-    !/loadResourceCandidates/.test(rc23Store)
+  const rc23StoreNotUsingCandidates =
+    !/resourceCandidates/.test(rc23Store) && !/loadResourceCandidates/.test(rc23Store)
   const rc23All =
     rc23HasResourceInterface &&
     rc23HasHasCalendarField &&
@@ -7212,7 +7651,9 @@ async function verifyResourceCalendar(token) {
       : `resIfc=${rc23HasResourceInterface} hasCal=${rc23HasHasCalendarField} apiRes=${rc23ApiHasListResources} apiUrl=${rc23ApiCallsApiResource} selV2=${rc23UsesSelectV2} noManual=${rc23NoManualResourceIdUi} noFb=${rc23NoFallbackHint} stRes=${rc23StoreUsesResources} stLoad=${rc23StoreUsesLoadResources} stLoading=${rc23StoreHasResourcesLoading} notCand=${rc23StoreNotUsingCandidates}`
   )
 
-  info('RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞 + RC21 gantt 慢响应兜底 + RC22 页面说明区 ElCard→div 收口 + RC23 G1 撤过渡切正式端点 + RC24 人工槽分页 + RC27 撤版本选择器')
+  info(
+    'RC 段全部为「静态契约 + 端点可达」；C1/G1/G2/G3/G4/D2/D3/G5 缺口见 4号位 致 5号位 函 + RC20 Tab 切换不阻塞 + RC21 gantt 慢响应兜底 + RC22 页面说明区 ElCard→div 收口 + RC23 G1 撤过渡切正式端点 + RC24 人工槽分页 + RC27 撤版本选择器'
+  )
 
   /* -------- RC24 静态：人工能力槽 Tab2 接入 PageResult 分页（10-12 增） --------
    *  触发：5号位 2026-10-12 函 [ManualCapacitySlots分页PageResult已落地-回执]
@@ -7235,13 +7676,19 @@ async function verifyResourceCalendar(token) {
    */
   const rc24Types = readSrc('api/aps-v1/types/resourceCalendar.ts')
   // a. types 含 ManualCapacitySlotPageResult<T> 包装
-  const rc24HasPageResult = /export\s+interface\s+ManualCapacitySlotPageResult\s*<T>/.test(rc24Types) &&
-    /items:\s*T\[\]/.test(rc24Types) && /page:\s*number/.test(rc24Types)
+  const rc24HasPageResult =
+    /export\s+interface\s+ManualCapacitySlotPageResult\s*<T>/.test(rc24Types) &&
+    /items:\s*T\[\]/.test(rc24Types) &&
+    /page:\s*number/.test(rc24Types)
   // d. ManualSlotQuery 含 pageIndex + pageSize
   const rc24QueryHasPaging = /pageIndex\?:/.test(rc24Types) && /pageSize\?:/.test(rc24Types)
   // b+c. api getSlots 返 PageResult + 显式传 pageIndex/pageSize
-  const rc24GetSlotsReturnsPage = /getSlots[\s\S]{0,400}?Promise<ManualCapacitySlotPageResult<ManualCapacitySlotDto>>/.test(apiContentCodeOnly)
-  const rc24GetSlotsSendsPage = /getSlots[\s\S]{0,1500}?pageIndex:\s*page\b/.test(apiContentCodeOnly) &&
+  const rc24GetSlotsReturnsPage =
+    /getSlots[\s\S]{0,400}?Promise<ManualCapacitySlotPageResult<ManualCapacitySlotDto>>/.test(
+      apiContentCodeOnly
+    )
+  const rc24GetSlotsSendsPage =
+    /getSlots[\s\S]{0,1500}?pageIndex:\s*page\b/.test(apiContentCodeOnly) &&
     /getSlots[\s\S]{0,1500}?pageSize:\s*size\b/.test(apiContentCodeOnly)
   // e. store 增 slotTotal/slotPage/slotPageSize 3 ref
   const rc24StoreHas3Ref =
@@ -7249,10 +7696,14 @@ async function verifyResourceCalendar(token) {
     /const\s+slotPage\s*=\s*ref<number>\(1\)/.test(storeContentCodeOnly) &&
     /const\s+slotPageSize\s*=\s*ref<number>\(20\)/.test(storeContentCodeOnly)
   // f. loadSlots 支持 options（resetPage / nextPageIndex / nextPageSize）+ 后端回传覆盖
-  const rc24LoadSlotsSupportsOptions = /async\s+function\s+loadSlots[\s\S]{0,500}?resetPage\?:\s*boolean/.test(storeContentCodeOnly) &&
-    /async\s+function\s+loadSlots[\s\S]{0,500}?nextPageIndex\?:\s*number/.test(storeContentCodeOnly) &&
+  const rc24LoadSlotsSupportsOptions =
+    /async\s+function\s+loadSlots[\s\S]{0,500}?resetPage\?:\s*boolean/.test(storeContentCodeOnly) &&
+    /async\s+function\s+loadSlots[\s\S]{0,500}?nextPageIndex\?:\s*number/.test(
+      storeContentCodeOnly
+    ) &&
     /async\s+function\s+loadSlots[\s\S]{0,500}?nextPageSize\?:\s*number/.test(storeContentCodeOnly)
-  const rc24LoadSlotsEchoesPage = /slots\.value\s*=\s*res\.items/.test(storeContentCodeOnly) &&
+  const rc24LoadSlotsEchoesPage =
+    /slots\.value\s*=\s*res\.items/.test(storeContentCodeOnly) &&
     /slotTotal\.value\s*=\s*res\.total/.test(storeContentCodeOnly) &&
     /slotPage\.value\s*=\s*res\.page/.test(storeContentCodeOnly)
   // g. view ElPagination 6 属性 + pageSizes + applyFilter resetPage:true
@@ -7266,8 +7717,9 @@ async function verifyResourceCalendar(token) {
     /<ElPagination[\s\S]{0,800}?@size-change="onSlotSizeChange"/.test(rc23View)
   // searchSlots / resetSlotFilter 必传 resetPage: true（script setup 中）
   const rc24ViewApplyFilterResets =
-    /store\.loadSlots\(\s*\{[\s\S]{0,200}?\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/.test(pageContent) ||
-    /store\.loadSlots\([\s\S]{0,300}?resetPage:\s*true/.test(pageContent)
+    /store\.loadSlots\(\s*\{[\s\S]{0,200}?\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/.test(
+      pageContent
+    ) || /store\.loadSlots\([\s\S]{0,300}?resetPage:\s*true/.test(pageContent)
   // onSlotPageChange / onSlotSizeChange 函数定义（script setup 中）
   const rc24ViewHasCallbacks =
     /async\s+function\s+onSlotPageChange/.test(pageContent) &&
@@ -7453,7 +7905,8 @@ async function verifyDomain(token) {
     'updatedAt'
   ]
   const missingDtoFields = dtoFields.filter((f) => !typesContent.includes(f))
-  const hasScopeLiterals = typesContent.includes("'FAMILY'") && typesContent.includes("'FACTORY_FAMILY'")
+  const hasScopeLiterals =
+    typesContent.includes("'FAMILY'") && typesContent.includes("'FACTORY_FAMILY'")
   const hasScopeLabels = typesContent.includes('DOMAIN_SCOPE_TYPE_LABELS')
   assert(
     'D01 静态：types/domain.ts 含 12 camelCase 字段 + ScopeType 字面量 + 中文标签',
@@ -7470,8 +7923,12 @@ async function verifyDomain(token) {
    *  为什么拆两条：合并成一个 && 会造成「删掉任一条仍绿」的假强。
    */
   const domainViewForAudit = readSrc('views/Aps/Domain.vue')
-  const auditCreatedBy = /label="创建人"[\s\S]{0,120}?currentDetail\.createdBy/.test(domainViewForAudit)
-  const auditCreatedAt = /label="创建时间"[\s\S]{0,160}?currentDetail\.createdAt/.test(domainViewForAudit)
+  const auditCreatedBy = /label="创建人"[\s\S]{0,120}?currentDetail\.createdBy/.test(
+    domainViewForAudit
+  )
+  const auditCreatedAt = /label="创建时间"[\s\S]{0,160}?currentDetail\.createdAt/.test(
+    domainViewForAudit
+  )
   assert(
     'D01b 静态：详情面板渲染「创建人」且绑定 createdBy（冻结 §4.2 变更审计不得只留更新侧）',
     auditCreatedBy,
@@ -7514,8 +7971,7 @@ async function verifyDomain(token) {
     (m) => !new RegExp(`(?:^|[^a-zA-Z])${m}\\s*\\(`).test(apiContent)
   )
   const has404Handling =
-    apiContent.includes('EndpointUnavailableError') &&
-    apiContent.includes('apiErr?.code === 404')
+    apiContent.includes('EndpointUnavailableError') && apiContent.includes('apiErr?.code === 404')
   const baseOk = apiContent.includes('/api/governance/domain-definition')
   assert(
     'D03 静态：api/aps-v1/domain.ts 8 方法 + 404 → EndpointUnavailableError + base path',
@@ -7598,7 +8054,8 @@ async function verifyDomain(token) {
   const createFormHasRef = pageContent.includes('ref="createFormRef"')
   const editFormHasRules = /:rules="editRules"/.test(pageContent)
   const createFormHasRules = /:rules="createRules"/.test(pageContent)
-  const hasEditProp = /prop="domainName"/.test(pageContent) && /prop="productFamilyId"/.test(pageContent)
+  const hasEditProp =
+    /prop="domainName"/.test(pageContent) && /prop="productFamilyId"/.test(pageContent)
   const hasSubmittingRefs =
     pageContent.includes('editSubmitting') &&
     pageContent.includes('createSubmitting') &&
@@ -7625,7 +8082,9 @@ async function verifyDomain(token) {
   )
 
   /* -------- D07c 静态：Domain.vue onSave 的 patch 必须含 domainKey（后端 PUT 要求 [FromBody] DomainDefinition 全量实体 + UpdateAsync 校验 existing.DomainKey == input.DomainKey；09-29 修复后固化） -------- */
-  const onSavePatchHasDomainKey = /async function onSave[\s\S]*?const patch[^}]*?domainKey:/.test(pageContent)
+  const onSavePatchHasDomainKey = /async function onSave[\s\S]*?const patch[^}]*?domainKey:/.test(
+    pageContent
+  )
   assert(
     'D07c 静态：Domain.vue onSave patch 必须含 domainKey 字段（防 400 DomainKey 一经创建不可变更）',
     onSavePatchHasDomainKey,
@@ -7636,7 +8095,11 @@ async function verifyDomain(token) {
   // 1. editForm.isActive 不能作为属性访问或赋值出现（排除 // 注释里的 false positive）
   const editFormNoIsActiveProp = !/editForm\.isActive/.test(pageContent)
   // 2. onSave patch 不含 isActive: editForm.isActive 或 isActive: <其它源>
-  const onSavePatchNoIsActive = !/isActive:\s*editForm\.isActive/.test(pageContent) && !/isActive:\s*[a-zA-Z_$][\w$]*\.(?:isActive|true|false)/.test(pageContent.match(/const patch[\s\S]{0,500}/)?.[0] ?? '')
+  const onSavePatchNoIsActive =
+    !/isActive:\s*editForm\.isActive/.test(pageContent) &&
+    !/isActive:\s*[a-zA-Z_$][\w$]*\.(?:isActive|true|false)/.test(
+      pageContent.match(/const patch[\s\S]{0,500}/)?.[0] ?? ''
+    )
   // 3. 编辑表单不含 isActive 开关
   const formNoIsActiveSwitch = !/ElFormItem label="启用"[\s\S]*?ElSwitch/.test(pageContent)
   assert(
@@ -7658,7 +8121,11 @@ async function verifyDomain(token) {
   const filterAllNotAllActive = !/['"]ALL['"][\s\S]{0,150}?allActive\.value/.test(filterBlock)
   assert(
     'D07e 静态：Domain.vue kpiCounts/filteredDefinitions 用 raw list（definitions）算 total/inactive/ALL（防 KPI=0/列表丢失已停用）',
-    kpiUsesRawList && kpiTotalNotAllActive && kpiInactiveNotAllActive && filterUsesRawList && filterAllNotAllActive,
+    kpiUsesRawList &&
+      kpiTotalNotAllActive &&
+      kpiInactiveNotAllActive &&
+      filterUsesRawList &&
+      filterAllNotAllActive,
     `kpi 用 raw=${kpiUsesRawList}；total≠allActive=${kpiTotalNotAllActive}；inactive≠allActive=${kpiInactiveNotAllActive}；filter 用 raw=${filterUsesRawList}；filter ALL≠allActive=${filterAllNotAllActive}`
   )
 
@@ -7678,7 +8145,9 @@ async function verifyDomain(token) {
   const utilityFileExists = existsSync(join(__dirname, '..', 'src', 'utils', 'datetime.ts'))
   const usesUtility = /from\s+['"]@\/utils\/datetime['"]/.test(pageContent)
   const noInlineUtc = !/dayjs\.utc\(/.test(pageContent)
-  const noPlainDayjsUtcDisplay = !/dayjs\((?:currentDetail|detail|row)\.\w*[aA]t\w*\)\.format/.test(pageContent)
+  const noPlainDayjsUtcDisplay = !/dayjs\((?:currentDetail|detail|row)\.\w*[aA]t\w*\)\.format/.test(
+    pageContent
+  )
   assert(
     'D07g 静态：Domain.vue 用 @/utils/datetime 工具 + 无裸 dayjs(后端日期)（防后端 naive UTC 少 8h）',
     utilityFileExists && usesUtility && noInlineUtc && noPlainDayjsUtcDisplay,
@@ -7746,7 +8215,10 @@ async function verifyDomain(token) {
 
   /* -------- D13 接受类（默认跳过） -------- */
   if (process.env.VERIFY_ALLOW_WRITE !== '1') {
-    skip('D13 接受类（POST/PUT/enable/disable 写真实记录）', 'VERIFY_ALLOW_WRITE 未设置=1（详见 verify-integration.mjs [A] 段）')
+    skip(
+      'D13 接受类（POST/PUT/enable/disable 写真实记录）',
+      'VERIFY_ALLOW_WRITE 未设置=1（详见 verify-integration.mjs [A] 段）'
+    )
   } else {
     info('D13 接受类已在 verify-integration.mjs [A] 段覆盖（GROUP=domain）；此处不重复')
   }
@@ -7762,11 +8234,21 @@ async function verifyDomain(token) {
   // D14 sortOrder 边界：-1 / 10000 → 400（V1 的拒绝侧）
   let r14neg = await call('POST', '/api/governance/domain-definition', {
     token,
-    body: { ...baseDomainPayload, domainKey: 'D14_TEST_NEG', domainName: 'D14越下界', sortOrder: -1 }
+    body: {
+      ...baseDomainPayload,
+      domainKey: 'D14_TEST_NEG',
+      domainName: 'D14越下界',
+      sortOrder: -1
+    }
   })
   let r14over = await call('POST', '/api/governance/domain-definition', {
     token,
-    body: { ...baseDomainPayload, domainKey: 'D14_TEST_OVER', domainName: 'D14越上界', sortOrder: 10000 }
+    body: {
+      ...baseDomainPayload,
+      domainKey: 'D14_TEST_OVER',
+      domainName: 'D14越上界',
+      sortOrder: 10000
+    }
   })
   const d14Neg = r14neg.code === 400
   const d14Over = r14over.code === 400
@@ -7795,20 +8277,26 @@ async function verifyDomain(token) {
     d15Results.push(`${c.name}=${rr.code}${passed ? '✓' : '✗'}`)
   }
   const d15Pass = d15Results.every((s) => s.endsWith('✓'))
-  assert(
-    'D15 domainKey 字符集 + 长度下限：异常 → 400（V2）',
-    d15Pass,
-    d15Results.join(' | ')
-  )
+  assert('D15 domainKey 字符集 + 长度下限：异常 → 400（V2）', d15Pass, d15Results.join(' | '))
 
   // D16 scopeType 大小写：`family` / `Family` → 400（V4 的拒绝侧；FAMILY 接受留给手工验证）
   let r16lower = await call('POST', '/api/governance/domain-definition', {
     token,
-    body: { ...baseDomainPayload, domainKey: 'D16_TEST_LOWER', domainName: 'D16小写', scopeType: 'family' }
+    body: {
+      ...baseDomainPayload,
+      domainKey: 'D16_TEST_LOWER',
+      domainName: 'D16小写',
+      scopeType: 'family'
+    }
   })
   let r16mix = await call('POST', '/api/governance/domain-definition', {
     token,
-    body: { ...baseDomainPayload, domainKey: 'D16_TEST_MIX', domainName: 'D16混合', scopeType: 'Family' }
+    body: {
+      ...baseDomainPayload,
+      domainKey: 'D16_TEST_MIX',
+      domainName: 'D16混合',
+      scopeType: 'Family'
+    }
   })
   const d16Lower = r16lower.code === 400
   const d16Mix = r16mix.code === 400
@@ -7926,7 +8414,9 @@ async function verifyDomain(token) {
     dep403Ok ? '越权口径齐备' : '缺 403 分支或文案'
   )
 
-  info('D 段：Domain CRUD + 启停 + 字典端点 + 字段校验 + 域依赖关系（v1.2 Pkg-3 + 09-29 R1-R4 + 10-22 D19）')
+  info(
+    'D 段：Domain CRUD + 启停 + 字典端点 + 字段校验 + 域依赖关系（v1.2 Pkg-3 + 09-29 R1-R4 + 10-22 D19）'
+  )
 }
 
 /* ==================== [TSRC] TaskSplitRuleConfig / Batch Policy 治理（t-tsrc）====================
@@ -7946,10 +8436,18 @@ async function verifyTaskSplitRuleConfig(token) {
   // TSRC01 静态：types/taskSplitRuleConfig.ts 含 TaskSplitRuleConfigDto + SaveTaskSplitRuleConfigRequest + ListQuery
   const tsrcTypes = readSrc('api/aps-v1/types/taskSplitRuleConfig.ts')
   const tsrc01a = /export\s+interface\s+TaskSplitRuleConfigDto\b/.test(tsrcTypes)
-  assert('TSRC01a 静态：types/taskSplitRuleConfig.ts 含 TaskSplitRuleConfigDto', tsrc01a, tsrc01a ? '已含' : '缺 DTO')
+  assert(
+    'TSRC01a 静态：types/taskSplitRuleConfig.ts 含 TaskSplitRuleConfigDto',
+    tsrc01a,
+    tsrc01a ? '已含' : '缺 DTO'
+  )
 
   const tsrc01b = /export\s+interface\s+SaveTaskSplitRuleConfigRequest\b/.test(tsrcTypes)
-  assert('TSRC01b 静态：types/taskSplitRuleConfig.ts 含 SaveTaskSplitRuleConfigRequest', tsrc01b, tsrc01b ? '已含' : '缺 Request')
+  assert(
+    'TSRC01b 静态：types/taskSplitRuleConfig.ts 含 SaveTaskSplitRuleConfigRequest',
+    tsrc01b,
+    tsrc01b ? '已含' : '缺 Request'
+  )
 
   const tsrc01c = /export\s+interface\s+TaskSplitRuleConfigListQuery\b/.test(tsrcTypes)
   assert(
@@ -7961,22 +8459,47 @@ async function verifyTaskSplitRuleConfig(token) {
   // TSRC02 静态：types/index.ts 已 re-export 任务批拆分规则 DTO
   const tsrcIndex = readSrc('api/aps-v1/types/index.ts')
   const tsrc02 = /export\s+\*\s+from\s+['"]\.\/taskSplitRuleConfig['"]/.test(tsrcIndex)
-  assert('TSRC02 静态：types/index.ts re-export ./taskSplitRuleConfig', tsrc02, tsrc02 ? '已 re-export' : '缺 re-export')
+  assert(
+    'TSRC02 静态：types/index.ts re-export ./taskSplitRuleConfig',
+    tsrc02,
+    tsrc02 ? '已 re-export' : '缺 re-export'
+  )
 
   // TSRC03 静态：api/taskSplitRuleConfig.ts 含 5 端点 list/create/update/deactivate/activate
   //  - 10-08 列表分页改造：list() 返回 Promise<PagedTaskSplitRuleConfig>（与 R2 PageResult<T> 同形态）
   const tsrcApi = readSrc('api/aps-v1/taskSplitRuleConfig.ts')
   const tsrc03a = /async\s+list\s*\([^)]*\)\s*:\s*Promise<PagedTaskSplitRuleConfig>/.test(tsrcApi)
-  assert('TSRC03a 静态：api/taskSplitRuleConfig.ts 含 list() 方法（10-08 返回 Paged）', tsrc03a, tsrc03a ? '已含' : '缺 list / 返回类型错')
+  assert(
+    'TSRC03a 静态：api/taskSplitRuleConfig.ts 含 list() 方法（10-08 返回 Paged）',
+    tsrc03a,
+    tsrc03a ? '已含' : '缺 list / 返回类型错'
+  )
 
-  const tsrc03b = /async\s+create\s*\(\s*input\s*:\s*SaveTaskSplitRuleConfigRequest\s*\)/.test(tsrcApi)
-  assert('TSRC03b 静态：api/taskSplitRuleConfig.ts 含 create(input)', tsrc03b, tsrc03b ? '已含' : '缺 create')
+  const tsrc03b = /async\s+create\s*\(\s*input\s*:\s*SaveTaskSplitRuleConfigRequest\s*\)/.test(
+    tsrcApi
+  )
+  assert(
+    'TSRC03b 静态：api/taskSplitRuleConfig.ts 含 create(input)',
+    tsrc03b,
+    tsrc03b ? '已含' : '缺 create'
+  )
 
-  const tsrc03c = /async\s+update\s*\(\s*id\s*:\s*number\s*,\s*input\s*:\s*SaveTaskSplitRuleConfigRequest\s*\)/.test(tsrcApi)
-  assert('TSRC03c 静态：api/taskSplitRuleConfig.ts 含 update(id, input)', tsrc03c, tsrc03c ? '已含' : '缺 update')
+  const tsrc03c =
+    /async\s+update\s*\(\s*id\s*:\s*number\s*,\s*input\s*:\s*SaveTaskSplitRuleConfigRequest\s*\)/.test(
+      tsrcApi
+    )
+  assert(
+    'TSRC03c 静态：api/taskSplitRuleConfig.ts 含 update(id, input)',
+    tsrc03c,
+    tsrc03c ? '已含' : '缺 update'
+  )
 
   const tsrc03d = /async\s+deactivate\s*\(\s*id\s*:\s*number\s*\)/.test(tsrcApi)
-  assert('TSRC03d 静态：api/taskSplitRuleConfig.ts 含 deactivate(id)', tsrc03d, tsrc03d ? '已含' : '缺 deactivate')
+  assert(
+    'TSRC03d 静态：api/taskSplitRuleConfig.ts 含 deactivate(id)',
+    tsrc03d,
+    tsrc03d ? '已含' : '缺 deactivate'
+  )
 
   // TSRC03e 静态：api 含 activate(id)（10-29 3号位 落码：停用后恢复启用）
   const tsrc03e = /async\s+activate\s*\(\s*id\s*:\s*number\s*\)/.test(tsrcApi)
@@ -7988,10 +8511,18 @@ async function verifyTaskSplitRuleConfig(token) {
 
   // TSRC04 静态：5 端点 URL 路径与契约 §一 对齐
   const tsrc04a = /['"`]\/api\/governance\/task-split-rule-configs['"`]/.test(tsrcApi)
-  assert('TSRC04a 静态：list/create URL = /api/governance/task-split-rule-configs', tsrc04a, tsrc04a ? '已对齐' : '路径错')
+  assert(
+    'TSRC04a 静态：list/create URL = /api/governance/task-split-rule-configs',
+    tsrc04a,
+    tsrc04a ? '已对齐' : '路径错'
+  )
 
   const tsrc04b = /\/api\/governance\/task-split-rule-configs\/\$\{id\}/.test(tsrcApi)
-  assert('TSRC04b 静态：update/deactivate URL = /api/governance/task-split-rule-configs/${id}', tsrc04b, tsrc04b ? '已对齐' : '路径错')
+  assert(
+    'TSRC04b 静态：update/deactivate URL = /api/governance/task-split-rule-configs/${id}',
+    tsrc04b,
+    tsrc04b ? '已对齐' : '路径错'
+  )
 
   // TSRC04c 静态：activate URL + 方法（activate 是 api 对象最后一个方法 ⇒ 切到文件尾覆盖整段）
   const tsrcActStart = tsrcApi.indexOf('async activate(')
@@ -8022,7 +8553,9 @@ async function verifyTaskSplitRuleConfig(token) {
   )
 
   // TSRC06 静态：AllowSplit/AllowMerge 在 Request 是 nullable（须显式提供，后端 422 强校验）
-  const tsrc06 = /allowSplit\s*:\s*boolean\s*\|\s*null/.test(tsrcTypes) && /allowMerge\s*:\s*boolean\s*\|\s*null/.test(tsrcTypes)
+  const tsrc06 =
+    /allowSplit\s*:\s*boolean\s*\|\s*null/.test(tsrcTypes) &&
+    /allowMerge\s*:\s*boolean\s*\|\s*null/.test(tsrcTypes)
   assert(
     'TSRC06 静态：SaveTaskSplitRuleConfigRequest 的 AllowSplit/AllowMerge 是 boolean | null（显式提供）',
     tsrc06,
@@ -8077,23 +8610,38 @@ async function verifyTaskSplitRuleConfig(token) {
   // TSRC09 静态：Pinia store 桩代码就位
   const tsrcStore = readSrc('store/modules/aps/taskSplitRuleConfig.ts')
   const tsrc09a = /export\s+const\s+useTaskSplitRuleConfigStore\s*=/.test(tsrcStore)
-  assert('TSRC09a 静态：store/modules/aps/taskSplitRuleConfig.ts 含 useTaskSplitRuleConfigStore', tsrc09a, tsrc09a ? '已含' : '缺 store')
+  assert(
+    'TSRC09a 静态：store/modules/aps/taskSplitRuleConfig.ts 含 useTaskSplitRuleConfigStore',
+    tsrc09a,
+    tsrc09a ? '已含' : '缺 store'
+  )
 
-  const tsrc09b = /async\s+function\s+load\s*\([^)]*\)/.test(tsrcStore) &&
+  const tsrc09b =
+    /async\s+function\s+load\s*\([^)]*\)/.test(tsrcStore) &&
     /async\s+function\s+create\s*\(/.test(tsrcStore) &&
     /async\s+function\s+update\s*\(/.test(tsrcStore) &&
     /async\s+function\s+deactivate\s*\(/.test(tsrcStore)
-  assert('TSRC09b 静态：store 含 load/create/update/deactivate 4 动作', tsrc09b, tsrc09b ? '4 动作齐' : '缺动作')
+  assert(
+    'TSRC09b 静态：store 含 load/create/update/deactivate 4 动作',
+    tsrc09b,
+    tsrc09b ? '4 动作齐' : '缺动作'
+  )
 
   // TSRC09c 静态：store 含 activate 动作（10-29 停用后恢复启用）
   const tsrc09c =
     /async\s+function\s+activate\s*\(\s*id\s*:\s*number\s*\)/.test(tsrcStore) &&
     /taskSplitRuleConfigApi\.activate\(id\)/.test(tsrcStore) &&
     /^\s*activate,\s*$/m.test(tsrcStore)
-  assert('TSRC09c 静态：store 含 activate 动作（已调 api + 已在 return 暴露）', tsrc09c, tsrc09c ? '已含' : '缺动作')
+  assert(
+    'TSRC09c 静态：store 含 activate 动作（已调 api + 已在 return 暴露）',
+    tsrc09c,
+    tsrc09c ? '已含' : '缺动作'
+  )
 
   // TSRC26 动态：恢复启用端点可达（两条均非破坏性 —— 不存在/非法 id，零 DML）
-  const tsrc26a = await call('POST', '/api/governance/task-split-rule-configs/0/activate', { token })
+  const tsrc26a = await call('POST', '/api/governance/task-split-rule-configs/0/activate', {
+    token
+  })
   const tsrc26b = await call('POST', '/api/governance/task-split-rule-configs/999999999/activate', {
     token
   })
@@ -8111,7 +8659,11 @@ async function verifyTaskSplitRuleConfig(token) {
   // TSRC10 静态：路由占位
   const tsrcRouter = readSrc('router/modules/aps.ts')
   const tsrc10 = /path:\s*['"]\/aps\/task-split-rule-config['"]/.test(tsrcRouter)
-  assert('TSRC10 静态：router/modules/aps.ts 含 path=task-split-rule-config', tsrc10, tsrc10 ? '路由已占位' : '缺路由')
+  assert(
+    'TSRC10 静态：router/modules/aps.ts 含 path=task-split-rule-config',
+    tsrc10,
+    tsrc10 ? '路由已占位' : '缺路由'
+  )
 
   // TSRC11 静态：页面入口
   const tsrcPagePath = 'views/Aps/TaskSplitRuleConfig.vue'
@@ -8143,7 +8695,11 @@ async function verifyTaskSplitRuleConfig(token) {
   const tsrcDepIdx = readSrc('api/aps-v1/index.ts')
   const tsrc12c =
     /export\s*\{\s*departmentLookupApi\s*\}\s*from\s*['"]\.\/departmentLookup['"]/.test(tsrcDepIdx)
-  assert('TSRC12c 静态：aps-v1/index.ts re-export departmentLookupApi', tsrc12c, tsrc12c ? '已 re-export' : '缺 re-export')
+  assert(
+    'TSRC12c 静态：aps-v1/index.ts re-export departmentLookupApi',
+    tsrc12c,
+    tsrc12c ? '已 re-export' : '缺 re-export'
+  )
 
   // TSRC12d 动态：真实调 GET /api/governance/lookups/departments（dev 库 G2 正式端点）
   const tsrc12r = await call('GET', '/api/governance/lookups/departments', { token })
@@ -8201,12 +8757,14 @@ async function verifyTaskSplitRuleConfig(token) {
 
   // TSRC14a 静态：types/taskSplitRuleConfig.ts ListQuery 含 pageIndex / pageSize
   //   - 拆成两个独立断言：避免 `[^}]]` 字符类嵌套
-  const tsrc14aPageIndex = /export\s+interface\s+TaskSplitRuleConfigListQuery[\s\S]*?\bpageIndex\s*\?\s*:\s*number[\s\S]*?\}/.test(
-    tsrcTypes
-  )
-  const tsrc14aPageSize = /export\s+interface\s+TaskSplitRuleConfigListQuery[\s\S]*?\bpageSize\s*\?\s*:\s*number[\s\S]*?\}/.test(
-    tsrcTypes
-  )
+  const tsrc14aPageIndex =
+    /export\s+interface\s+TaskSplitRuleConfigListQuery[\s\S]*?\bpageIndex\s*\?\s*:\s*number[\s\S]*?\}/.test(
+      tsrcTypes
+    )
+  const tsrc14aPageSize =
+    /export\s+interface\s+TaskSplitRuleConfigListQuery[\s\S]*?\bpageSize\s*\?\s*:\s*number[\s\S]*?\}/.test(
+      tsrcTypes
+    )
   const tsrc14a = tsrc14aPageIndex && tsrc14aPageSize
   assert(
     'TSRC14a 静态：types/taskSplitRuleConfig.ts ListQuery 含 pageIndex / pageSize',
@@ -8246,8 +8804,12 @@ async function verifyTaskSplitRuleConfig(token) {
   // TSRC14e 静态：store 含 total / page / pageSize 三个 ref + 暴露在 return
   //   - 拆成 3 个 ref 断言 + 1 个 return 暴露断言（顺序不强制，只要求 3 个都在 return 内）
   //   - 兼容 `ref<number>(0)` / `ref(0)` / `ref<number>(DEFAULT_PAGE_SIZE)` 三种写法
-  const tsrc14eTotal = /\btotal\s*=\s*ref(?:\s*<[^>]+>)?\s*\(\s*0(?:\s*as\s+number)?\s*\)/.test(tsrcStore)
-  const tsrc14ePage = /\bpage\s*=\s*ref(?:\s*<[^>]+>)?\s*\(\s*1(?:\s*as\s+number)?\s*\)/.test(tsrcStore)
+  const tsrc14eTotal = /\btotal\s*=\s*ref(?:\s*<[^>]+>)?\s*\(\s*0(?:\s*as\s+number)?\s*\)/.test(
+    tsrcStore
+  )
+  const tsrc14ePage = /\bpage\s*=\s*ref(?:\s*<[^>]+>)?\s*\(\s*1(?:\s*as\s+number)?\s*\)/.test(
+    tsrcStore
+  )
   const tsrc14ePageSize =
     /\bpageSize\s*=\s*ref(?:\s*<[^>]+>)?\s*\(\s*(?:20|DEFAULT_PAGE_SIZE)(?:\s*as\s+number)?\s*\)/.test(
       tsrcStore
@@ -8269,9 +8831,9 @@ async function verifyTaskSplitRuleConfig(token) {
   //  整文件扫描 ⇒ 只要解构块之外的模板/注释里碰巧按这个顺序出现过就判绿，且**对解构块内的
   //  顺序极其敏感**（删掉几个 KPI getter 就转红，属误报）。改为**只取解构块本身**再判，
   //  判据更严也更稳：块里必须真的解构了这三个字段，且与排列顺序无关。
-  const tsrc14fBlock = (
-    tsrcDepPage.match(/const\s*\{[\s\S]*?\}\s*=\s*storeToRefs\(store\)/) || ['']
-  )[0]
+  const tsrc14fBlock = (tsrcDepPage.match(/const\s*\{[\s\S]*?\}\s*=\s*storeToRefs\(store\)/) || [
+    ''
+  ])[0]
   const tsrc14f =
     /\btotal\b/.test(tsrc14fBlock) &&
     /\bpage\b/.test(tsrc14fBlock) &&
@@ -8279,7 +8841,9 @@ async function verifyTaskSplitRuleConfig(token) {
   assert(
     'TSRC14f 静态：TaskSplitRuleConfig.vue storeToRefs 解构 total / page / pageSize',
     tsrc14f,
-    tsrc14f ? '解构块已含三字段' : `解构块未含三字段：${tsrc14fBlock.replace(/\s+/g, ' ').slice(0, 120)}`
+    tsrc14f
+      ? '解构块已含三字段'
+      : `解构块未含三字段：${tsrc14fBlock.replace(/\s+/g, ' ').slice(0, 120)}`
   )
 
   // TSRC14g 静态：view 含 ElPagination + :current-page / :page-size / :total / @current-change / @size-change
@@ -8358,12 +8922,16 @@ async function verifyTaskSplitRuleConfig(token) {
   //  - 锁二分 lowerBound 查找（无边界越界检查：用户看到新条目出现在其排序位置，跨页场景下次 load 自然拉回）
   const tsrc16NoAppend = !/list\.value\s*=\s*\[\.\.\.list\.value,\s*result\]/.test(tsrcStore)
   const tsrc16HasHelper = /function\s+findSortedInsertIndex\s*\(/.test(tsrcStore)
-  const tsrc16CallsHelper = /findSortedInsertIndex\(\s*list\.value\s*,\s*result\s*\)/.test(tsrcStore)
-  const tsrc16HasCmp = /a\.materialId\s*!==\s*b\.materialId/.test(tsrcStore) &&
+  const tsrc16CallsHelper = /findSortedInsertIndex\(\s*list\.value\s*,\s*result\s*\)/.test(
+    tsrcStore
+  )
+  const tsrc16HasCmp =
+    /a\.materialId\s*!==\s*b\.materialId/.test(tsrcStore) &&
     /productionDepartmentId\s*\?\?\s*Number\.MAX_SAFE_INTEGER/.test(tsrcStore) &&
     /a\.id\s*-\s*b\.id/.test(tsrcStore)
   const tsrc16HasBinarySearch = /\(lo\s*\+\s*hi\)\s*>>>\s*1/.test(tsrcStore)
-  const tsrc16 = tsrc16NoAppend && tsrc16HasHelper && tsrc16CallsHelper && tsrc16HasCmp && tsrc16HasBinarySearch
+  const tsrc16 =
+    tsrc16NoAppend && tsrc16HasHelper && tsrc16CallsHelper && tsrc16HasCmp && tsrc16HasBinarySearch
   assert(
     'TSRC16 静态：create() smart-insert（findSortedInsertIndex + 二分 lowerBound）',
     tsrc16,
@@ -8380,8 +8948,12 @@ async function verifyTaskSplitRuleConfig(token) {
     /watch\(\s*filterMaterialLabel\b/.test(tsrcVueContent) ||
     /watch\(\s*\(\)\s*=>\s*filterMaterialLabel\b/.test(tsrcVueContent)
   const tsrc17ResetsKey =
-    /if\s*\(\s*!\s*next\s*\)\s*\{[\s\S]*?filterMaterialKey\.value\s*=\s*null/.test(tsrcVueContent) ||
-    /if\s*\(\s*!\s*newLabel\s*\)\s*\{[\s\S]*?filterMaterialKey\.value\s*=\s*null/.test(tsrcVueContent)
+    /if\s*\(\s*!\s*next\s*\)\s*\{[\s\S]*?filterMaterialKey\.value\s*=\s*null/.test(
+      tsrcVueContent
+    ) ||
+    /if\s*\(\s*!\s*newLabel\s*\)\s*\{[\s\S]*?filterMaterialKey\.value\s*=\s*null/.test(
+      tsrcVueContent
+    )
   const tsrc17 = tsrc17Watch && tsrc17ResetsKey
   assert(
     'TSRC17 静态：ElAutocomplete label 清空 → filterMaterialKey 同步置 null（× 按钮 / 手动删空）',
@@ -8428,7 +9000,9 @@ async function verifyTaskSplitRuleConfig(token) {
         ok2 ? `实际 pageSize=${raw2.pageSize}` : `实际 pageSize=${raw2.pageSize} code=${r2.code}`
       )
     } else {
-      skip('TSRC14k 动态：GET list pageSize=9999 → dev 端尚未返 PageResult（10-08 部署可能滞后），无法验证 Math.Clamp=200')
+      skip(
+        'TSRC14k 动态：GET list pageSize=9999 → dev 端尚未返 PageResult（10-08 部署可能滞后），无法验证 Math.Clamp=200'
+      )
     }
   } catch (err) {
     skip(`TSRC14j/k 动态：真实后端联调（跳过：${err.message}）`)
@@ -8457,14 +9031,7 @@ async function verifyTaskSplitRuleConfig(token) {
   const tsrc18g = /:title="errorAlertTitle"/.test(tsrcVueContent)
   const tsrc18h = /:description="emptyDescription"/.test(tsrcVueContent)
   const tsrc18All =
-    tsrc18a &&
-    tsrc18b &&
-    tsrc18c &&
-    tsrc18d &&
-    tsrc18e &&
-    tsrc18f &&
-    tsrc18g &&
-    tsrc18h
+    tsrc18a && tsrc18b && tsrc18c && tsrc18d && tsrc18e && tsrc18f && tsrc18g && tsrc18h
   assert(
     'TSRC18 静态：v1.1 P0-01 契约落地（3 文件头注释 v1.1 引用 + view 友好提示 + 空态分两支）',
     tsrc18All,
@@ -8509,7 +9076,9 @@ async function verifyTaskSplitRuleConfig(token) {
         : '仍在用「硬最小/硬最大/软偏好/无硬约束」措辞，或缺少经济软目标说明'
   )
 
-  info('TSRC 段：3号位 2026-10-07 v1.0 契约前端适配 + 后端 7 文件落地 + 10-08 列表分页改造（方案 A）落地完成 + 10-09 v1.1 P0-01 Scope 变更登记 友好提示闭环（TSRC18 静态 8 项齐）+ 10-22 冻结禁列清除/经济软目标用语（TSRC19）')
+  info(
+    'TSRC 段：3号位 2026-10-07 v1.0 契约前端适配 + 后端 7 文件落地 + 10-08 列表分页改造（方案 A）落地完成 + 10-09 v1.1 P0-01 Scope 变更登记 友好提示闭环（TSRC18 静态 8 项齐）+ 10-22 冻结禁列清除/经济软目标用语（TSRC19）'
+  )
 }
 
 /**
@@ -8545,9 +9114,10 @@ async function verifySetupPages() {
   ]
   const st01TitlesOk = st01Titles.every((t) => t.re.test(routerSrc) && t.key.length <= 6)
   const st01NoStaleTitle =
-    !/title:\s*'(明确产品转换规则|默认 Setup 规则|未维护 Setup 查询|Setup 版本 Diff)'/.test(routerSrc)
-  const st01All =
-    st01TitlesOk && st01NoStaleTitle
+    !/title:\s*'(明确产品转换规则|默认 Setup 规则|未维护 Setup 查询|Setup 版本 Diff)'/.test(
+      routerSrc
+    )
+  const st01All = st01TitlesOk && st01NoStaleTitle
   assert(
     'ST01 静态：Setup 4 页菜单用冻结术语（明确产品转换/默认换型规则/缺失规则查询/规则版本对比）且 ≤6 字',
     st01All,
@@ -8563,7 +9133,9 @@ async function verifySetupPages() {
     /<h2>\s*缺失规则查询\s*(?:<\/h2>|<)/.test(setupSrc[2]),
     /<h2>\s*规则版本对比\s*(?:<\/h2>|<)/.test(setupSrc[3])
   ].every(Boolean)
-  const st01cOldTermGone = !setupSrc.some((c) => /明确产品转换规则（EXACT）|默认换型规则（DEFAULT）/.test(c))
+  const st01cOldTermGone = !setupSrc.some((c) =>
+    /明确产品转换规则（EXACT）|默认换型规则（DEFAULT）/.test(c)
+  )
   const st01bAll = st01bH2 && st01cOldTermGone
   assert(
     'ST01b 静态：Setup 4 页 <h2> 与菜单一致，且去掉「（EXACT）/（DEFAULT）」后缀',
@@ -8630,7 +9202,9 @@ async function verifySetupPages() {
   assert(
     'ST04 静态：Setup 4 页不包 formatDateTime 辅助函数；凡展示后端 DateTime 的页直调 @/utils/datetime',
     st04All,
-    st04All ? '无自建辅助函数 + 有日期展示的页均直调 util' : `noHelper=${st04NoHelper} useUtil=${st04UseUtil}`
+    st04All
+      ? '无自建辅助函数 + 有日期展示的页均直调 util'
+      : `noHelper=${st04NoHelper} useUtil=${st04UseUtil}`
   )
 
   /* -------- ST05 静态：Setup 下拉不再硬编码占位值，改接后端主数据 lookup -------- */
@@ -8649,9 +9223,7 @@ async function verifySetupPages() {
   assert(
     'ST05 静态：Setup 4 页 + 2 Dialog + composable 无硬编码下拉占位值',
     st05Hits.length === 0,
-    st05Hits.length === 0
-      ? `已扫 ${st05Files.length} 文件全清零`
-      : `残留：${st05Hits.join(', ')}`
+    st05Hits.length === 0 ? `已扫 ${st05Files.length} 文件全清零` : `残留：${st05Hits.join(', ')}`
   )
 
   // composable 必须真的打了三个 lookup 端点，且大工艺由 stageCode 派生
@@ -8837,9 +9409,10 @@ async function verifySetupPages() {
     /rawMaterials\.value = mergeBy\(\s*rawMaterials\.value,\s*await materialLookupApi\.searchMaterials\(/.test(
       masterDataSrc
     )
-  const st10dMerge = /function mergeBy[\s\S]{0,600}return extra\.length \? \[\.\.\.base, \.\.\.extra\] : base/.test(
-    masterDataSrc
-  )
+  const st10dMerge =
+    /function mergeBy[\s\S]{0,600}return extra\.length \? \[\.\.\.base, \.\.\.extra\] : base/.test(
+      masterDataSrc
+    )
   assert(
     'ST10d 静态：useSetupMasterData 三个远程搜索走既有 api 的 search*，且结果 merge 进列表（不替换，已选项不消失）',
     st10dSearch && st10dMerge,
@@ -8887,7 +9460,9 @@ async function verifySetupPages() {
   assert(
     'ST10c 静态：两个 Dialog + 缺失规则查询页的部门/产品/设备下拉改 remote + remote-method',
     st10cRemote,
-    st10cRemote ? 'Exact 3 处 + Default 2 处 + Uncovered 2 处' : '有下拉未接远程搜索（TOP 200 之外的项选不到）'
+    st10cRemote
+      ? 'Exact 3 处 + Default 2 处 + Uncovered 2 处'
+      : '有下拉未接远程搜索（TOP 200 之外的项选不到）'
   )
 
   // ST10e：大工艺由所选部门自动带出
@@ -9011,7 +9586,9 @@ async function verifySetupPages() {
     /filterLookupOptions\(\s*masterData\.materials\.value,\s*materialQuery\.value\s*\)/.test(
       uncoveredSrc
     ) &&
-    /function onSearchMaterial\(kw: string\): void \{\s*materialQuery\.value = kw/.test(uncoveredSrc)
+    /function onSearchMaterial\(kw: string\): void \{\s*materialQuery\.value = kw/.test(
+      uncoveredSrc
+    )
   assert(
     'ST10j 静态：远程补拉之外必须本地按关键词收窄（EP 在 filterable+remote 下不做本地过滤，否则打字等于没打）',
     st10jHelper && st10jExact && st10jDefault && st10jUncovered,
@@ -9165,9 +9742,7 @@ function verifySetupUncoveredStatic() {
     !/去补明确产品转换/.test(viewSrc) &&
       /去补默认换型规则/.test(viewSrc) &&
       /path:\s*'\/aps\/setup\/default'/.test(viewSrc),
-    `exactGone=${!/去补明确产品转换/.test(viewSrc)} default=${
-      /去补默认换型规则/.test(viewSrc)
-    }`
+    `exactGone=${!/去补明确产品转换/.test(viewSrc)} default=${/去补默认换型规则/.test(viewSrc)}`
   )
 
   // SET-UNC09：exportCsv 表头 12 列（对齐后端实返字段；10-28 补 RuleSetVersionId）
@@ -9504,7 +10079,10 @@ async function verifySetupUncoveredLive(token) {
       `deptId=${deptId} rows=${rows1.length} allSame=${allSame}`
     )
   } else {
-    skip('SET-UNCL02 动态：departmentId 筛选生效', `dev 无 uncovered-stats 行（runId=${dataRunId ?? 'n/a'} 空）`)
+    skip(
+      'SET-UNCL02 动态：departmentId 筛选生效',
+      `dev 无 uncovered-stats 行（runId=${dataRunId ?? 'n/a'} 空）`
+    )
   }
 
   // L03：不认识的形参静默失效（不报错、不筛）—— 前端不能靠它筛
@@ -9598,10 +10176,16 @@ async function verifyProductionWorkCalendar(token) {
     /export\s+interface\s+WeeklyCalendarUpsertRequest\b/.test(pwcTypes) &&
     /export\s+interface\s+WorkCalendarExceptionRequest\b/.test(pwcTypes) &&
     /export\s+interface\s+CalendarCloseOpenRequest\b/.test(pwcTypes)
-  assert('PWC01b 静态：types 含 Weekly/Exception/CloseOpen 3 类 Request', pwc01b, pwc01b ? '3 Request 齐' : '缺 Request')
+  assert(
+    'PWC01b 静态：types 含 Weekly/Exception/CloseOpen 3 类 Request',
+    pwc01b,
+    pwc01b ? '3 Request 齐' : '缺 Request'
+  )
 
   const pwc01c =
-    /export\s+interface\s+ProductionWorkCalendarPageResult<T>\s*\{[\s\S]*?items:\s*T\[\][\s\S]*?total:\s*number[\s\S]*?page:\s*number[\s\S]*?pageSize:\s*number[\s\S]*?\}/.test(pwcTypes)
+    /export\s+interface\s+ProductionWorkCalendarPageResult<T>\s*\{[\s\S]*?items:\s*T\[\][\s\S]*?total:\s*number[\s\S]*?page:\s*number[\s\S]*?pageSize:\s*number[\s\S]*?\}/.test(
+      pwcTypes
+    )
   assert(
     'PWC01c 静态：types 含 ProductionWorkCalendarPageResult<T>（字段统一为 page）',
     pwc01c,
@@ -9611,23 +10195,47 @@ async function verifyProductionWorkCalendar(token) {
   // PWC02 静态：types/index.ts 已 re-export productionWorkCalendar
   const pwcIndex = readSrc('api/aps-v1/types/index.ts')
   const pwc02 = /export\s+\*\s+from\s+['"]\.\/productionWorkCalendar['"]/.test(pwcIndex)
-  assert('PWC02 静态：types/index.ts re-export ./productionWorkCalendar', pwc02, pwc02 ? '已 re-export' : '缺 re-export')
+  assert(
+    'PWC02 静态：types/index.ts re-export ./productionWorkCalendar',
+    pwc02,
+    pwc02 ? '已 re-export' : '缺 re-export'
+  )
 
   // PWC03 静态：api/productionWorkCalendar.ts 含 6 端点
   const pwcApi = readSrc('api/aps-v1/productionWorkCalendar.ts')
   const pwc03a = /async\s+query\s*\(\s*query\s*:\s*ProductionWorkCalendarQuery/.test(pwcApi)
-  assert('PWC03a 静态：api 含 query(query: ProductionWorkCalendarQuery)', pwc03a, pwc03a ? '已含' : '缺 query')
+  assert(
+    'PWC03a 静态：api 含 query(query: ProductionWorkCalendarQuery)',
+    pwc03a,
+    pwc03a ? '已含' : '缺 query'
+  )
 
   const pwc03b = /async\s+upsertWeekly\s*\(\s*req\s*:\s*WeeklyCalendarUpsertRequest/.test(pwcApi)
-  assert('PWC03b 静态：api 含 upsertWeekly(req: WeeklyCalendarUpsertRequest)', pwc03b, pwc03b ? '已含' : '缺 upsertWeekly')
+  assert(
+    'PWC03b 静态：api 含 upsertWeekly(req: WeeklyCalendarUpsertRequest)',
+    pwc03b,
+    pwc03b ? '已含' : '缺 upsertWeekly'
+  )
 
-  const pwc03c = /async\s+createException\s*\(\s*req\s*:\s*WorkCalendarExceptionRequest/.test(pwcApi)
-  assert('PWC03c 静态：api 含 createException(req: WorkCalendarExceptionRequest)', pwc03c, pwc03c ? '已含' : '缺 createException')
+  const pwc03c = /async\s+createException\s*\(\s*req\s*:\s*WorkCalendarExceptionRequest/.test(
+    pwcApi
+  )
+  assert(
+    'PWC03c 静态：api 含 createException(req: WorkCalendarExceptionRequest)',
+    pwc03c,
+    pwc03c ? '已含' : '缺 createException'
+  )
 
   const pwc03d = /async\s+closeOpen\s*\(\s*req\s*:\s*CalendarCloseOpenRequest/.test(pwcApi)
-  assert('PWC03d 静态：api 含 closeOpen(req: CalendarCloseOpenRequest)', pwc03d, pwc03d ? '已含' : '缺 closeOpen')
+  assert(
+    'PWC03d 静态：api 含 closeOpen(req: CalendarCloseOpenRequest)',
+    pwc03d,
+    pwc03d ? '已含' : '缺 closeOpen'
+  )
 
-  const pwc03e = /async\s+closeRow\s*\(\s*id\s*:\s*number\s*,\s*effectiveTo\s*:\s*string/.test(pwcApi)
+  const pwc03e = /async\s+closeRow\s*\(\s*id\s*:\s*number\s*,\s*effectiveTo\s*:\s*string/.test(
+    pwcApi
+  )
   assert('PWC03e 静态：api 含 closeRow(id, effectiveTo)', pwc03e, pwc03e ? '已含' : '缺 closeRow')
 
   const pwc03f = /async\s+deleteRow\s*\(\s*id\s*:\s*number/.test(pwcApi)
@@ -9635,22 +10243,46 @@ async function verifyProductionWorkCalendar(token) {
 
   // PWC04 静态：6 端点 URL 路径与 5号位 函 §一~§五 对齐
   const pwc04a = /['"`]\/api\/production-work-calendar['"`]/.test(pwcApi)
-  assert('PWC04a 静态：query URL = /api/production-work-calendar', pwc04a, pwc04a ? '已对齐' : '路径错')
+  assert(
+    'PWC04a 静态：query URL = /api/production-work-calendar',
+    pwc04a,
+    pwc04a ? '已对齐' : '路径错'
+  )
 
   const pwc04b = /['"`]\/api\/production-work-calendar\/weekly['"`]/.test(pwcApi)
-  assert('PWC04b 静态：upsertWeekly URL = /api/production-work-calendar/weekly', pwc04b, pwc04b ? '已对齐' : '路径错')
+  assert(
+    'PWC04b 静态：upsertWeekly URL = /api/production-work-calendar/weekly',
+    pwc04b,
+    pwc04b ? '已对齐' : '路径错'
+  )
 
   const pwc04c = /['"`]\/api\/production-work-calendar\/exception['"`]/.test(pwcApi)
-  assert('PWC04c 静态：createException URL = /api/production-work-calendar/exception', pwc04c, pwc04c ? '已对齐' : '路径错')
+  assert(
+    'PWC04c 静态：createException URL = /api/production-work-calendar/exception',
+    pwc04c,
+    pwc04c ? '已对齐' : '路径错'
+  )
 
   const pwc04d = /['"`]\/api\/production-work-calendar\/close['"`]/.test(pwcApi)
-  assert('PWC04d 静态：closeOpen URL = /api/production-work-calendar/close', pwc04d, pwc04d ? '已对齐' : '路径错')
+  assert(
+    'PWC04d 静态：closeOpen URL = /api/production-work-calendar/close',
+    pwc04d,
+    pwc04d ? '已对齐' : '路径错'
+  )
 
   const pwc04e = /\/api\/production-work-calendar\/rows\/\$\{id\}\/close/.test(pwcApi)
-  assert('PWC04e 静态：closeRow URL = /api/production-work-calendar/rows/${id}/close', pwc04e, pwc04e ? '已对齐' : '路径错')
+  assert(
+    'PWC04e 静态：closeRow URL = /api/production-work-calendar/rows/${id}/close',
+    pwc04e,
+    pwc04e ? '已对齐' : '路径错'
+  )
 
   const pwc04f = /\/api\/production-work-calendar\/rows\/\$\{id\}['"`]/.test(pwcApi)
-  assert('PWC04f 静态：deleteRow URL = /api/production-work-calendar/rows/${id}', pwc04f, pwc04f ? '已对齐' : '路径错')
+  assert(
+    'PWC04f 静态：deleteRow URL = /api/production-work-calendar/rows/${id}',
+    pwc04f,
+    pwc04f ? '已对齐' : '路径错'
+  )
 
   // PWC05 静态：三态语义在 API 层有注释 / 元数据
   const pwc05a = /MISSING/.test(pwcTypes) && /WORK/.test(pwcTypes) && /OFF/.test(pwcTypes)
@@ -9666,17 +10298,32 @@ async function verifyProductionWorkCalendar(token) {
     /OFF:\s*\{/.test(pwcTypes) &&
     /MISSING:\s*\{/.test(pwcTypes) &&
     /UNKNOWN:\s*\{/.test(pwcTypes)
-  assert('PWC05b 静态：PRODUCTION_CALENDAR_STATUS_META 覆盖 4 态（WORK/OFF/MISSING/UNKNOWN）', pwc05b, pwc05b ? '4 态齐' : '缺态')
+  assert(
+    'PWC05b 静态：PRODUCTION_CALENDAR_STATUS_META 覆盖 4 态（WORK/OFF/MISSING/UNKNOWN）',
+    pwc05b,
+    pwc05b ? '4 态齐' : '缺态'
+  )
 
   // PWC06 静态：api/aps-v1/index.ts 已 re-export productionWorkCalendarApi
   const pwcApsIndex = readSrc('api/aps-v1/index.ts')
-  const pwc06 = /export\s*\{\s*productionWorkCalendarApi\s*\}\s*from\s*['"]\.\/productionWorkCalendar['"]/.test(pwcApsIndex)
-  assert('PWC06 静态：api/aps-v1/index.ts re-export productionWorkCalendarApi', pwc06, pwc06 ? '已 re-export' : '缺 re-export')
+  const pwc06 =
+    /export\s*\{\s*productionWorkCalendarApi\s*\}\s*from\s*['"]\.\/productionWorkCalendar['"]/.test(
+      pwcApsIndex
+    )
+  assert(
+    'PWC06 静态：api/aps-v1/index.ts re-export productionWorkCalendarApi',
+    pwc06,
+    pwc06 ? '已 re-export' : '缺 re-export'
+  )
 
   // PWC07 静态：Pinia store 落地（5 ref + 6 action 范式）
   const pwcStore = readSrc('store/modules/aps/productionWorkCalendar.ts')
   const pwc07a = /export\s+const\s+useProductionWorkCalendarStore\s*=/.test(pwcStore)
-  assert('PWC07a 静态：store 含 useProductionWorkCalendarStore', pwc07a, pwc07a ? '已含' : '缺 store')
+  assert(
+    'PWC07a 静态：store 含 useProductionWorkCalendarStore',
+    pwc07a,
+    pwc07a ? '已含' : '缺 store'
+  )
 
   const pwc07b =
     /async\s+function\s+load\s*\(/.test(pwcStore) &&
@@ -9685,7 +10332,11 @@ async function verifyProductionWorkCalendar(token) {
     /async\s+function\s+closeOpen\s*\(/.test(pwcStore) &&
     /async\s+function\s+closeRow\s*\(/.test(pwcStore) &&
     /async\s+function\s+deleteRow\s*\(/.test(pwcStore)
-  assert('PWC07b 静态：store 含 load/upsertWeekly/createException/closeOpen/closeRow/deleteRow 6 动作', pwc07b, pwc07b ? '6 动作齐' : '缺动作')
+  assert(
+    'PWC07b 静态：store 含 load/upsertWeekly/createException/closeOpen/closeRow/deleteRow 6 动作',
+    pwc07b,
+    pwc07b ? '6 动作齐' : '缺动作'
+  )
 
   // PWC07c 静态：store 复用 aps.resource_calendar.{view,edit,delete}（5号位 函 §〇.2）
   const pwc07c =
@@ -9693,15 +10344,27 @@ async function verifyProductionWorkCalendar(token) {
     /canView[\s\S]*?\bview\b/.test(pwcStore) &&
     /canEdit[\s\S]*?\bedit\b/.test(pwcStore) &&
     /canDelete[\s\S]*?\bdelete\b/.test(pwcStore)
-  assert('PWC07c 静态：store 权限码复用 aps.resource_calendar.{view,edit,delete}（5号位 函 §〇.2）', pwc07c, pwc07c ? '复用' : '权限码错位')
+  assert(
+    'PWC07c 静态：store 权限码复用 aps.resource_calendar.{view,edit,delete}（5号位 函 §〇.2）',
+    pwc07c,
+    pwc07c ? '复用' : '权限码错位'
+  )
 
   // PWC08 静态：路由 + 页面
   const pwcRouter = readSrc('router/modules/aps.ts')
   const pwc08a = /path:\s*['"]\/aps\/production-work-calendar['"]/.test(pwcRouter)
-  assert('PWC08a 静态：router/modules/aps.ts 含 path=production-work-calendar', pwc08a, pwc08a ? '路由已占位' : '缺路由')
+  assert(
+    'PWC08a 静态：router/modules/aps.ts 含 path=production-work-calendar',
+    pwc08a,
+    pwc08a ? '路由已占位' : '缺路由'
+  )
 
   const pwc08b = /aps\.resource_calendar\.view/.test(pwcRouter)
-  assert('PWC08b 静态：PWC 路由 meta 复用 aps.resource_calendar.view 守卫', pwc08b, pwc08b ? '复用守卫码' : '守卫码错位')
+  assert(
+    'PWC08b 静态：PWC 路由 meta 复用 aps.resource_calendar.view 守卫',
+    pwc08b,
+    pwc08b ? '复用守卫码' : '守卫码错位'
+  )
 
   const pwcPagePath = 'views/Aps/ProductionWorkCalendar.vue'
   const pwc08c = existsSync(join(SRC_ROOT, pwcPagePath))
@@ -9709,7 +10372,9 @@ async function verifyProductionWorkCalendar(token) {
 
   // PWC08d 静态：页面 ElPagination + pageSizes 范式
   const pwcPage = readSrc('views/Aps/ProductionWorkCalendar.vue')
-  const pwc08d = /ElPagination\b/.test(pwcPage) && /:page-sizes=("?)\[10,\s*20,\s*50,\s*100,\s*200\]\1/.test(pwcPage)
+  const pwc08d =
+    /ElPagination\b/.test(pwcPage) &&
+    /:page-sizes=("?)\[10,\s*20,\s*50,\s*100,\s*200\]\1/.test(pwcPage)
   assert(
     'PWC08d 静态：PWC 页面用 ElPagination + pageSizes=[10,20,50,100,200]（仿 TSRC 范式）',
     pwc08d,
@@ -9764,7 +10429,9 @@ async function verifyProductionWorkCalendar(token) {
     assert(
       'PWC11 动态：GET /api/production-work-calendar?scopeType=FACTORY 过滤生效（items 全为 FACTORY）',
       pwc11ok,
-      pwc11ok ? `命中 ${pwc11data.items.length} 条 FACTORY` : `code=${pwc11r.code} 形态=${typeof pwc11data?.items}`
+      pwc11ok
+        ? `命中 ${pwc11data.items.length} 条 FACTORY`
+        : `code=${pwc11r.code} 形态=${typeof pwc11data?.items}`
     )
   } else {
     skip('PWC11 动态：scopeType=FACTORY 过滤（依赖 PWC10 联调可达）')
@@ -9797,11 +10464,26 @@ async function verifyProductionWorkCalendar(token) {
   //  - upsertWeekly / createException / closeOpen / closeRow / deleteRow
   //  - 必须 await load({}, { resetPage: true })，不能 await load() 或 await load(someQuery)
   const writeActions = [
-    { name: 'upsertWeekly', re: /async\s+function\s+upsertWeekly[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/ },
-    { name: 'createException', re: /async\s+function\s+createException[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/ },
-    { name: 'closeOpen', re: /async\s+function\s+closeOpen[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/ },
-    { name: 'closeRow', re: /async\s+function\s+closeRow[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/ },
-    { name: 'deleteRow', re: /async\s+function\s+deleteRow[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/ }
+    {
+      name: 'upsertWeekly',
+      re: /async\s+function\s+upsertWeekly[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/
+    },
+    {
+      name: 'createException',
+      re: /async\s+function\s+createException[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/
+    },
+    {
+      name: 'closeOpen',
+      re: /async\s+function\s+closeOpen[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/
+    },
+    {
+      name: 'closeRow',
+      re: /async\s+function\s+closeRow[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/
+    },
+    {
+      name: 'deleteRow',
+      re: /async\s+function\s+deleteRow[\s\S]*?await\s+load\(\s*\{\s*\}\s*,\s*\{\s*resetPage:\s*true\s*\}\s*\)/
+    }
   ]
   const pwc13AllOk = writeActions.every((a) => a.re.test(pwcStore))
   const pwc13Missing = writeActions.filter((a) => !a.re.test(pwcStore)).map((a) => a.name)
@@ -9818,10 +10500,8 @@ async function verifyProductionWorkCalendar(token) {
   //  - 不再要求"部门归属厂 hint"（10-13 用户要简洁，撤掉）
   const pwcVue = readSrc('views/Aps/ProductionWorkCalendar.vue')
   const noInputNumber = !/ElInputNumber/.test(pwcVue)
-  const threeFactorySelects =
-    (pwcVue.match(/<ElFormItem\s+label="工厂">/g) ?? []).length >= 3
-  const threeDeptSelects =
-    (pwcVue.match(/<ElFormItem[^>]*label="部门"/g) ?? []).length >= 3
+  const threeFactorySelects = (pwcVue.match(/<ElFormItem\s+label="工厂">/g) ?? []).length >= 3
+  const threeDeptSelects = (pwcVue.match(/<ElFormItem[^>]*label="部门"/g) ?? []).length >= 3
   const pwc14AllOk = noInputNumber && threeFactorySelects && threeDeptSelects
   assert(
     'PWC14 静态：3 弹窗 FactoryId/DepartmentId 改 ElSelect（不用 ElInputNumber）',
@@ -9861,7 +10541,8 @@ async function verifyProductionWorkCalendar(token) {
   //  - 工作周设置 effectiveFrom / 日期例外 workDate / 批量换版 newEffectiveFrom
   //  - 日期例外的生效区间已从弹窗删除（例外天然只管 workDate 一天，effectiveFrom 提交时 = workDate）
   //  - 模板里 ElDatePicker 必须配 type="date" + value-format="YYYY-MM-DD"
-  const dpPattern = /<ElDatePicker[\s\S]*?v-model="(\w+)\.(\w+)"[\s\S]*?type="date"[\s\S]*?value-format="YYYY-MM-DD"/g
+  const dpPattern =
+    /<ElDatePicker[\s\S]*?v-model="(\w+)\.(\w+)"[\s\S]*?type="date"[\s\S]*?value-format="YYYY-MM-DD"/g
   const dpBindings = new Set()
   for (const m of pwcVue.matchAll(dpPattern)) dpBindings.add(`${m[1]}.${m[2]}`)
   const expectBindings = [
@@ -9871,12 +10552,16 @@ async function verifyProductionWorkCalendar(token) {
   ]
   const allDpCovered = expectBindings.every((k) => dpBindings.has(k))
   const noManualDateInput = expectBindings.every(
-    (k) => !new RegExp(`<ElInput[^>]*v-model="${k.replace('.', '\\.')}"[^>]*placeholder="yyyy-MM-dd"`).test(pwcVue)
+    (k) =>
+      !new RegExp(
+        `<ElInput[^>]*v-model="${k.replace('.', '\\.')}"[^>]*placeholder="yyyy-MM-dd"`
+      ).test(pwcVue)
   )
-  const noExceptionEffectiveFields = !/exceptionDraft\.effectiveFrom/.test(pwcVue) && !/exceptionDraft\.effectiveTo/.test(pwcVue)
-  const exceptionUsesWorkDate =
-    /effectiveFrom:\s*exceptionDraft\.value\.workDate/.test(pwcVue)
-  const pwc16AllOk = allDpCovered && noManualDateInput && noExceptionEffectiveFields && exceptionUsesWorkDate
+  const noExceptionEffectiveFields =
+    !/exceptionDraft\.effectiveFrom/.test(pwcVue) && !/exceptionDraft\.effectiveTo/.test(pwcVue)
+  const exceptionUsesWorkDate = /effectiveFrom:\s*exceptionDraft\.value\.workDate/.test(pwcVue)
+  const pwc16AllOk =
+    allDpCovered && noManualDateInput && noExceptionEffectiveFields && exceptionUsesWorkDate
   assert(
     'PWC16 静态：3 处日期输入用 ElDatePicker + 日期例外生效区间不出现在弹窗',
     pwc16AllOk,
@@ -10072,7 +10757,9 @@ async function verifyProductionWorkCalendar(token) {
       `total=${dItems.length} 带 factoryId=${withFactory}`
     )
   } else {
-    skip('PWC23 动态：lookup 返 factoryId（A1 已落地，开 VERIFY_PWC_DEPT_CASCADE=1 联调实测；未开时工厂→部门下拉按缺 key 退回全量）')
+    skip(
+      'PWC23 动态：lookup 返 factoryId（A1 已落地，开 VERIFY_PWC_DEPT_CASCADE=1 联调实测；未开时工厂→部门下拉按缺 key 退回全量）'
+    )
   }
 
   // PWC31 静态：列表「生效状态」列（冻结 13 v1.8:31 三态页面化；dev 62 行里 10 已过期 3 未生效，此前列表无标识）
@@ -10089,8 +10776,7 @@ async function verifyProductionWorkCalendar(token) {
   const pwc31b =
     /type\s+PwcEffectiveStatus\s*=\s*'ACTIVE'\s*\|\s*'NOT_YET'\s*\|\s*'EXPIRED'\s*\|\s*'DISABLED'/.test(
       pwcVueCode
-    ) &&
-    /function\s+effectiveStatus\s*\(/.test(pwcVueCode)
+    ) && /function\s+effectiveStatus\s*\(/.test(pwcVueCode)
   assert(
     'PWC31b 静态：生效状态类型含四态（生效中/未生效/已过期/已停用）',
     pwc31b,
@@ -10219,7 +10905,9 @@ async function verifyProductionWorkCalendar(token) {
   assert(
     'PWC35b 静态：页面「只看生效行」开关已接（默认关，传 onlyEffective）',
     pwc35b,
-    pwc35b ? '开关 + 传参齐备（默认关，维护页要能看到未生效/已过期行）' : '缺开关或未传 onlyEffective'
+    pwc35b
+      ? '开关 + 传参齐备（默认关，维护页要能看到未生效/已过期行）'
+      : '缺开关或未传 onlyEffective'
   )
 
   // PWC35c 动态：onlyEffective=true 返回的行必须**逐条**都是今日生效中的行
@@ -10261,7 +10949,9 @@ async function verifyProductionWorkCalendar(token) {
     skip('PWC35c 动态：onlyEffective 逐条生效判定（需 adminToken）')
   }
 
-  info('PWC 段：v1.4 §三/§九 + 5号位 2026-10-13 PWC 函前端联调备料版就位（G1 候选，G4 公告前联调/备料；v1.3 继续有效）')
+  info(
+    'PWC 段：v1.4 §三/§九 + 5号位 2026-10-13 PWC 函前端联调备料版就位（G1 候选，G4 公告前联调/备料；v1.3 继续有效）'
+  )
 }
 
 /**
@@ -10292,7 +10982,9 @@ async function verifyDemandProtectionFreeze() {
 
   // DP02 静态：DemandProtectionStatus 类型注释已改正（"由前端 store applyReleaseResultsToList 根据明细 lockDetail.status 派生"）
   const dp02TypeHeader =
-    /由\s*前端\s+store\s+applyReleaseResultsToList\s+根据明细\s+lockDetail\.status\s+派生/.test(dpTypes)
+    /由\s*前端\s+store\s+applyReleaseResultsToList\s+根据明细\s+lockDetail\.status\s+派生/.test(
+      dpTypes
+    )
   assert(
     'DP02 静态：DemandProtectionStatus 类型注释已标派生者 = 前端 store applyReleaseResultsToList',
     dp02TypeHeader,
@@ -10344,10 +11036,16 @@ async function verifyDemandProtectionFreeze() {
   //     - Drawer 锁明细表格加 "不可逆" 徽章列
   //     - 释放按钮 disabled + tooltip 复用 STRICT_BINDING 模式
   //   - 4号位 端不动，等回执
-  skip('DP06 静态：lockDetail.isIrreversible 字段 + canRelease() 不可逆判定（待 2号位 + 5号位 落地后开）')
-  skip('DP07 静态：Drawer 锁明细 "不可逆" 徽章列 + 释放按钮 disabled/tooltip（待后端 DTO 透传后开）')
+  skip(
+    'DP06 静态：lockDetail.isIrreversible 字段 + canRelease() 不可逆判定（待 2号位 + 5号位 落地后开）'
+  )
+  skip(
+    'DP07 静态：Drawer 锁明细 "不可逆" 徽章列 + 释放按钮 disabled/tooltip（待后端 DTO 透传后开）'
+  )
 
-  info('DP 段：5号位 2026-10-09 一致性核查回执 R1/R2/R3 闭环（前 R1 静态 + §2.3/§2.4 中文术语对齐；R2 等 2号位 落地）')
+  info(
+    'DP 段：5号位 2026-10-09 一致性核查回执 R1/R2/R3 闭环（前 R1 静态 + §2.3/§2.4 中文术语对齐；R2 等 2号位 落地）'
+  )
 }
 
 /**
@@ -10367,7 +11065,9 @@ async function verifyDemandProtectionFreeze() {
  *  - DPL10 静态：store load() Promise.all(list + summary)
  */
 async function verifyDemandProtectionLive() {
-  console.log('\n=== [DPL] DemandProtection lps/ 联调（dplive — 10-09 5号位 后端落地 → 4号位 前端适配）===')
+  console.log(
+    '\n=== [DPL] DemandProtection lps/ 联调（dplive — 10-09 5号位 后端落地 → 4号位 前端适配）==='
+  )
 
   const dpTypes = readSrc('api/aps-v1/types/demandProtection.ts')
   const dpApi = readSrc('api/aps-v1/demandProtection.ts')
@@ -10377,9 +11077,15 @@ async function verifyDemandProtectionLive() {
   // DPL01 静态：types/demandProtection.ts BackendDemandProtectionRow interface 存在
   const dpl01 =
     /export\s+interface\s+BackendDemandProtectionRow\b/.test(dpTypes) &&
-    /\bid\s*:\s*number\b/.test(dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? '') &&
-    /\blockedQty\s*:\s*number\b/.test(dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? '') &&
-    /\bstatus\s*:\s*HardLockStatus\b/.test(dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? '')
+    /\bid\s*:\s*number\b/.test(
+      dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    ) &&
+    /\blockedQty\s*:\s*number\b/.test(
+      dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    ) &&
+    /\bstatus\s*:\s*HardLockStatus\b/.test(
+      dpTypes.match(/export\s+interface\s+BackendDemandProtectionRow\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+    )
   assert(
     'DPL01 静态：types/demandProtection.ts BackendDemandProtectionRow interface 含 id/lockedQty/status',
     dpl01,
@@ -10387,7 +11093,8 @@ async function verifyDemandProtectionLive() {
   )
 
   // DPL02 静态：types/demandProtection.ts DemandProtectionSummary interface 存在
-  const summaryBlock = dpTypes.match(/export\s+interface\s+DemandProtectionSummary\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+  const summaryBlock =
+    dpTypes.match(/export\s+interface\s+DemandProtectionSummary\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
   const dpl02 =
     /export\s+interface\s+DemandProtectionSummary\b/.test(dpTypes) &&
     /\btotalCount\s*:\s*number\b/.test(summaryBlock) &&
@@ -10403,7 +11110,8 @@ async function verifyDemandProtectionLive() {
   )
 
   // DPL03 静态：types/demandProtection.ts DemandProtectionListFilter 含 demandKey/supplyKey/lockType/status/skip/take
-  const filterBlock = dpTypes.match(/export\s+interface\s+DemandProtectionListFilter\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+  const filterBlock =
+    dpTypes.match(/export\s+interface\s+DemandProtectionListFilter\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
   const dpl03 =
     /\bdemandKey\?\s*:/.test(filterBlock) &&
     /\bsupplyKey\?\s*:/.test(filterBlock) &&
@@ -10497,8 +11205,7 @@ async function verifyDemandProtectionLive() {
   const dpl09HasKpiCard = /class="kpi-card/.test(dpVue)
   const dpl09HasKpiLabel = /kpi-label">/.test(dpVue)
   const dpl09HasKpiValue = /kpi-value"/.test(dpVue)
-  const dpl09 =
-    !dpl09HasKpiRow && !dpl09HasKpiCard && !dpl09HasKpiLabel && !dpl09HasKpiValue
+  const dpl09 = !dpl09HasKpiRow && !dpl09HasKpiCard && !dpl09HasKpiLabel && !dpl09HasKpiValue
   assert(
     'DPL09 静态：view 4 个 KPI 卡已撤销（kpi-row / kpi-card / kpi-label / kpi-value 全部不存在）',
     dpl09,
@@ -10578,7 +11285,9 @@ function verifyExplanationFactoryView() {
   assert(
     'EX02 静态：原因归并字典 = 8 类（BATCH_POLICY_MISSING/CONFLICT、MISSING_PRODUCTION_DEPARTMENT_CONTEXT、CALENDAR_COVERAGE_INSUFFICIENT、ENGINE、PI_OVER_COMMIT、DECISION、OTHER）',
     ex02,
-    ex02 ? '8 类齐全' : '缺：' + ex02Keys.filter((k) => !new RegExp(`\\b${k}:\\s*\\{`).test(metaBlock)).join(',')
+    ex02
+      ? '8 类齐全'
+      : '缺：' + ex02Keys.filter((k) => !new RegExp(`\\b${k}:\\s*\\{`).test(metaBlock)).join(',')
   )
   assert(
     'EX02b 静态：每个原因分类都带「要人做什么」的大白话提示（hint）',
@@ -10593,7 +11302,11 @@ function verifyExplanationFactoryView() {
     /class="class-card-count"/.test(vVue) &&
     /class="class-card-hint"/.test(vVue) &&
     /@click="toggleClass\(c\.key\)"/.test(vVue)
-  assert('EX03 静态：分类卡（中文名 + 条数 + 提示，点一下即筛选清单）', ex03, ex03 ? '齐全' : '缺 class-cards / class-card-* / toggleClass')
+  assert(
+    'EX03 静态：分类卡（中文名 + 条数 + 提示，点一下即筛选清单）',
+    ex03,
+    ex03 ? '齐全' : '缺 class-cards / class-card-* / toggleClass'
+  )
 
   // EX04 订单号直取，不再逐条调订单详情解析（那是误判：列表端点已直返 orderNo）
   const ex04HasDirect = /const orderNo = \(f\.orderNo \?\? ''\)\.trim\(\)/.test(vVue)
@@ -10605,7 +11318,8 @@ function verifyExplanationFactoryView() {
   )
   assert(
     'EX04b 静态：DTO 映射带 orderNo / materialCode',
-    /orderNo: r\.orderNo \|\| undefined/.test(vApi) && /materialCode: r\.materialCode \|\| undefined/.test(vApi),
+    /orderNo: r\.orderNo \|\| undefined/.test(vApi) &&
+      /materialCode: r\.materialCode \|\| undefined/.test(vApi),
     'api/aps-v1/explanation.ts 映射两字段'
   )
 
@@ -10631,7 +11345,11 @@ function verifyExplanationFactoryView() {
     /const sortBy = ref<'qty' \| 'due'>\('qty'\)/.test(vVue) &&
     /const byQty = \(a: FactRow, b: FactRow\) =>/.test(vVue) &&
     /\(b\.unscheduled \?\? 0\) - \(a\.unscheduled \?\? 0\)/.test(vVue)
-  assert('EX06 静态：清单默认按未排数量从多到少（可切按交期）', ex06, ex06 ? 'qty 倒序 + due 可选' : '排序实现被改')
+  assert(
+    'EX06 静态：清单默认按未排数量从多到少（可切按交期）',
+    ex06,
+    ex06 ? 'qty 倒序 + due 可选' : '排序实现被改'
+  )
 
   // EX07 筛选：关键词（订单号/物料/对象）+ 级别 + 分类 + 对象类型（2026-11-21 并表后新增）
   const ex07 =
@@ -10659,14 +11377,17 @@ function verifyExplanationFactoryView() {
     ex08 ? '体检表齐全' : '分域块被改回卡片/流水账'
   )
 
-  // EX19 「按对象分组」必须排在订单清单面板之前（2026-11-10 用户口径：这条放页面最上面）
-  const ex19 =
-    vVue.indexOf('class="group-summary"') > -1 &&
-    vVue.indexOf('class="group-summary"') < vVue.indexOf('<!-- ===== 排程解释事实')
+  // EX19 「按对象分组」计数条**已撤除**（2026-11-26 用户口径：页面顶部那条「按对象分组」去掉）
+  //   口径反转：11-10 曾要求该条排在页面最上方；11-26 用户指页面顶部那块红框 ⇒ 整块撤除。
+  //   ⚠️ 按类型分开看的能力保留在「对象类型」列 + 对象类型筛选下拉（EX20 守着）。
+  //   判据：**去掉注释行与 HTML 注释后**，代码里既不得再有 `group-summary`（模板/样式），
+  //   也不得再有「按对象分组」字样（文件头的变更日志里提到它是允许的 ⇒ 必须先剥注释）。
+  const ex19Code = vVue.replace(/^[ \t]*\*[^\n]*$/gm, '').replace(/<!--[\s\S]*?-->/g, '')
+  const ex19 = !/group-summary/.test(ex19Code) && !/按对象分组/.test(ex19Code)
   assert(
-    'EX19 静态：「按对象分组」提到页面最上方（排在订单清单面板之前）',
+    'EX19 静态：页面顶部的「按对象分组」计数条已撤除',
     ex19,
-    ex19 ? '分组条在最上' : '分组条又掉回面板里面'
+    ex19 ? '分组条不在页面里' : '分组条又被放回页面了'
   )
 
   // EX20 对象类型（2026-11-21 v0.2 稿 §P08「仅一页，一张异常列表＋行内展开详情」）
@@ -10725,9 +11446,7 @@ function verifyExplanationFactoryView() {
     ex22BlockStart > -1 && ex22BlockEnd > ex22BlockStart
       ? vVue.slice(ex22BlockStart, ex22BlockEnd)
       : ''
-  const ex22Block = ex22BlockRaw
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^[ \t]*\/\/.*$/gm, '')
+  const ex22Block = ex22BlockRaw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
   const ex22Labels = [...ex22Block.matchAll(/label:\s*'([^']+)'/g)].map((m) => m[1])
   const ex22Whitelist = [
     '需求',
@@ -10782,7 +11501,9 @@ function verifyExplanationFactoryView() {
 
   // EX10 「处理入口」有真实路由落点
   const ex10 =
-    /BATCH_POLICY_MISSING: \{ text: '前往批策略维护', to: '\/aps\/task-split-rule-config' \}/.test(vVue) &&
+    /BATCH_POLICY_MISSING: \{ text: '前往批策略维护', to: '\/aps\/task-split-rule-config' \}/.test(
+      vVue
+    ) &&
     /ENGINE: \{ text: '查看排产运行记录', to: '\/aps\/run' \}/.test(vVue) &&
     /function goReasonAction/.test(vVue)
   assert(
@@ -10803,7 +11524,11 @@ function verifyExplanationFactoryView() {
 
   // EX12 数量千分位（大数量要能一眼读出量级）
   const ex12 = /intPart\.replace\(\/\\B\(\?=\(\\d\{3\}\)\+\$\)\/g, ','\)/.test(vVue)
-  assert('EX12 静态：大数量带千分位（1,685,413 而不是 1685413）', ex12, ex12 ? 'fmtQty 已加千分位' : 'fmtQty 缺千分位')
+  assert(
+    'EX12 静态：大数量带千分位（1,685,413 而不是 1685413）',
+    ex12,
+    ex12 ? 'fmtQty 已加千分位' : 'fmtQty 缺千分位'
+  )
 
   // EX13 阶段码必须翻成中文阶段名（2026-11-10 用户口径：名字要正式、用户看得懂）
   //   冻结 §1.9 阶段字典 = 29 条（BJ型材押出 / BJ表面处理 / BJ机加 / BJ组立 …）
@@ -10826,9 +11551,7 @@ function verifyExplanationFactoryView() {
   )
 
   // EX14 名称正式化：卡片标题 / 列名不得用口语（用户原话「这样看起来太随意了」）
-  const vTypesNoComment = vTypes
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^[ \t]*\/\/.*$/gm, '')
+  const vTypesNoComment = vTypes.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
   const ex14Bad = [
     '批策略互相打架',
     '物料没有生产部门',
@@ -10855,7 +11578,7 @@ function verifyExplanationFactoryView() {
   const ex15Ok =
     ex15Hit.length === 0 &&
     vVue.includes('共 {{ filteredRows.length }} 条异常 · 未排合计') &&
-    vVue.includes("label=\"数量（需求 / 已排 / 未排，单位：件）\"")
+    vVue.includes('label="数量（需求 / 已排 / 未排，单位：件）"')
   assert(
     'EX15 静态：条数用「条」、数量用「件」，页面不混用「张」（清单/域体检全站一致）',
     ex15Ok,
@@ -10957,10 +11680,18 @@ function verifyExplanationFactoryView() {
   // EX24 静态：六个筛选参数在 api 层贯通（后端已支持的参数）
   //   后端形参：@see lps/LPS.APS.Web/Controllers/BusinessFactIssueController.cs:62-69
   //   2026-11-12 增 issueType / keyword / factoryCode（5号位 11-11 复函 §一/§二，已落码）
-  const ex24ApiParams = ['severity', 'source', 'materialCode', 'issueType', 'keyword', 'factoryCode']
+  const ex24ApiParams = [
+    'severity',
+    'source',
+    'materialCode',
+    'issueType',
+    'keyword',
+    'factoryCode'
+  ]
   const ex24ApiMiss = ex24ApiParams.filter(
     (p) =>
-      !new RegExp(`${p}\\?:\\s*string`).test(vApi) || !new RegExp(`params\\.${p}\\s*=\\s*opts\\.${p}`).test(vApi)
+      !new RegExp(`${p}\\?:\\s*string`).test(vApi) ||
+      !new RegExp(`params\\.${p}\\s*=\\s*opts\\.${p}`).test(vApi)
   )
   assert(
     'EX24 静态：api 层 listBusinessFactIssues 支持 severity / source / materialCode / issueType / keyword / factoryCode 六个后端筛选参数',
@@ -11123,8 +11854,9 @@ function verifyExplanationFactoryView() {
     /CONFIG_GAP_REASON_CODES as readonly string\[\]\)\.includes/.test(vTypes)
   // ⚠️ 取函数体不能按 '\n}' 切：形参跨行时 `}): ExplanationReasonMeta {` 也会命中
   //    ⇒ 改用「整行只有 } 」的收口（\n}\r?\n），内层缩进的 `  }` 不受影响
-  const ex29ClassifyBody =
-    (vTypes.match(/export function classifyExplanationReason[\s\S]*?\n\}\r?\n/) ?? [''])[0]
+  const ex29ClassifyBody = (vTypes.match(
+    /export function classifyExplanationReason[\s\S]*?\n\}\r?\n/
+  ) ?? [''])[0]
   const ex29GapIdx = ex29ClassifyBody.indexOf('CONFIG_GAP_REASON_CODES.find')
   const ex29DecisionIdx = ex29ClassifyBody.indexOf('EXPLANATION_REASON_META.DECISION')
   const ex29GapFirst = ex29GapIdx > -1 && ex29DecisionIdx > -1 && ex29GapIdx < ex29DecisionIdx
@@ -11217,8 +11949,7 @@ function verifyExplanationFactoryView() {
   // 跨厂口径提示：锚到模板元素（脚本注释里也有一份「跨厂」字样，锚注释会被顶替）
   const ex30NoteIdx = vVue.indexOf('v-if="bizFactoryCode"')
   const ex30NoteBlock = ex30NoteIdx < 0 ? '' : vVue.slice(ex30NoteIdx, ex30NoteIdx + 300)
-  const ex30HintOk =
-    ex30NoteBlock.includes('biz-filter-note') && ex30NoteBlock.includes('跨厂')
+  const ex30HintOk = ex30NoteBlock.includes('biz-filter-note') && ex30NoteBlock.includes('跨厂')
   assert(
     'EX30e 静态：选中工厂时给一句跨厂口径提示（跨厂问题不归单一工厂）',
     ex30HintOk,
@@ -11243,7 +11974,9 @@ function verifyExplanationFactoryView() {
 }
 
 async function verifyExplanationFreeze(adminToken) {
-  console.log('\n=== [E] Explanation 页面冻结一致性（e-freeze — 10-09 5号位 函件 R1/R2/R3 一致性核查回执）===')
+  console.log(
+    '\n=== [E] Explanation 页面冻结一致性（e-freeze — 10-09 5号位 函件 R1/R2/R3 一致性核查回执）==='
+  )
 
   const eTypes = readSrc('api/aps-v1/types/explanation.ts')
   const eApi = readSrc('api/aps-v1/explanation.ts')
@@ -11255,7 +11988,8 @@ async function verifyExplanationFreeze(adminToken) {
   // E01 静态：types/explanation.ts REASON_CODES = 15 码全集（v5.1.10 §八.1 :4863）
   //   - 修复前：view ISSUE_TYPE_LABEL 6 码占位（EQUIPMENT_FAILURE/MATERIAL_AVAILABILITY/...）
   //   - 修复后：REASON_CODES 15 码权威枚举（5号位 R1 接受）
-  const e01ReasonCodes = eTypes.match(/export\s+const\s+REASON_CODES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
+  const e01ReasonCodes =
+    eTypes.match(/export\s+const\s+REASON_CODES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
   const e01ExpectedCodes = [
     'RESOURCE_CAPACITY_WAIT',
     'MATERIAL_SHORTAGE',
@@ -11273,7 +12007,9 @@ async function verifyExplanationFreeze(adminToken) {
     'MANUAL_COMPLETED_SHORT',
     'EQUIPMENT_BREAKDOWN_RISK'
   ]
-  const e01AllPresent = e01ExpectedCodes.every((c) => new RegExp(`['"]${c}['"]`).test(e01ReasonCodes))
+  const e01AllPresent = e01ExpectedCodes.every((c) =>
+    new RegExp(`['"]${c}['"]`).test(e01ReasonCodes)
+  )
   // 反向探针：旧 6 码占位（含 §85 6 码）不应在 types 出现（防回退）
   const e01Old6Codes = ['MATERIAL_AVAILABILITY', 'CAPACITY_SHORTAGE', 'CONTRACT_VIOLATION']
   const e01NoOld6 = e01Old6Codes.every((c) => !new RegExp(`['"]${c}['"]`).test(eTypes))
@@ -11286,34 +12022,54 @@ async function verifyExplanationFreeze(adminToken) {
   )
 
   // E02 静态：Severity 3 码（v5.1.10 :4864：INFO / WARN / ERROR；CRITICAL 仅 BOM Issues 用）
-  const e02SeverityBlock = eTypes.match(/export\s+const\s+EXPLANATION_SEVERITIES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
-  const e02Has3 = /['"]INFO['"]/.test(e02SeverityBlock) && /['"]WARN['"]/.test(e02SeverityBlock) && /['"]ERROR['"]/.test(e02SeverityBlock)
+  const e02SeverityBlock =
+    eTypes.match(
+      /export\s+const\s+EXPLANATION_SEVERITIES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/
+    )?.[1] ?? ''
+  const e02Has3 =
+    /['"]INFO['"]/.test(e02SeverityBlock) &&
+    /['"]WARN['"]/.test(e02SeverityBlock) &&
+    /['"]ERROR['"]/.test(e02SeverityBlock)
   const e02NoCritical = !/['"]CRITICAL['"]/.test(e02SeverityBlock)
   const e02NoWarningFullWord = !/\bWARNING\b/.test(e02SeverityBlock)
   assert(
     'E02 静态：EXPLANATION_SEVERITIES = INFO/WARN/ERROR 3 码（v5.1.10 :4864；CRITICAL 已撤 / WARNING → WARN）',
     e02Has3 && e02NoCritical && e02NoWarningFullWord,
-    e02Has3 && e02NoCritical && e02NoWarningFullWord ? '3 码对齐' : `has3=${e02Has3} noCritical=${e02NoCritical} noWarning=${e02NoWarningFullWord}`
+    e02Has3 && e02NoCritical && e02NoWarningFullWord
+      ? '3 码对齐'
+      : `has3=${e02Has3} noCritical=${e02NoCritical} noWarning=${e02NoWarningFullWord}`
   )
 
   // E03 静态：ObjectType 5 码（v5.1.10 :4858：ORDER/TASK/RESOURCE/STAGE/DOMAIN；PI/PO 已撤）
-  const e03ObjectTypeBlock = eTypes.match(/export\s+const\s+EXPLANATION_OBJECT_TYPES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
+  const e03ObjectTypeBlock =
+    eTypes.match(
+      /export\s+const\s+EXPLANATION_OBJECT_TYPES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/
+    )?.[1] ?? ''
   const e03Expected = ['ORDER', 'TASK', 'RESOURCE', 'STAGE', 'DOMAIN']
-  const e03AllPresent = e03Expected.every((c) => new RegExp(`['"]${c}['"]`).test(e03ObjectTypeBlock))
+  const e03AllPresent = e03Expected.every((c) =>
+    new RegExp(`['"]${c}['"]`).test(e03ObjectTypeBlock)
+  )
   const e03NoOld2 = !/['"](PI|PO)['"]/.test(e03ObjectTypeBlock)
   assert(
     'E03 静态：EXPLANATION_OBJECT_TYPES = ORDER/TASK/RESOURCE/STAGE/DOMAIN 5 码（v5.1.10 :4858；PI/PO 已撤）',
     e03AllPresent && e03NoOld2,
-    e03AllPresent && e03NoOld2 ? '5 码对齐' : `缺码=${e03Expected.filter((c) => !new RegExp(`['"]${c}['"]`).test(e03ObjectTypeBlock)).join(',')} 旧码残留=${/['"](PI|PO)['"]/.test(e03ObjectTypeBlock)}`
+    e03AllPresent && e03NoOld2
+      ? '5 码对齐'
+      : `缺码=${e03Expected.filter((c) => !new RegExp(`['"]${c}['"]`).test(e03ObjectTypeBlock)).join(',')} 旧码残留=${/['"](PI|PO)['"]/.test(e03ObjectTypeBlock)}`
   )
 
   // E04 静态：撤 ScheduleFailureInfo interface（5号位 关键纠正 3「后端无此实体」）
   //   - 反向探针：ScheduleFailureInfo / failureType / DOMAIN_FAILED / BLOCKED_BY_UPSTREAM / ENGINE_ERROR 都不应存在
-  const e04OldFail = /ScheduleFailureInfo|failureType\s*:|DOMAIN_FAILED|BLOCKED_BY_UPSTREAM|ENGINE_ERROR/.test(eTypes)
+  const e04OldFail =
+    /ScheduleFailureInfo|failureType\s*:|DOMAIN_FAILED|BLOCKED_BY_UPSTREAM|ENGINE_ERROR/.test(
+      eTypes
+    )
   assert(
     'E04 静态：types/explanation.ts 撤 ScheduleFailureInfo + failureType 字段（5号位 关键纠正 3）',
     !e04OldFail,
-    !e04OldFail ? 'ScheduleFailureInfo + failureType 已撤' : '仍含 ScheduleFailureInfo / failureType 占位'
+    !e04OldFail
+      ? 'ScheduleFailureInfo + failureType 已撤'
+      : '仍含 ScheduleFailureInfo / failureType 占位'
   )
 
   // E05 静态：api/explanation.ts getByPlanVersion 修 400 bug（params 透传 planVersionId）
@@ -11321,8 +12077,12 @@ async function verifyExplanationFreeze(adminToken) {
   //   - 修复后：`apsHttp.get({ url, params: { planVersionId } })` 透传
   //   - 10-10 改造：getByPlanVersion 真实模式拆为 2 次 apsHttp.get（summary + business-fact-issues），Summary 仍带 planVersionId params
   const e05ApiGet =
-    /apsHttp\.get<\{[\s\S]*?\}>\(\s*\{\s*url:\s*['"]\/api\/explanation\/summary['"]\s*,\s*params:\s*\{\s*planVersionId\s*\}\s*\}/.test(eApi) ||
-    /apsHttp\.get<[^>]*>\(\s*\{\s*url:\s*['"]\/api\/explanation\/summary['"]\s*,\s*params:\s*\{\s*planVersionId\s*\}\s*\}/.test(eApi)
+    /apsHttp\.get<\{[\s\S]*?\}>\(\s*\{\s*url:\s*['"]\/api\/explanation\/summary['"]\s*,\s*params:\s*\{\s*planVersionId\s*\}\s*\}/.test(
+      eApi
+    ) ||
+    /apsHttp\.get<[^>]*>\(\s*\{\s*url:\s*['"]\/api\/explanation\/summary['"]\s*,\s*params:\s*\{\s*planVersionId\s*\}\s*\}/.test(
+      eApi
+    )
   assert(
     'E05 静态：api/explanation.ts getByPlanVersion 透传 planVersionId params（修 400 bug）',
     e05ApiGet,
@@ -11333,8 +12093,10 @@ async function verifyExplanationFreeze(adminToken) {
   //   - 修复前：CRITICAL/WARNING/ERROR/INFO 4 计数
   //   - 修复后：ERROR/WARN/INFO 3 计数（来自 Summary 端点 errorCount/warnCount/infoCount）
   //   - 严格抓 return { ... } 块，不被上方注释里的"CRITICAL 已撤"误报
-  const e06ReturnBlock = eStore.match(/severityCounts\s*=\s*computed[\s\S]*?return\s*\{([\s\S]*?)\}\s*\)/)?.[1] ?? ''
-  const e06StoreSeverity = /ERROR\s*:\s*d\?\.errorCount/.test(e06ReturnBlock) &&
+  const e06ReturnBlock =
+    eStore.match(/severityCounts\s*=\s*computed[\s\S]*?return\s*\{([\s\S]*?)\}\s*\)/)?.[1] ?? ''
+  const e06StoreSeverity =
+    /ERROR\s*:\s*d\?\.errorCount/.test(e06ReturnBlock) &&
     /WARN\s*:\s*d\?\.warnCount/.test(e06ReturnBlock) &&
     /INFO\s*:\s*d\?\.infoCount/.test(e06ReturnBlock)
   const e06NoCritical = !/CRITICAL/.test(e06ReturnBlock)
@@ -11351,8 +12113,8 @@ async function verifyExplanationFreeze(adminToken) {
   //   - 修复后：ORDER/TASK/RESOURCE/STAGE/DOMAIN 5 码
   const e07GroupsBlock = eStore.match(/Record<ExplanationObjectType[\s\S]*?\}/)?.[0] ?? ''
   const e07Expected = ['ORDER', 'TASK', 'RESOURCE', 'STAGE', 'DOMAIN']
-  const e07AllPresent = e07Expected.every(
-    (c) => new RegExp(`\\b${c}\\s*:\\s*\\[\\]`).test(e07GroupsBlock)
+  const e07AllPresent = e07Expected.every((c) =>
+    new RegExp(`\\b${c}\\s*:\\s*\\[\\]`).test(e07GroupsBlock)
   )
   const e07NoOld = !/\b(PI|PO)\s*:\s*\[\]/.test(e07GroupsBlock)
   assert(
@@ -11413,8 +12175,12 @@ async function verifyExplanationFreeze(adminToken) {
   // E11 / E12 skip：R2 / R3 跨号位（1号位 求解 + 2号位 落盘 + 0号位 裁决 V1 范围）
   //   - 4号位 端不动，等回执
   //   - 5号位 已承诺：一旦 1/2号位 落盘，5号位 立即 DTO 透传
-  skip('E11 静态：fact.isOnCriticalPath 字段 + Binding Constraint 徽章列（@see §87；待 1号位 + 2号位 落盘 + 0号位 裁决 V1 范围）')
-  skip('E12 静态：failure.failureSeverity 字段（DEGRADABLE / MUST_FAIL；@see §88；待 1号位 + 2号位 落盘 + 0号位 裁决 V1 范围）')
+  skip(
+    'E11 静态：fact.isOnCriticalPath 字段 + Binding Constraint 徽章列（@see §87；待 1号位 + 2号位 落盘 + 0号位 裁决 V1 范围）'
+  )
+  skip(
+    'E12 静态：failure.failureSeverity 字段（DEGRADABLE / MUST_FAIL；@see §88；待 1号位 + 2号位 落盘 + 0号位 裁决 V1 范围）'
+  )
 
   // E13 探针：可选链漏写 `?.Xxx.length`（10-09 dev 浏览器捕获：store totalFacts `data.value?.scheduleExplanationFacts.length` 在 data=null 时报 TypeError）
   //   - TS 可选链 `?.` 只到直接成员，再读 `.length` 时若上一级是 undefined 仍抛错
@@ -11448,7 +12214,8 @@ async function verifyExplanationFreeze(adminToken) {
   //     与同仓 OV09「PlanVersion 词表无 Computed/ComputeFailed 死分支，且已补 Computing」直接打架，
   //     以本条为准；旧口径来自 10-09 的 dev 观测，已被 10-15 的词表统一取代
   //   - 反向探针自证可失败：删 'Computing' 或加回 'Computed' 都会变红
-  const e15EnumBlock = eCommon.match(/PLAN_VERSION_STATUSES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
+  const e15EnumBlock =
+    eCommon.match(/PLAN_VERSION_STATUSES\s*=\s*\[([\s\S]*?)\]\s*as\s+const/)?.[1] ?? ''
   const e15LabelBlock =
     eCommon.match(/PLAN_VERSION_STATUS_LABELS[\s\S]*?=\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
   const E15_AUTHORITATIVE = ['BUILDING', 'CANDIDATE', 'ACTIVE', 'ARCHIVED', 'FAILED', 'Computing']
@@ -11456,7 +12223,8 @@ async function verifyExplanationFreeze(adminToken) {
   const e15Missing = E15_AUTHORITATIVE.filter((c) => !e15EnumValues.includes(c))
   const e15Extra = e15EnumValues.filter((c) => !E15_AUTHORITATIVE.includes(c))
   const e15Legacy = ['Computed', 'ComputeFailed'].filter(
-    (c) => new RegExp(`\\b${c}\\b`).test(e15EnumBlock) || new RegExp(`\\b${c}\\b`).test(e15LabelBlock)
+    (c) =>
+      new RegExp(`\\b${c}\\b`).test(e15EnumBlock) || new RegExp(`\\b${c}\\b`).test(e15LabelBlock)
   )
   const e15LabelMissing = E15_AUTHORITATIVE.filter(
     (c) => !new RegExp(`${c}\\s*:\\s*['"][^'"]+['"]`).test(e15LabelBlock)
@@ -11477,17 +12245,19 @@ async function verifyExplanationFreeze(adminToken) {
   // E16 探针：version-bar 走 store.displayedVersions 业务优先级（10-09 用户反馈"slice(0,3) 不对"的方案 a 落地）
   //   - 旧：view `versions.slice(0, 3)` 硬截，PMC 看不到 ACTIVE（在 3 条外时）+ 状态混在一起
   //   - 新：store `displayedVersions` getter 按 ACTIVE → CANDIDATE → FAILED → 当前已选 兜底
-//     （2026-10-16 词表统一：原 Computed/recentComputed→CANDIDATE、原 ComputeFailed→FAILED）
+  //     （2026-10-16 词表统一：原 Computed/recentComputed→CANDIDATE、原 ComputeFailed→FAILED）
   //   - view 必须用 displayedVersions（不再渲染 ElTag 徽章——版本号已足够，按用户简化要求）
   //   - 反向探针自证可失败：view 改回 `versions.slice(0, 3)` 或 store 删 displayedVersions getter 会让 E16 变红
   const e16ScheduleStore = readSrc('store/modules/aps/schedule.ts')
   const e16HasDisplayedGetter = /const\s+displayedVersions\s*=\s*computed/.test(e16ScheduleStore)
-  const e16HasActiveGetter = /const\s+activeVersion\s*=\s*computed[\s\S]*?status\s*===\s*['"]ACTIVE['"]/.test(
-    e16ScheduleStore
-  )
+  const e16HasActiveGetter =
+    /const\s+activeVersion\s*=\s*computed[\s\S]*?status\s*===\s*['"]ACTIVE['"]/.test(
+      e16ScheduleStore
+    )
   const e16ViewUsesDisplayed = /v-for="v in displayedVersions"/.test(eVue)
   const e16ViewNoSlice3 =
-    !/versions\.slice\(\s*0\s*,\s*3\s*\)/.test(eVue) && !/versions\.slice\(\s*0\s*,\s*5\s*\)/.test(eVue)
+    !/versions\.slice\(\s*0\s*,\s*3\s*\)/.test(eVue) &&
+    !/versions\.slice\(\s*0\s*,\s*5\s*\)/.test(eVue)
   const e16All =
     e16HasDisplayedGetter && e16HasActiveGetter && e16ViewUsesDisplayed && e16ViewNoSlice3
   assert(
@@ -11521,11 +12291,9 @@ async function verifyExplanationFreeze(adminToken) {
   const e18ExactCache = /ganttData\.value\?\.planVersionId\s*===\s*planVersionId/.test(e16Store)
   const e18HasPendingId = /pendingVersionId/.test(e16Store)
   const e18HasPendingPromise = /pendingPromise/.test(e16Store)
-  const e18SharesInFlight = /pendingVersionId\s*===\s*planVersionId[\s\S]{0,80}return\s+pendingPromise/.test(
-    e16Store
-  )
-  const e18All =
-    e18ExactCache && e18HasPendingId && e18HasPendingPromise && e18SharesInFlight
+  const e18SharesInFlight =
+    /pendingVersionId\s*===\s*planVersionId[\s\S]{0,80}return\s+pendingPromise/.test(e16Store)
+  const e18All = e18ExactCache && e18HasPendingId && e18HasPendingPromise && e18SharesInFlight
   assert(
     'E18 静态：schedule.selectVersion 精确缓存 + in-flight 去重（修连点同 id 触发两次 gantt 请求）',
     e18All,
@@ -11567,7 +12335,8 @@ async function verifyExplanationFreeze(adminToken) {
   //   - view 撤 2 块 ElCard + REC_TYPE_LABEL/REC_TAG_TYPE 常量 + 相关 CSS（.rec-* / .equip-* / .u20-alert）+ ElTooltip 引用
   //   - 反向探针自证可失败：types 加回 `interface RescheduleRecommendation` 或 view 加回 .rec-list / .equip-list CSS 会让 E20 变红
   //   - 注意：api/view 头部注释里仍可能保留「重排建议 / 设备故障 / mockRecommendations / mockEquipmentFailures」历史描述文字（仅文字可保留），所以探针只对实际代码 token 做检查
-  const e20DtoBlock = eTypes.match(/export\s+interface\s+ExplanationViewDto\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+  const e20DtoBlock =
+    eTypes.match(/export\s+interface\s+ExplanationViewDto\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
   const e20NoRecDto = !/interface\s+RescheduleRecommendation\b/.test(eTypes)
   const e20NoEquipDto = !/interface\s+EquipmentFailure\b/.test(eTypes)
   const e20NoRecField = !/rescheduleRecommendations\s*:/.test(e20DtoBlock)
@@ -11575,14 +12344,15 @@ async function verifyExplanationFreeze(adminToken) {
   const e20ApiCallsBizFact =
     /['"]\/api\/business-fact-issues['"]/.test(eApi) &&
     (/take\s*:\s*100/.test(eApi) || // 真实模式默认 take=100（旧契约）
-     /pageIndex\s*:\s*1[\s\S]{0,80}?pageSize\s*:\s*20/.test(eApi)) // 10-10 改为分页契约后：pageIndex=1, pageSize=20
+      /pageIndex\s*:\s*1[\s\S]{0,80}?pageSize\s*:\s*20/.test(eApi)) // 10-10 改为分页契约后：pageIndex=1, pageSize=20
   // 检查 mockRecommendations / mockEquipmentFailures 不再被**调用**（声明已撤；头注释里的描述文字可保留）
   const e20ApiNoMockRecEquip =
     !/\bmockRecommendations\s*\(/.test(eApi) && !/\bmockEquipmentFailures\s*\(/.test(eApi)
   // view 端：检查已撤掉的常量 / CSS 类名 / ElTooltip 实际代码 token（jSDoc 注释里的描述文字可保留）
-  const e20ViewNoRecConstOrCss = !/REC_TYPE_LABEL|REC_TAG_TYPE|\.rec-list|\.rec-item|\.rec-head|\.rec-time|\.rec-desc|\.rec-impact|\.rec-warn/.test(
-    eVue
-  )
+  const e20ViewNoRecConstOrCss =
+    !/REC_TYPE_LABEL|REC_TAG_TYPE|\.rec-list|\.rec-item|\.rec-head|\.rec-time|\.rec-desc|\.rec-impact|\.rec-warn/.test(
+      eVue
+    )
   const e20ViewNoEquipConstOrCss =
     !/EQUIP_TYPE_LABEL|EQUIP_TAG_TYPE|\.equip-list|\.equip-item|\.equip-head|\.equip-code|\.equip-meta|\.equip-field|\.equip-icon|\.u20-alert/.test(
       eVue
@@ -11631,7 +12401,9 @@ async function verifyExplanationFreeze(adminToken) {
         : `status=${e21Resp.status} code=${e21Resp.code} missingTable=${/MES_APS_BOM_Workset_Issues/.test(e21Resp.text || '')}`
     )
   } else {
-    skip('E21 动态：/api/business-fact-issues?take=100 连接修正验证（设置 VERIFY_E21=1 且 dev 可访问时执行）')
+    skip(
+      'E21 动态：/api/business-fact-issues?take=100 连接修正验证（设置 VERIFY_E21=1 且 dev 可访问时执行）'
+    )
   }
 
   // E22 探针：10-10 样式简洁整齐（修 dev 浏览器 KPI 卡片"100%"换行 + 排程解释事实 grid 2 列硬截）
@@ -11641,9 +12413,13 @@ async function verifyExplanationFreeze(adminToken) {
   //     契约里的栅格名同步改成 `.class-cards`（auto-fit 意图不变）
   //   - 2026-11-10 用户圈改：顶部 KPI 卡整块移除 ⇒ KPI 相关 CSS 契约（min-width/nowrap）随之作废
   //   - 反向探针自证可失败：删 `auto-fit, minmax` 或把 content-row 改成多列 会让 E22 变红
-  const e22FactGridAutoFit = /\.class-cards\s*\{[^}]*repeat\(\s*auto-fit\s*,\s*minmax\(\s*220px\s*,\s*1fr\s*\)\s*\)/.test(eVue)
-  const e22ContentRowSingleCol =
-    /\.content-row\s*\{[^}]*grid-template-columns\s*:\s*1fr\b/.test(eVue)
+  const e22FactGridAutoFit =
+    /\.class-cards\s*\{[^}]*repeat\(\s*auto-fit\s*,\s*minmax\(\s*220px\s*,\s*1fr\s*\)\s*\)/.test(
+      eVue
+    )
+  const e22ContentRowSingleCol = /\.content-row\s*\{[^}]*grid-template-columns\s*:\s*1fr\b/.test(
+    eVue
+  )
   const e22All = e22FactGridAutoFit && e22ContentRowSingleCol
   assert(
     'E22 静态：Explanation.vue 样式简洁整齐（分类卡栅格 class-cards auto-fit minmax(220px,1fr) + content-row 单列）',
@@ -11666,8 +12442,7 @@ async function verifyExplanationFreeze(adminToken) {
   //   - ExplanationViewDto 增 3 字段（total/page/pageSize）
   //   - 函件：frontNew/docs/4号位-2026-10-10-business-fact-issues分页severity排序total-给5号位.md
   const eTypesContent = readSrc('api/aps-v1/types/explanation.ts')
-  const e23ApiCallsPageResult =
-    /pageIndex\s*:\s*1[\s\S]{0,80}?pageSize\s*:\s*20/.test(eApi)
+  const e23ApiCallsPageResult = /pageIndex\s*:\s*1[\s\S]{0,80}?pageSize\s*:\s*20/.test(eApi)
   const e23ApiNoOldTake = !/params:\s*\{\s*take:\s*100\s*\}/.test(eApi)
   const e23ApiListMethod = /async\s+listBusinessFactIssues\s*\(/.test(eApi)
   const e23ApiToBusinessFactIssue = /function\s+toBusinessFactIssue\s*\(/.test(eApi)
@@ -11688,8 +12463,9 @@ async function verifyExplanationFreeze(adminToken) {
   const e23StoreNoHasMore = !/businessFactIssuesHasMore/.test(eStore)
   const e23ViewPaginationClass = /\.biz-pagination/.test(eVue)
   const e23ViewHasElPagination = /<ElPagination\b/.test(eVue)
-  const e23ViewPaginationLayout =
-    /layout="total,\s*sizes,\s*prev,\s*pager,\s*next,\s*jumper"/.test(eVue)
+  const e23ViewPaginationLayout = /layout="total,\s*sizes,\s*prev,\s*pager,\s*next,\s*jumper"/.test(
+    eVue
+  )
   // 2026-11-10：业务事实问题改成可筛选 + 每页条数提到 [20,50,100,200]（用户嫌一页页翻不友好）
   const e23ViewPaginationPageSizes = /:page-sizes="\[20,\s*50,\s*100,\s*200\]"/.test(eVue)
   const e23ViewPaginationVModel =
@@ -11713,7 +12489,8 @@ async function verifyExplanationFreeze(adminToken) {
   const e23ViewNoHeaderTags = !/header-tags/.test(eVue)
   const e23ViewNoOldPageSizeSelect = !/10\s*条\/页/.test(eVue)
   const e23ViewUsesSorted = /sortedBusinessFactIssues/.test(eVue)
-  const e23ViewUsesPageField = /businessFactIssuesPage(?!\w)/.test(eVue) &&
+  const e23ViewUsesPageField =
+    /businessFactIssuesPage(?!\w)/.test(eVue) &&
     !/businessFactIssuesPageSize/.test(eVue.replace(/businessFactIssuesPageSize/g, ''))
   const e23TypesDtoFields =
     /businessFactIssuesTotal[\s\S]*?businessFactIssuesPage[\s\S]*?businessFactIssuesPageSize/.test(
@@ -11774,10 +12551,7 @@ async function verifyExplanationFreeze(adminToken) {
     const page = data.page
     const pageSize = data.pageSize
     const isPageResult =
-      Array.isArray(items) &&
-      typeof total === 'number' &&
-      page === 1 &&
-      pageSize === 1
+      Array.isArray(items) && typeof total === 'number' && page === 1 && pageSize === 1
     assert(
       'E24a 动态：/api/business-fact-issues?pageIndex=1&pageSize=1 返回 PageResult{items,total,page,pageSize}（5号位 10-10 已落地）',
       isPageResult,
@@ -11799,8 +12573,7 @@ async function verifyExplanationFreeze(adminToken) {
         sortItems.length > 0 &&
         sortItems.every(
           (it, i) =>
-            i === 0 ||
-            severityOrder[sortItems[i - 1].severity] <= severityOrder[it.severity]
+            i === 0 || severityOrder[sortItems[i - 1].severity] <= severityOrder[it.severity]
         )
       const errCount = sortItems.filter((it) => it.severity === 'ERROR').length
       const warnCount = sortItems.filter((it) => it.severity === 'WARN').length
@@ -11831,7 +12604,9 @@ async function verifyExplanationFreeze(adminToken) {
   const e25StoreKeepsSelectVersion = /function\s+selectVersion\s*\(/.test(eScheduleStore)
   const e25StoreSetCurrentNoFetch = (() => {
     // 校验 setCurrentVersion 函数体内不含 getGantt / getSummary（防被改成意外 fetch）
-    const match = eScheduleStore.match(/function\s+setCurrentVersion\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\s*\}\s*\n/)
+    const match = eScheduleStore.match(
+      /function\s+setCurrentVersion\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\s*\}\s*\n/
+    )
     if (!match) return false
     const body = match[1]
     return !/getGantt|getSummary|loadCurrent/.test(body)
@@ -11872,11 +12647,13 @@ async function verifyExplanationFreeze(adminToken) {
     const tail = eStore.slice(lastReturn)
     return /unrecognizedObjectTypeFacts/.test(tail) && /unrecognizedRawObjectTypes/.test(tail)
   })()
-  const e26ViewAlert = /ElAlert[\s\S]{0,200}?unrecognized-alert/.test(eVue) ||
+  const e26ViewAlert =
+    /ElAlert[\s\S]{0,200}?unrecognized-alert/.test(eVue) ||
     /<ElAlert[\s\S]*?unrecognizedObjectTypeFacts/.test(eVue)
-  const e26ViewRawTypeBadge = /待核对·\{\{\s*f\.objectType\s*\}\}/.test(eVue) ||
-    /待核对[\s\S]{0,40}objectType/.test(eVue)
-  const e26ViewDestructured = /unrecognizedObjectTypeFacts/.test(eVue) && /unrecognizedRawObjectTypes/.test(eVue)
+  const e26ViewRawTypeBadge =
+    /待核对·\{\{\s*f\.objectType\s*\}\}/.test(eVue) || /待核对[\s\S]{0,40}objectType/.test(eVue)
+  const e26ViewDestructured =
+    /unrecognizedObjectTypeFacts/.test(eVue) && /unrecognizedRawObjectTypes/.test(eVue)
   const e26All =
     e26StoreHasUnrecognizedFacts &&
     e26StoreHasUnrecognizedRaw &&
@@ -11911,7 +12688,9 @@ async function verifyExplanationFreeze(adminToken) {
   const e27DtoTotalCount =
     /export\s+interface\s+ExplanationViewDto\s*\{[\s\S]*?totalCount\s*:\s*number\b/.test(eTypes)
   const e27StoreTotalFromBackend =
-    /const\s+totalFacts\s*=\s*computed(?:<[^>]*>)?\(\(\)\s*=>\s*data\.value\?\.totalCount/.test(eStore)
+    /const\s+totalFacts\s*=\s*computed(?:<[^>]*>)?\(\(\)\s*=>\s*data\.value\?\.totalCount/.test(
+      eStore
+    )
   const e27StoreNotLoadedLen =
     !/const\s+totalFacts\s*=\s*computed(?:<[^>]*>)?\(\(\)\s*=>\s*data\.value\?\.scheduleExplanationFacts/.test(
       eStore
@@ -12029,17 +12808,14 @@ async function verifyExplanationFreeze(adminToken) {
     })
     const e31Sum = e31Resp.json?.data ?? {}
     const e31Total = e31Sum.totalCount
-    const e31Sum3 =
-      (e31Sum.errorCount ?? 0) + (e31Sum.warnCount ?? 0) + (e31Sum.infoCount ?? 0)
+    const e31Sum3 = (e31Sum.errorCount ?? 0) + (e31Sum.warnCount ?? 0) + (e31Sum.infoCount ?? 0)
     const e31CountsMatch = typeof e31Total === 'number' && e31Total === e31Sum3
     const e31Items = Array.isArray(e31Sum.items) ? e31Sum.items : []
     const e31ItemsAllError = e31Items.every((it) => it.severity === 'ERROR')
     assert(
       'E31 动态：/api/explanation/summary 的 totalCount = errorCount+warnCount+infoCount（前端 KPI 分母的权威来源）',
       e31CountsMatch,
-      e31CountsMatch
-        ? `total=${e31Total} = 三计数之和`
-        : `total=${e31Total} 三计数之和=${e31Sum3}`
+      e31CountsMatch ? `total=${e31Total} = 三计数之和` : `total=${e31Total} 三计数之和=${e31Sum3}`
     )
     assert(
       'E31b 动态：/api/explanation/summary 的 items 仍是「只 ERROR、只 50 条」（后端截断 ⇒ 前端必须走列表端点）',
@@ -12047,10 +12823,14 @@ async function verifyExplanationFreeze(adminToken) {
       `items=${e31Items.length} 条，全 ERROR=${e31ItemsAllError}（前端已改走列表端点，不依赖这份数据）`
     )
   } else {
-    skip('E31 动态：/api/explanation/summary totalCount 与三计数一致性（设置 VERIFY_E31=1 且 dev 可访问时执行）')
+    skip(
+      'E31 动态：/api/explanation/summary totalCount 与三计数一致性（设置 VERIFY_E31=1 且 dev 可访问时执行）'
+    )
   }
 
-  info('E 段：5号位 2026-10-09 一致性核查回执 R1 闭环 + 10-10 option A 收口 + 10-10 business-fact-issues 端点查错库修复（E21 dev 绿）+ 10-10 样式简洁整齐（E22）+ 10-10 business-fact-issues 分页契约锁（E23 静态绿：后端字段 page + 替换式 fetchBizPage + 标准 ElPagination + v-model + [10,20,50]；E24 等 5号位 PageResult 落地）+ 10-10 懒加载契约锁（E25 静态绿；Gantt.vue 仍走 selectVersion 不退化）+ 10-12 字典漂移兜底（E26 静态绿：未入字典值按待核对中性展示，不冒充正式编码）+ **11-05 三处真缺陷**（E27 KPI 分母改后端总数 / E28 列表端点分页加载 / E29 事实字段映射 / E30 计数行+继续加载+分组滚动；E31 动态核对 totalCount）；R2/R3 跨号位等回执')
+  info(
+    'E 段：5号位 2026-10-09 一致性核查回执 R1 闭环 + 10-10 option A 收口 + 10-10 business-fact-issues 端点查错库修复（E21 dev 绿）+ 10-10 样式简洁整齐（E22）+ 10-10 business-fact-issues 分页契约锁（E23 静态绿：后端字段 page + 替换式 fetchBizPage + 标准 ElPagination + v-model + [10,20,50]；E24 等 5号位 PageResult 落地）+ 10-10 懒加载契约锁（E25 静态绿；Gantt.vue 仍走 selectVersion 不退化）+ 10-12 字典漂移兜底（E26 静态绿：未入字典值按待核对中性展示，不冒充正式编码）+ **11-05 三处真缺陷**（E27 KPI 分母改后端总数 / E28 列表端点分页加载 / E29 事实字段映射 / E30 计数行+继续加载+分组滚动；E31 动态核对 totalCount）；R2/R3 跨号位等回执'
+  )
 }
 
 /* ==================== main ==================== */
@@ -12114,9 +12894,8 @@ function verifyMenuGroup() {
       }
     }
   }
-  const groupBlock = groupStart >= 0 && childrenEnd > childrenStart
-    ? routerSrc.slice(groupStart, childrenEnd)
-    : ''
+  const groupBlock =
+    groupStart >= 0 && childrenEnd > childrenStart ? routerSrc.slice(groupStart, childrenEnd) : ''
   const childrenBlock = groupBlock.slice(groupBlock.indexOf('children: ['))
 
   // M01 分组是顶级节点（不在 /aps 的 children 里）且用 Layout 包裹
@@ -12138,9 +12917,7 @@ function verifyMenuGroup() {
     }
   }
   const apsChildrenBlock =
-    apsIdx >= 0 && apsChildrenEnd > apsIdx
-      ? routerSrc.slice(apsIdx, apsChildrenEnd)
-      : ''
+    apsIdx >= 0 && apsChildrenEnd > apsIdx ? routerSrc.slice(apsIdx, apsChildrenEnd) : ''
   const m01 =
     /name:\s*'ApsStrategyConfig'/.test(groupBlock) &&
     /title:\s*'策略配置'/.test(groupBlock) &&
@@ -12174,15 +12951,16 @@ function verifyMenuGroup() {
     { name: 'ApsStrategyProfiles', path: '/aps/strategy-profile' }
   ]
   const m02Missing = groupChildren.filter(
-    (c) => !new RegExp(`path:\\s*'${c.path}',[\\s\\S]{0,200}?name:\\s*'${c.name}'`).test(childrenBlock)
+    (c) =>
+      !new RegExp(`path:\\s*'${c.path}',[\\s\\S]{0,200}?name:\\s*'${c.name}'`).test(childrenBlock)
   )
   // 反向：7 条不得在分组外再平铺一份（重复 name 会导致 router 冲突）
   const groupStartIdx = routerSrc.indexOf("path: '/strategy-config'")
-  const outsideBlock = routerSrc.slice(0, groupStartIdx) + routerSrc.slice(
-    routerSrc.indexOf('\n', childrenEnd > 0 ? childrenEnd : 0)
-  )
-  const m02Duplicated = groupChildren.filter(
-    (c) => new RegExp(`path:\\s*'${c.path.slice(5)}'`).test(outsideBlock)
+  const outsideBlock =
+    routerSrc.slice(0, groupStartIdx) +
+    routerSrc.slice(routerSrc.indexOf('\n', childrenEnd > 0 ? childrenEnd : 0))
+  const m02Duplicated = groupChildren.filter((c) =>
+    new RegExp(`path:\\s*'${c.path.slice(5)}'`).test(outsideBlock)
   )
   const m02Ok = m02Missing.length === 0 && m02Duplicated.length === 0
   assert(
@@ -12190,9 +12968,9 @@ function verifyMenuGroup() {
     m02Ok,
     m02Ok
       ? '7 条齐全且均为绝对路径'
-      : `缺=${m02Missing.map((c) => c.name).join(',') || '-'} 重复平铺=${m02Duplicated
-          .map((c) => c.name)
-          .join(',') || '-'}`
+      : `缺=${m02Missing.map((c) => c.name).join(',') || '-'} 重复平铺=${
+          m02Duplicated.map((c) => c.name).join(',') || '-'
+        }`
   )
 
   // M03 name + 权限码基线（verify-rbac.mjs 按 path 断言，本条补 name/权限码侧）
@@ -12231,9 +13009,8 @@ function verifyMenuGroup() {
   // M04 分组名与页面名不同名（防又出现两个「策略配置」）
   const m04GroupTitle = /title:\s*'策略配置'/.test(groupBlock)
   const m04PageTitle = /title:\s*'策略包版本'/.test(childrenBlock)
-  const m04NoDupTitle = !/title:\s*'策略配置',\s*\n\s*icon:\s*'vi-mdi:tune-variant',\s*\n\s*noCache/.test(
-    childrenBlock
-  )
+  const m04NoDupTitle =
+    !/title:\s*'策略配置',\s*\n\s*icon:\s*'vi-mdi:tune-variant',\s*\n\s*noCache/.test(childrenBlock)
   const m04Ok = m04GroupTitle && m04PageTitle && m04NoDupTitle
   assert(
     'M04 静态：分组名「策略配置」与页面名「策略包版本」不同名',
@@ -12252,7 +13029,8 @@ function verifyMenuGroup() {
     'ApsStrategyProfiles'
   ]
   const positions = orderKeys.map((k) => childrenBlock.indexOf(`name: '${k}'`))
-  const m05Ok = positions.every((p) => p >= 0) && positions.every((p, i) => i === 0 || p > positions[i - 1])
+  const m05Ok =
+    positions.every((p) => p >= 0) && positions.every((p, i) => i === 0 || p > positions[i - 1])
   assert(
     'M05 静态：组内顺序 = 配置顺序（规则与参数维护→批策略→明确→默认→缺失→对比→策略包版本）',
     m05Ok,
@@ -12278,7 +13056,7 @@ function verifyMenuGroup() {
     pathResolveSrc
   )
   assert(
-    "M07 静态：pathResolve 对绝对子路径（/aps/xxx）原样返回，不拼父路径（10-16 顶级分组引入）",
+    'M07 静态：pathResolve 对绝对子路径（/aps/xxx）原样返回，不拼父路径（10-16 顶级分组引入）',
     m07HasAbsoluteGuard,
     m07HasAbsoluteGuard
       ? '绝对子路径已短路返回'
@@ -12383,8 +13161,7 @@ function verifyMenuGroup() {
       }
     }
   }
-  const rbacBlock =
-    rbacIdx >= 0 && rbacEnd > rbacIdx ? routerSrc.slice(rbacIdx, rbacEnd) : ''
+  const rbacBlock = rbacIdx >= 0 && rbacEnd > rbacIdx ? routerSrc.slice(rbacIdx, rbacEnd) : ''
   const rbacChildren = rbacBlock.slice(rbacBlock.indexOf('children: ['))
 
   const m08 =
@@ -12397,7 +13174,7 @@ function verifyMenuGroup() {
     !apsChildrenBlock.includes('ApsRbac') &&
     rbacIdx > apsChildrenEnd
   assert(
-    "M08 静态：「角色与权限」是与 /aps 平级的顶级节点（Layout + redirect + 不在 /aps.children 内）",
+    'M08 静态：「角色与权限」是与 /aps 平级的顶级节点（Layout + redirect + 不在 /aps.children 内）',
     m08,
     m08
       ? '已是顶级平级节点'
@@ -12415,8 +13192,7 @@ function verifyMenuGroup() {
   const rbacFlat = rbacChildren.replace(/\s+/g, '')
   const m09Missing = rbacChildrenBaseline.filter(
     (c) =>
-      !rbacFlat.includes(`path:'${c.path}',component:`) ||
-      !rbacFlat.includes(`name:'${c.name}'`)
+      !rbacFlat.includes(`path:'${c.path}',component:`) || !rbacFlat.includes(`name:'${c.name}'`)
   )
   const m09 =
     m09Missing.length === 0 &&
@@ -12440,8 +13216,7 @@ function verifyMenuGroup() {
 
   const rbacOrder = rbacChildrenBaseline.map((c) => rbacFlat.indexOf(`name:'${c.name}'`))
   const m10 =
-    rbacOrder.every((p) => p >= 0) &&
-    rbacOrder.every((p, i) => i === 0 || p > rbacOrder[i - 1])
+    rbacOrder.every((p) => p >= 0) && rbacOrder.every((p, i) => i === 0 || p > rbacOrder[i - 1])
   assert(
     'M10 静态：组内顺序 = 配置顺序（用户 → 角色 → 权限码 → 业务范围维护）',
     m10,
@@ -12489,7 +13264,9 @@ function verifyMenuGroup() {
   assert(
     'M12 静态：「策略配置」「角色与权限」两个父分组均未挂权限码（菜单不按权限过滤，越权由子路由守卫拦）',
     m12,
-    m12 ? '两个父分组均无权限码' : '父分组挂了权限码 ⇒ 无权限用户看不到菜单（现状是能看见、点进去才 403）'
+    m12
+      ? '两个父分组均无权限码'
+      : '父分组挂了权限码 ⇒ 无权限用户看不到菜单（现状是能看见、点进去才 403）'
   )
 
   /* ---- 三个**顶级**分组：需求与供给 / 排产执行 / 基础数据与日历（10-16 第二轮）----
@@ -12557,7 +13334,8 @@ function verifyMenuGroup() {
     const gi = routerSrc.indexOf(`path: '${spec.shell}',`)
     if (gi < 0) return null
     let b = gi
-    while (b >= 0 && routerSrc.slice(b, gi).trim().length > 240) b = routerSrc.lastIndexOf('{', b - 1)
+    while (b >= 0 && routerSrc.slice(b, gi).trim().length > 240)
+      b = routerSrc.lastIndexOf('{', b - 1)
     const cs = routerSrc.indexOf('children: [', b)
     if (cs < 0) return null
     let d = 0
@@ -12650,13 +13428,14 @@ function verifyMenuGroup() {
   ]
   const m16Direct = apsDirectBaseline.filter(
     (d) =>
-      !new RegExp(`path:\\s*'${d.path}',[\\s\\S]{0,200}?name:\\s*'${d.name}'`).test(apsChildrenArray)
+      !new RegExp(`path:\\s*'${d.path}',[\\s\\S]{0,200}?name:\\s*'${d.name}'`).test(
+        apsChildrenArray
+      )
   )
   const m16TopCount = countTopLevel(apsChildrenArray)
   const m16NoResultGroup =
     !routerSrc.includes('ApsGroupResult') && !/title:\s*'结果查看'/.test(routerSrc)
-  const m16 =
-    m16Direct.length === 0 && m16TopCount === apsDirectBaseline.length && m16NoResultGroup
+  const m16 = m16Direct.length === 0 && m16TopCount === apsDirectBaseline.length && m16NoResultGroup
   assert(
     'M16 静态：「APS 排产」下只剩 排产总览/甘特图/异常与原因解释/审计日志 4 个相对路径页；「结果查看」分组已撤销',
     m16,
@@ -12700,24 +13479,34 @@ function verifyMenuGroup() {
   const loginFormSrc = readSrc('views/Login/components/LoginForm.vue')
   const m19Bad = []
   // a) 常量本身
-  if (!/export const APS_HOME_PATH = '\/aps\/overview'/.test(constantsSrc)) m19Bad.push('constants 未定义 APS_HOME_PATH=/aps/overview')
+  if (!/export const APS_HOME_PATH = '\/aps\/overview'/.test(constantsSrc))
+    m19Bad.push('constants 未定义 APS_HOME_PATH=/aps/overview')
   // b) 常量不得在别处被重新定义
-  if ((routerIndexSrc + loginFormSrc).includes('APS_HOME_PATH =')) m19Bad.push('APS_HOME_PATH 被重复定义')
+  if ((routerIndexSrc + loginFormSrc).includes('APS_HOME_PATH ='))
+    m19Bad.push('APS_HOME_PATH 被重复定义')
   // c) 根路由 redirect 用常量，且不再是 /dashboard
   const rootSeg = routerIndexSrc.slice(
     routerIndexSrc.indexOf("path: '/',"),
-    routerIndexSrc.indexOf('name: \'Root\'')
+    routerIndexSrc.indexOf("name: 'Root'")
   )
-  if (!/redirect:\s*APS_HOME_PATH/.test(rootSeg)) m19Bad.push('router/index.ts 根路由 redirect 未用 APS_HOME_PATH')
+  if (!/redirect:\s*APS_HOME_PATH/.test(rootSeg))
+    m19Bad.push('router/index.ts 根路由 redirect 未用 APS_HOME_PATH')
   // 只查根记录：/dashboard 自身仍 redirect 到 /dashboard/analysis 是有意的（该页 hidden 但老链接需可直达）
-  if (/redirect:\s*'\/(dashboard|aps-demand|aps-execution|aps-master-data|strategy-config|rbac)/.test(rootSeg)) m19Bad.push('根路由 redirect 仍指向框架演示页/分组壳')
+  if (
+    /redirect:\s*'\/(dashboard|aps-demand|aps-execution|aps-master-data|strategy-config|rbac)/.test(
+      rootSeg
+    )
+  )
+    m19Bad.push('根路由 redirect 仍指向框架演示页/分组壳')
   // d) LoginForm 两处登录跳转都用常量，且不再用 addRouters[0]（那是 hidden 的 /dashboard）
   const loginPush = loginFormSrc.match(/push\(\{\s*path:\s*([^)]+?)\s*\}\)/g) || []
   if (loginPush.length !== 2) m19Bad.push(`LoginForm 登录跳转处数=${loginPush.length}(期望 2)`)
   loginPush.forEach((p, i) => {
-    if (!/redirect\.value\s*\|\|\s*APS_HOME_PATH/.test(p)) m19Bad.push(`LoginForm 第 ${i + 1} 处未用 APS_HOME_PATH`)
+    if (!/redirect\.value\s*\|\|\s*APS_HOME_PATH/.test(p))
+      m19Bad.push(`LoginForm 第 ${i + 1} 处未用 APS_HOME_PATH`)
   })
-  if (loginFormSrc.includes('addRouters[0]')) m19Bad.push('LoginForm 仍用 addRouters[0]（指向 hidden 的 /dashboard）')
+  if (loginFormSrc.includes('addRouters[0]'))
+    m19Bad.push('LoginForm 仍用 addRouters[0]（指向 hidden 的 /dashboard）')
   assert(
     'M19 静态：登录/根路径默认落地 = 排产总览 /aps/overview（constants 一处字面量，根路由与 LoginForm 两处跳转均引用）',
     m19Bad.length === 0,
@@ -12746,10 +13535,12 @@ function verifyMenuGroup() {
     if (loginFormSrc.includes(`login.${k}`)) m20Bad.push(`LoginForm 仍有${cn}`)
     if (new RegExp(`\\b${k}:`).test(zhLoginSrc)) m20Bad.push(`locales 仍有 login.${k} 死键`)
   })
-  if (/vi-ant-design:(github|wechat|alipay|weibo)/.test(loginFormSrc)) m20Bad.push('LoginForm 仍有第三方登录图标')
+  if (/vi-ant-design:(github|wechat|alipay|weibo)/.test(loginFormSrc))
+    m20Bad.push('LoginForm 仍有第三方登录图标')
   // d) 注册链路整体下线（组件删了，Login.vue 不得再引）
   if (existsSync(loginFormFile)) m20Bad.push('RegisterForm.vue 仍存在（应为不可达死代码）')
-  if (/RegisterForm|to-register|toRegister|isLogin/.test(loginVueSrc)) m20Bad.push('Login.vue 仍挂注册表单/切换态')
+  if (/RegisterForm|to-register|toRegister|isLogin/.test(loginVueSrc))
+    m20Bad.push('Login.vue 仍挂注册表单/切换态')
   assert(
     'M20 静态：登录页欢迎语=「欢迎使用APS系统」、副标题已去；忘记密码/注册/其它登录方式（含第三方图标）与 RegisterForm 组件均已下线',
     m20Bad.length === 0,
@@ -12771,7 +13562,9 @@ function verifyMenuGroup() {
   }
   const initThemeSeg = appStoreSrc.slice(appStoreSrc.indexOf('initTheme()'))
   if (!/setMenuTheme\(MENU_BG_COLOR\)/.test(initThemeSeg)) {
-    m21Bad.push('initTheme() 未调用 setMenuTheme(MENU_BG_COLOR)，localStorage 残留的浅色菜单底色会复活')
+    m21Bad.push(
+      'initTheme() 未调用 setMenuTheme(MENU_BG_COLOR)，localStorage 残留的浅色菜单底色会复活'
+    )
   }
   assert(
     'M21 静态：菜单底色固定深色 #001529，initTheme() 强制重置（不受 localStorage 残留主题影响）',
@@ -12848,7 +13641,9 @@ async function verifyCandidate(token) {
   assert(
     'CD04 静态：页面模板不再渲染后端不提供的区块',
     viewGhosts.length === 0,
-    viewGhosts.length ? `页面仍在渲染：${viewGhosts.join(', ')}` : '使用说明/订单表/根因/共享资源/切片 5 块均已移除'
+    viewGhosts.length
+      ? `页面仍在渲染：${viewGhosts.join(', ')}`
+      : '使用说明/订单表/根因/共享资源/切片 5 块均已移除'
   )
 
   // CD05 mock 桩整体删除（VITE_USE_MOCK 四处皆 false，桩只会造成假绿）
@@ -12868,20 +13663,27 @@ async function verifyCandidate(token) {
   )
 
   // CD06 写端点只回 message + 服务端时间，页面不得自造操作者/时间
-    const storeCode = stripComments(storeSrc)
-  const ackGhosts = ['lastConfirmResult', 'lastActivateResult', 'confirmedAt', 'activatedBy', 'actor']
-    .filter((f) => new RegExp(`\\b${f}\\b`).test(viewCode + storeCode))
+  const storeCode = stripComments(storeSrc)
+  const ackGhosts = [
+    'lastConfirmResult',
+    'lastActivateResult',
+    'confirmedAt',
+    'activatedBy',
+    'actor'
+  ].filter((f) => new RegExp(`\\b${f}\\b`).test(viewCode + storeCode))
   assert(
     'CD06 静态：确认/采用回执只展示后端给的 message + 服务端时间，不自造 actor/时间',
     ackGhosts.length === 0,
-    ackGhosts.length ? `仍有前端自造字段：${ackGhosts.join(', ')}` : '后端 data=null，页面只展示 message'
+    ackGhosts.length
+      ? `仍有前端自造字段：${ackGhosts.join(', ')}`
+      : '后端 data=null，页面只展示 message'
   )
 
   // CD07 estimatedOnlyCount 后端返 null，页面必须显示 '-' 而不是 0
   assert(
     "CD07 静态：仅估算订单后端返 null 时显示 '-'，不按 0 处理",
     /estimatedOnlyCount \?\? '-'/.test(viewCode),
-    "null 被当成 0 展示会把「后端未对齐」伪装成「确实为 0」"
+    'null 被当成 0 展示会把「后端未对齐」伪装成「确实为 0」'
   )
 
   // CD08 canActivate 一律取后端值，页面不得自行按 runType 推断
@@ -12978,7 +13780,9 @@ async function verifyCandidate(token) {
     'changedResourceCount'
   ]
   const cd12Ok =
-    cd12Fields.every((f) => new RegExp(`${f}\\?:\\s*(string|number)\\s*\\|\\s*null`).test(typeSrc)) &&
+    cd12Fields.every((f) =>
+      new RegExp(`${f}\\?:\\s*(string|number)\\s*\\|\\s*null`).test(typeSrc)
+    ) &&
     /baseVersionCode\?:\s*string\s*\|\s*null/.test(typeSrc) &&
     /scopeAvailable:\s*boolean/.test(typeSrc) &&
     /mtS_InstructionNo:\s*string\s*\|\s*null/.test(typeSrc)
@@ -13039,7 +13843,10 @@ async function verifyOverview(token) {
    *  否则文件头「已撤 PlanOverviewDto」「已删仅估算订单」这类**说明性注释**会被误判成残留代码
    *  （本组 OV06 / OV08 首次运行即踩此坑）。 */
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
   log('\n[OV] 排产总览 — 真实端点对接 + 词表收敛（overview — 2026-10-16 5号位 R1 函）')
 
   // ---- 取一个真实 planVersionId（dev 可能无 ACTIVE，用 schedule/versions 兜底）----
@@ -13060,7 +13867,10 @@ async function verifyOverview(token) {
   // OV02 order-query/summary 用真实 planVersionId 调，且 planVersionId 回填（§五 R5 已修）
   const someId = versionRows[0]?.id
   if (!someId) {
-    skip('OV02 动态', 'dev 无任何 PlanVersion（/api/schedule/versions 返空），无法验证订单摘要入参回填')
+    skip(
+      'OV02 动态',
+      'dev 无任何 PlanVersion（/api/schedule/versions 返空），无法验证订单摘要入参回填'
+    )
   } else {
     const sum = await call('GET', `/api/order-query/summary?planVersionId=${someId}`, { token })
     const d = sum.json?.data
@@ -13074,14 +13884,20 @@ async function verifyOverview(token) {
     assert(
       `OV02 动态：/api/order-query/summary?planVersionId=${someId} 回填该 id 且 5 个计数字段齐全（R5）`,
       !!ok,
-      ok ? `planVersionId=${d.planVersionId} total=${d.totalCount}` : `code=${sum.code} data=${JSON.stringify(d)}`
+      ok
+        ? `planVersionId=${d.planVersionId} total=${d.totalCount}`
+        : `code=${sum.code} data=${JSON.stringify(d)}`
     )
   }
 
   // OV03 resource-bottleneck 可达；有行时核对字段名（后端可能省 unavailableWindows/utilizationRate，前端已容缺）
-  const res = await call('GET', `/api/overview/resource-bottleneck?planVersionId=${someId ?? 1}&topN=5`, {
-    token
-  })
+  const res = await call(
+    'GET',
+    `/api/overview/resource-bottleneck?planVersionId=${someId ?? 1}&topN=5`,
+    {
+      token
+    }
+  )
   const resRows = res.json?.data ?? []
   const ov03Fields = ['resourceId', 'resourceCode', 'resourceName', 'isBottleneck']
   const ov03Ok =
@@ -13099,11 +13915,14 @@ async function verifyOverview(token) {
   // OV04 candidate-summary 形状
   const cand = await call('GET', '/api/overview/candidate-summary', { token })
   const cd = cand.json?.data
-  const ov04Ok = cand.code === 200 && cd && typeof cd.pendingCount === 'number' && Array.isArray(cd.candidates)
+  const ov04Ok =
+    cand.code === 200 && cd && typeof cd.pendingCount === 'number' && Array.isArray(cd.candidates)
   assert(
     'OV04 动态：/api/overview/candidate-summary 返回 { pendingCount:number, candidates:[] }',
     !!ov04Ok,
-    ov04Ok ? `pendingCount=${cd.pendingCount} candidates=${cd.candidates.length}` : `code=${cand.code} data=${JSON.stringify(cd)}`
+    ov04Ok
+      ? `pendingCount=${cd.pendingCount} candidates=${cd.candidates.length}`
+      : `code=${cand.code} data=${JSON.stringify(cd)}`
   )
 
   // OV05 domain-status 路由存在（§7.1：走 5号位 /api/domain-status/{runId}）
@@ -13115,7 +13934,10 @@ async function verifyOverview(token) {
   //  {code, message, timestamp}；路由压根不存在时 ASP.NET 回的是**空 body 的 404**。
   const runId = versionRows.find((v) => v.sourceScheduleRunId)?.sourceScheduleRunId
   if (!runId) {
-    skip('OV05 动态', 'dev 无带 SourceScheduleRunId 的 PlanVersion，无法验证 /api/domain-status/{runId}')
+    skip(
+      'OV05 动态',
+      'dev 无带 SourceScheduleRunId 的 PlanVersion，无法验证 /api/domain-status/{runId}'
+    )
   } else {
     const ds = await call('GET', `/api/domain-status/${runId}`, { token })
     const enveloped = typeof ds.json?.code === 'number' && Boolean(ds.json?.message)
@@ -13145,9 +13967,12 @@ async function verifyOverview(token) {
 
   // OV07 静态：api/overview.ts 接 4 个真实端点，且不再有 mockOverview 兜底
   const ovApi = stripComments(readSrc('api/aps-v1/overview.ts'))
-  const ov07Miss = ['/api/overview/active-plan', '/api/overview/resource-bottleneck', '/api/overview/candidate-summary', '/api/domain-status/'].filter(
-    (u) => !ovApi.includes(u)
-  )
+  const ov07Miss = [
+    '/api/overview/active-plan',
+    '/api/overview/resource-bottleneck',
+    '/api/overview/candidate-summary',
+    '/api/domain-status/'
+  ].filter((u) => !ovApi.includes(u))
   const ov07Mock = /mockOverview|APS_USE_MOCK/.test(ovApi)
   assert(
     'OV07 静态：api/aps-v1/overview.ts 接 4 个真实端点，且无 mockOverview / APS_USE_MOCK 兜底',
@@ -13170,10 +13995,7 @@ async function verifyOverview(token) {
   )
 
   // OV09 静态：全仓已无 Computed / ComputeFailed 死分支（§九 词表收敛）
-  const ov09Files = [
-    'api/aps-v1/types/common.ts',
-    'store/modules/aps/schedule.ts'
-  ]
+  const ov09Files = ['api/aps-v1/types/common.ts', 'store/modules/aps/schedule.ts']
   const ov09Bad = ov09Files.filter((f) => {
     const s = readSrc(f)
     return /'Computed'|'ComputeFailed'|Computed:\s*'|ComputeFailed:/.test(s)
@@ -13203,7 +14025,9 @@ async function verifyOverview(token) {
     'store/modules/aps/overview.ts',
     'views/Aps/Overview.vue'
   ]
-  const ov11Bad = ov11Files.filter((f) => /overview\/task-summary|OverviewTaskSummaryDto/.test(readSrc(f)))
+  const ov11Bad = ov11Files.filter((f) =>
+    /overview\/task-summary|OverviewTaskSummaryDto/.test(readSrc(f))
+  )
   assert(
     'OV11 静态：/api/overview/task-summary 已下线（5号位 2026-10-16 删除 OverviewTaskSummaryDto + 端点），前端无残留调用/类型',
     ov11Bad.length === 0,
@@ -13308,7 +14132,8 @@ async function verifyOverview(token) {
   const ov17Push = /router\.push\(\{\s*path:\s*'\/aps\/candidate'\s*\}\)/.test(ovScript)
   //   ⚠️ 权限码判据必须带引号锚定：`aps.candidate.confirm` 是 `aps.candidate.confirmX` 的前缀，
   //   不加引号时「改错权限码」照样能过（自证已踩：第一次写太松 ⇒ STILL-GREEN）
-  const ov17Perm = /has\('aps\.candidate\.confirm'\)/.test(ovScript) && /canConfirmCandidate/.test(ovTpl)
+  const ov17Perm =
+    /has\('aps\.candidate\.confirm'\)/.test(ovScript) && /canConfirmCandidate/.test(ovTpl)
   const ov17Click = /@click="goCandidate"/.test(ovTpl)
   const ov17Zero = /pendingCandidateCount === 0/.test(ovTpl)
   const ov17NoDead = !/class="candidate-sub"[^>]*>\s*去「候选版本确认」页处理/.test(ovTpl)
@@ -13334,9 +14159,13 @@ async function verifyOverview(token) {
   if (!ov19Primary?.planVersionId) {
     skip('OV19 动态', 'dev 无 ACTIVE 版本，无法比对订单数两处口径')
   } else {
-    const s19 = await call('GET', `/api/order-query/summary?planVersionId=${ov19Primary.planVersionId}`, {
-      token
-    })
+    const s19 = await call(
+      'GET',
+      `/api/order-query/summary?planVersionId=${ov19Primary.planVersionId}`,
+      {
+        token
+      }
+    )
     const live = s19.json?.data?.totalCount
     const col = ov19Primary.totalOrders
     if (typeof live === 'number' && typeof col === 'number' && live === col) {
@@ -13409,7 +14238,9 @@ async function verifyOverview(token) {
   // OV22 静态：切版本只重取受版本影响的三块（生效版本列表与候选数不动）
   const ov22Sel = ovSliceFn(ovStoreSrc, 'async function selectVersion(')
   const ov22Three =
-    /loadOrderSummary/.test(ov22Sel) && /loadResources/.test(ov22Sel) && /loadDomainStatus/.test(ov22Sel)
+    /loadOrderSummary/.test(ov22Sel) &&
+    /loadResources/.test(ov22Sel) &&
+    /loadDomainStatus/.test(ov22Sel)
   const ov22NoCand = !/loadCandidate/.test(ov22Sel)
   const ov22NoReloadPlan = !/getActivePlans/.test(ov22Sel)
   const ov22ClearErr = /errors\.value\s*=\s*errors\.value\.filter/.test(ov22Sel)
@@ -13424,9 +14255,13 @@ async function verifyOverview(token) {
   if (!ov23Alt?.planVersionId) {
     skip('OV23 动态', 'dev 只有 1 个生效版本，无法验证切换目标可达')
   } else {
-    const s23 = await call('GET', `/api/order-query/summary?planVersionId=${ov23Alt.planVersionId}`, {
-      token
-    })
+    const s23 = await call(
+      'GET',
+      `/api/order-query/summary?planVersionId=${ov23Alt.planVersionId}`,
+      {
+        token
+      }
+    )
     const r23 = await call(
       'GET',
       `/api/overview/resource-bottleneck?planVersionId=${ov23Alt.planVersionId}&topN=10`,
@@ -13463,7 +14298,10 @@ async function verifyOverview(token) {
 async function verifyRun(token) {
   // 去掉注释后再做「是否仍含 X」断言，否则文件头的说明性注释会被误判成残留代码
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
   log('\n[RUN] 运行与下发 — 三数据面对接 + 冻结 07 §4.5 词表 + MES 区块下线（run — 2026-10-16）')
 
   const runFiles = {
@@ -13494,7 +14332,7 @@ async function verifyRun(token) {
     !/'PENDING'|'SUCCESS'/.test(code.types) &&
     /COMPLETED:\s*'已完成'/.test(code.store)
   assert(
-    "RUN02 静态：Run 状态词表 = 冻结 07 §4.5 四值 RUNNING/COMPLETED/PARTIAL_SUCCESS/FAILED，无自拟 PENDING/SUCCESS",
+    'RUN02 静态：Run 状态词表 = 冻结 07 §4.5 四值 RUNNING/COMPLETED/PARTIAL_SUCCESS/FAILED，无自拟 PENDING/SUCCESS',
     run02Ok,
     run02Ok ? 'types 四值齐全 + store 含 COMPLETED 中文' : '词表被改回自拟值或缺 COMPLETED'
   )
@@ -13552,11 +14390,15 @@ async function verifyRun(token) {
   const rows = Array.isArray(runs.json?.data) ? runs.json.data : []
   const need = ['id', 'runType', 'status', 'dataCutoffTime', 'startedAt']
   const run07Ok =
-    runs.code === 200 && Array.isArray(runs.json?.data) && (rows.length === 0 || need.every((k) => k in rows[0]))
+    runs.code === 200 &&
+    Array.isArray(runs.json?.data) &&
+    (rows.length === 0 || need.every((k) => k in rows[0]))
   assert(
     'RUN07 动态：GET /api/governance/runs 返裸数组，元素含 id/runType/status/dataCutoffTime/startedAt',
     run07Ok,
-    run07Ok ? `code=200 rows=${rows.length}` : `code=${runs.code} 首行=${JSON.stringify(rows[0] ?? null).slice(0, 160)}`
+    run07Ok
+      ? `code=200 rows=${rows.length}`
+      : `code=${runs.code} 首行=${JSON.stringify(rows[0] ?? null).slice(0, 160)}`
   )
 
   // RUN08 动态：状态取值域 ⊆ 冻结四值（探出后端是否跑出词表外的值）
@@ -13631,10 +14473,10 @@ async function verifyRun(token) {
   //    把 store 的缺字段放行改成隐藏 → 任一条转红
   const runViewRaw = readSrc('views/Aps/Run.vue')
   const runStoreRawSrc = readSrc('store/modules/aps/run.ts')
-  const runStoreCode = runStoreRawSrc
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '')
-  const rc14Db1 = /:disabled="!canRecoverRun \|\| !row\.expectedDomainKeys\?\.length"/.test(runViewRaw)
+  const runStoreCode = runStoreRawSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const rc14Db1 = /:disabled="!canRecoverRun \|\| !row\.expectedDomainKeys\?\.length"/.test(
+    runViewRaw
+  )
   const rc14Db2 = runViewRaw.includes('这条记录没有登记排程域，暂不能恢复')
   // ⚠️ 2026-11-17 更正归因：这条原判据（「缺字段放行」= store 里有一处按 expectedDomainKeys
   //    放行可见性的前端过滤）**在本轮改动之前就已经是红的** —— 11-12「前端不再自判范围」
@@ -13692,8 +14534,9 @@ async function verifyRun(token) {
   const rc16StoreAction =
     /async function selectDomainRun\(run: RunListItem \| null\)/.test(runStoreSrc) &&
     /selectedDomainRun\.value = run/.test(runStoreSrc)
-  const rc16TargetResolve =
-    /const target = selectedDomainRun\.value \?\? latestRun\.value/.test(runStoreSrc)
+  const rc16TargetResolve = /const target = selectedDomainRun\.value \?\? latestRun\.value/.test(
+    runStoreSrc
+  )
   assert(
     'RUN16：点「最近排产记录」任意一行 ⇒ 拆解卡切到该批次（选中的优先于最近一次）',
     rc16RowClick && rc16HandlerCallsStore && rc16StoreAction && rc16TargetResolve,
@@ -13727,11 +14570,7 @@ async function verifyRun(token) {
   )
   assert(
     'RUN17：主视图域状态分布/失败警示恒跟最近一次批次，拆解卡用可切换那份（两份不得并一份）',
-    rc17LatestState &&
-      rc17HeroSummary &&
-      rc17HeroFailed &&
-      rc17HeroCount &&
-      rc17CardUsesCardState,
+    rc17LatestState && rc17HeroSummary && rc17HeroFailed && rc17HeroCount && rc17CardUsesCardState,
     `latest 状态=${rc17LatestState} 主视图分布=${rc17HeroSummary} 主视图失败警示=${rc17HeroFailed} 主视图域数=${rc17HeroCount} 卡片取卡片态=${rc17CardUsesCardState}`
   )
 
@@ -13743,8 +14582,7 @@ async function verifyRun(token) {
     /if \(target\.id === latestRun\.value\?\.id\)[\s\S]{0,200}?domainStatuses\.value = latestDomainStatuses\.value/.test(
       runStoreSrc
     )
-  const rc18DenomStillSplit =
-    /err\.code === 404 && !hasDenominator/.test(runStoreSrc)
+  const rc18DenomStillSplit = /err\.code === 404 && !hasDenominator/.test(runStoreSrc)
   assert(
     'RUN18：切批次按新批次重新取域状态（同端点换 runId），选中的就是最近一次时不重复请求；404 豁免仍按分母分流',
     rc18CardFetch && rc18ReuseLatest && rc18DenomStillSplit,
@@ -13804,7 +14642,9 @@ async function verifyRun(token) {
 
   // RUN22：全量列表单独存；拉列表**不重置**当前选中版本
   //  ⚠️ 必须切片函数体判定：否则「下一个函数里的 currentVersionId.value =」会被误吞进来（假红）
-  const rc22AllState = /const allVersions = ref<PlanVersionSummaryDto\[\]>\(\[\]\)/.test(schedStoreSrc)
+  const rc22AllState = /const allVersions = ref<PlanVersionSummaryDto\[\]>\(\[\]\)/.test(
+    schedStoreSrc
+  )
   const rc22LoadAll = /async function loadAllVersions\(take = 200\)/.test(schedStoreSrc)
   const rc22NoReset = !/currentVersionId\.value\s*=/.test(
     sliceBetween(schedStoreSrc, 'async function loadAllVersions', 'async function selectVersion')
@@ -13819,7 +14659,9 @@ async function verifyRun(token) {
 
   // RUN23：按来源排产批次分组 + 域中文名 + 分组下拉
   const rc23GroupByRun =
-    /sourceRunId/.test(explViewSrc) && /排产批次 #/.test(explViewRaw) && /无来源批次/.test(explViewRaw)
+    /sourceRunId/.test(explViewSrc) &&
+    /排产批次 #/.test(explViewRaw) &&
+    /无来源批次/.test(explViewRaw)
   const rc23DomainLabel = /domainLabel: domainLabelOf\(v\.domainKey\)/.test(explViewSrc)
   const rc23OptionGroup = /<ElOptionGroup/.test(explViewRaw)
   assert(
@@ -13857,7 +14699,8 @@ async function verifyRun(token) {
   const rc26ReadQuery = /route\.query\.planVersionId/.test(explViewSrc)
   const rc26AutoSelect = /scheduleStore\.setCurrentVersion\(incoming\)/.test(explViewSrc)
   const rc26Hoist =
-    /const pinned = incomingVersionId\.value/.test(explViewSrc) && /groups\.unshift\(g\)/.test(explViewSrc)
+    /const pinned = incomingVersionId\.value/.test(explViewSrc) &&
+    /groups\.unshift\(g\)/.test(explViewSrc)
   assert(
     'RUN26：解释页读 ?planVersionId= 自动选中该版本并把它的分组置顶（运行页直达不断链）',
     rc26UseRoute && rc26ReadQuery && rc26AutoSelect && rc26Hoist,
@@ -13904,8 +14747,7 @@ function verifyReasonCodeLabel() {
   const scheduleTypesSrc = readSrc('api/aps-v1/types/schedule.ts')
   // 页面源码里常以注释形式留「旧写法示例」（如 `REASON_CODE_LABELS[code] ?? code`），
   // 直接全文匹配会把注释误判成代码 ⇒ 先剥注释再判定。
-  const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   const pages = [
     ['Explanation.vue', stripComments(readSrc('views/Aps/Explanation.vue'))],
     ['Gantt.vue', stripComments(readSrc('views/Aps/Gantt.vue'))],
@@ -13993,7 +14835,10 @@ function verifyReasonCodeLabel() {
  *  纯静态断言，不登录、不打后端。 */
 function verifyGantt() {
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
   /** 按锚点切一段源码（判据要限定到具体函数体时用；见「静态断言写法」第 12/16 条） */
   const sliceFrom = (src, marker, len) => {
     const i = src.indexOf(marker)
@@ -14052,7 +14897,9 @@ function verifyGantt() {
   // GT03 甘特页不再维护平行码表：标签走全站唯一口径 `reasonLabelOf`
   //  （2026-10-31 起共享函数住在 types/explanation.ts，内部查冻结 REASON_CODE_LABELS +「待核对·」兜底）
   const gt03Ok =
-    /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types\/explanation'/.test(ganttVue) &&
+    /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types\/explanation'/.test(
+      ganttVue
+    ) &&
     /reasonLabelOf\(r\.reasonCode\)/.test(ganttCode) &&
     !/REASON_CODE_LABELS\s*\[/.test(ganttCode) &&
     !/const\s+DELAY_REASON_LABEL\s*:/.test(ganttCode)
@@ -14118,7 +14965,9 @@ function verifyGantt() {
   // GT07 甘特与 Explanation 必须共用同一份冻结码表，防止再次分叉
   //  （2026-10-31 起两页都调同一个 `reasonLabelOf`；共享函数内部查冻结 REASON_CODE_LABELS）
   const gt07Ok =
-    /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types\/explanation'/.test(ganttVue) &&
+    /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types\/explanation'/.test(
+      ganttVue
+    ) &&
     /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types\/explanation'/.test(
       explVue
     ) &&
@@ -14129,9 +14978,7 @@ function verifyGantt() {
   assert(
     'GT07 静态：甘特复用 Explanation 的冻结 15 码字典（单一码表，不分叉）',
     gt07Ok,
-    gt07Ok
-      ? "两页同调 types/explanation 的 reasonLabelOf，共享函数内查冻结 15 码"
-      : '码表引用断裂'
+    gt07Ok ? '两页同调 types/explanation 的 reasonLabelOf，共享函数内查冻结 15 码' : '码表引用断裂'
   )
 
   // GT08 受影响任务数取 impactedTaskIds（无窗口数据时整块隐藏），不固化 0
@@ -14141,7 +14988,9 @@ function verifyGantt() {
   assert(
     'GT08 静态：受影响任务数走 impactedTaskIds（无窗口数据时整块隐藏，不固化 0）',
     gt08Ok,
-    gt08Ok ? 'KPI 取 impactedTaskIds.length 且无硬编码 0' : 'KPI 未取 impactedTaskIds 或出现硬编码 0'
+    gt08Ok
+      ? 'KPI 取 impactedTaskIds.length 且无硬编码 0'
+      : 'KPI 未取 impactedTaskIds 或出现硬编码 0'
   )
 
   // GT09 SetupSource 必须是后端落库的 **4 态**（`SetupOptimizer.cs:60-72`，0号位 20260922）
@@ -14154,9 +15003,13 @@ function verifyGantt() {
     .split(',')
     .map((s) => s.replace(/['"\s]/g, ''))
     .filter(Boolean)
-  const gt09Expected = ['EXACT', 'DEFAULT', 'SETUP_RULE_MISSING_ZERO_FALLBACK', 'INITIAL_SETUP_STATE']
-  const gt09Ok =
-    setupVals.length === 4 && gt09Expected.every((v) => setupVals.includes(v))
+  const gt09Expected = [
+    'EXACT',
+    'DEFAULT',
+    'SETUP_RULE_MISSING_ZERO_FALLBACK',
+    'INITIAL_SETUP_STATE'
+  ]
+  const gt09Ok = setupVals.length === 4 && gt09Expected.every((v) => setupVals.includes(v))
   assert(
     'GT09 静态：SetupSource 是后端落库 4 态（无 SAME_PRODUCT / NONE / INITIAL 五个假值）',
     gt09Ok,
@@ -14172,7 +15025,11 @@ function verifyGantt() {
   assert(
     'GT10 静态：换型来源查表走降级函数（未知值原样显示，不裸索引 META）',
     gt10Ok,
-    gt10Ok ? 'setupSourceMetaOf 降级 + 模板无裸索引' : gt10Bad ? '模板仍裸查 SETUP_SOURCE_META[...]' : '降级函数缺失'
+    gt10Ok
+      ? 'setupSourceMetaOf 降级 + 模板无裸索引'
+      : gt10Bad
+        ? '模板仍裸查 SETUP_SOURCE_META[...]'
+        : '降级函数缺失'
   )
 
   // GT11 MES 资格未接入（后端 2026-10-17 由 bool+恒 false 改 bool?+null）⇒ 按「未接入」呈现，
@@ -14193,7 +15050,9 @@ function verifyGantt() {
   //   5号位 2026-10-17 回执 §六已补显式位 `versionExists`（GanttDataDto.cs:56，DTO 注释点名
   //   「替代 versionCode === '' 隐式契约」）⇒ 判据必须是显式位优先，versionCode 空串只作兜底。
   const gt12Kinds =
-    /type\s+EmptyKind\s*=\s*'scope-denied'\s*\|\s*'version-missing'\s*\|\s*'no-tasks'/.test(ganttCode) &&
+    /type\s+EmptyKind\s*=\s*'scope-denied'\s*\|\s*'version-missing'\s*\|\s*'no-tasks'/.test(
+      ganttCode
+    ) &&
     /d\.scopeDenied/.test(ganttCode) &&
     /d\.versionExists\s*===\s*false/.test(ganttCode) &&
     /versionExists\?:\s*boolean/.test(typesSrc)
@@ -14232,7 +15091,8 @@ function verifyGantt() {
   // GT15 R1 资源过滤入参必须是**重复键**：dev 实测逗号分隔 422、`resourceIds[]=1` 被静默忽略（返全量）
   const apiSrc = readSrc('api/aps-v1/schedule.ts')
   const gt15 =
-    /new URLSearchParams\(\)/.test(apiSrc) && /params\.append\('resourceIds'/.test(apiSrc) &&
+    /new URLSearchParams\(\)/.test(apiSrc) &&
+    /params\.append\('resourceIds'/.test(apiSrc) &&
     !/resourceIds\.join\(','\)/.test(apiSrc)
   assert(
     'GT15 静态：gantt resourceIds 用重复键传（逗号 422 / 中括号被静默忽略）',
@@ -14241,7 +15101,8 @@ function verifyGantt() {
   )
 
   // GT16 R5 延期但无任务级原因：如实说「系统未提供」，不谎称走了 DUE_DATE_RISK 兜底
-  const gt16 = /系统尚未提供任务级延期原因/.test(ganttVue) && !/仅 DUE_DATE_RISK 兜底/.test(ganttVue)
+  const gt16 =
+    /系统尚未提供任务级延期原因/.test(ganttVue) && !/仅 DUE_DATE_RISK 兜底/.test(ganttVue)
   assert(
     'GT16 静态：延期无根因时如实说明（不谎称 DUE_DATE_RISK 兜底）',
     gt16,
@@ -14253,7 +15114,9 @@ function verifyGantt() {
   //   「单位待确认 / 实测是分钟」这类过期结论，否则下一个人会照它重新怀疑一遍。
   //   同时锁「不拿它算甘特条长」：DHTMLX 的 duration 是库自身字段，两处口径不能分叉。
   const gt17Unit =
-    /单位：小时/.test(typesSrc) && !/单位待\s*5号位\s*确认/.test(typesSrc) && !/实测 v2 的值为\*\*分钟\*\*/.test(typesSrc)
+    /单位：小时/.test(typesSrc) &&
+    !/单位待\s*5号位\s*确认/.test(typesSrc) &&
+    !/实测 v2 的值为\*\*分钟\*\*/.test(typesSrc)
   const gt17NoBarCompute = /duration:\s*hoursBetween\(t\.plannedStartTime!/.test(ganttCode)
   assert(
     'GT17 静态：Duration 单位已按 R6 裁决记为小时（不再留「单位存疑」过期结论，且不用于算条长）',
@@ -14411,9 +15274,9 @@ function verifyGantt() {
    * 反向破坏：域分支取色改回 `DOMAIN_COLORS[...] ?? '#94a3b8'` ⇒ 转红。
    */
   const gt24HasFn = /function\s+domainColor\s*\(/.test(ganttViewCode)
-  const gt24PaletteBlock = (
-    ganttViewCode.match(/const\s+DOMAIN_PALETTE\s*=\s*\[[\s\S]*?\]/) || ['']
-  )[0]
+  const gt24PaletteBlock = (ganttViewCode.match(/const\s+DOMAIN_PALETTE\s*=\s*\[[\s\S]*?\]/) || [
+    ''
+  ])[0]
   const gt24PaletteSize = (gt24PaletteBlock.match(/#[0-9a-f]{6}/gi) || []).length
   const gt24Bar = /return\s+domainColor\(task\.domainKey\)/.test(ganttViewCode)
   const gt24Lane = /seen\.set\(t\.domainKey,\s*domainColor\(t\.domainKey\)\)/.test(ganttViewCode)
@@ -14421,12 +15284,7 @@ function verifyGantt() {
   const gt24NoGrayFallback = !/DOMAIN_COLORS\[[^\]]*\]\s*\?\?\s*'#94a3b8'/.test(ganttViewCode)
   assert(
     'GT24 静态：真实 Domain 取色走 domainColor（域字典顺序+调色板，不再灰回退）',
-    gt24HasFn &&
-      gt24PaletteSize >= 8 &&
-      gt24Bar &&
-      gt24Lane &&
-      gt24Chip &&
-      gt24NoGrayFallback,
+    gt24HasFn && gt24PaletteSize >= 8 && gt24Bar && gt24Lane && gt24Chip && gt24NoGrayFallback,
     `fn=${gt24HasFn} 调色板色数=${gt24PaletteSize} 条形=${gt24Bar} 域泳道=${gt24Lane} 域标签=${gt24Chip} 无灰回退=${gt24NoGrayFallback}`
   )
 
@@ -14479,7 +15337,11 @@ function verifyGantt() {
   const gt27DateGrid =
     /templates\.date_grid\s*=\s*\(date: Date\)\s*=>/.test(dhxWrapperCode) &&
     /date_grid[\s\S]{0,240}getHours\(\)[\s\S]{0,80}getMinutes\(\)/.test(dhxWrapperCode)
-  assert('GT27 静态：左表开始列显示到时分（yyyy-MM-dd HH:mm）', gt27DateGrid, `date_grid=${gt27DateGrid}`)
+  assert(
+    'GT27 静态：左表开始列显示到时分（yyyy-MM-dd HH:mm）',
+    gt27DateGrid,
+    `date_grid=${gt27DateGrid}`
+  )
 
   /* ===== GT28：泳道条 = 资源占用区间 + 16px 摘要条 =====
    * 旧实现：lane 条取第一条任务 start+duration（截图里 2142h 冒充资源负荷），
@@ -14519,9 +15381,10 @@ function verifyGantt() {
   const gt29NoRedMark =
     !/\.gantt_task_line\.dhx-task-warning\)\s*\{/.test(dhxWrapperCode) &&
     !/\.dhx-task-warning[^{]*\{[^}]*rgb\(239 68 68/.test(dhxWrapperCode)
-  const gt29NoRedEdge = !/\.dhx-task-warning \.gantt_task_content\)\s*\{[^}]*border-left:\s*3px solid/.test(
-    dhxWrapperCode
-  )
+  const gt29NoRedEdge =
+    !/\.dhx-task-warning \.gantt_task_content\)\s*\{[^}]*border-left:\s*3px solid/.test(
+      dhxWrapperCode
+    )
   assert(
     'GT29 静态：延期条不再画红刻度/红左缘（延期只由条内 +Nh 文字表达）',
     gt29NoRedMark && gt29NoRedEdge,
@@ -14577,9 +15440,9 @@ function verifyGantt() {
   assert(
     'GT31 静态：左表首列悬停显示完整文本（title + HTML 转义）',
     gt31CellTitle,
-    `列模板=${/name:\s*'text'[\s\S]{0,500}template:/.test(dhxWrapperCode)} 转义=${
-      /const escapeHtml/.test(dhxWrapperCode)
-    } title=${gt31TitleCount}`
+    `列模板=${/name:\s*'text'[\s\S]{0,500}template:/.test(dhxWrapperCode)} 转义=${/const escapeHtml/.test(
+      dhxWrapperCode
+    )} title=${gt31TitleCount}`
   )
 
   /* ===== GT32：工具栏不再有「刷新」按钮 =====
@@ -14691,9 +15554,9 @@ function verifyGantt() {
   assert(
     'GT36 静态：甘特页一律带时间窗加载（不再裸调整版本全量）',
     gt36AlwaysWindow,
-    `窗口函数=${/function currentGanttWindow/.test(ganttCode)} 带窗调用=${ganttWindowCalls} 无裸调=${
-      !/loadCurrent\(\s*\)/.test(ganttCode)
-    }`
+    `窗口函数=${/function currentGanttWindow/.test(ganttCode)} 带窗调用=${ganttWindowCalls} 无裸调=${!/loadCurrent\(\s*\)/.test(
+      ganttCode
+    )}`
   )
 
   const schedStoreSrc2 = readSrc('store/modules/aps/schedule.ts')
@@ -14745,13 +15608,14 @@ function verifyGantt() {
   assert(
     'GT39 静态：加载量明示（已加载/共 N 条）+ 窗口空态与版本空态分开',
     gt39LoadMeter,
-    `已加载量提示=${/已加载前 \{\{ stats\.total \}\}/.test(ganttVue)} 窗口空态=${
-      /'window-empty'/.test(ganttCode)
-    }`
+    `已加载量提示=${/已加载前 \{\{ stats\.total \}\}/.test(ganttVue)} 窗口空态=${/'window-empty'/.test(
+      ganttCode
+    )}`
   )
 
-  const gt40AbortOnLeave =
-    /onBeforeUnmount\(\(\) => \{[\s\S]{0,500}?cancelGanttLoad\(\)/.test(ganttCode)
+  const gt40AbortOnLeave = /onBeforeUnmount\(\(\) => \{[\s\S]{0,500}?cancelGanttLoad\(\)/.test(
+    ganttCode
+  )
   assert(
     'GT40 静态：离开甘特页取消在飞请求（前端放弃后端不再白算）',
     gt40AbortOnLeave,
@@ -14782,11 +15646,11 @@ function verifyGantt() {
   assert(
     'GT41 静态：游标追加下一页（追加不替换 + taskId 去重 + 窗口变了就丢弃）',
     gt41CursorAppend,
-    `loadMore=${/async function loadMore/.test(schedStoreCode3)} 追加=${
-      /tasks: \[\.\.\.d\.tasks, \.\.\.newTasks\]/.test(schedStoreCode3)
-    } 去重=${/seenTasks = new Set/.test(schedStoreCode3)} 丢弃=${
-      /loadedKey !== key/.test(schedStoreCode3)
-    }`
+    `loadMore=${/async function loadMore/.test(schedStoreCode3)} 追加=${/tasks: \[\.\.\.d\.tasks, \.\.\.newTasks\]/.test(
+      schedStoreCode3
+    )} 去重=${/seenTasks = new Set/.test(schedStoreCode3)} 丢弃=${/loadedKey !== key/.test(
+      schedStoreCode3
+    )}`
   )
 
   const schedApiCode = stripComments(readSrc('api/aps-v1/schedule.ts'))
@@ -14798,9 +15662,9 @@ function verifyGantt() {
   assert(
     'GT42 静态：游标三参成套下发（afterResourceId/afterStartAt/afterTaskId）',
     gt42CursorParams,
-    `afterResourceId=${/afterResourceId/.test(schedApiCode)} afterStartAt=${
-      /afterStartAt/.test(schedApiCode)
-    } afterTaskId=${/afterTaskId/.test(schedApiCode)}`
+    `afterResourceId=${/afterResourceId/.test(schedApiCode)} afterStartAt=${/afterStartAt/.test(
+      schedApiCode
+    )} afterTaskId=${/afterTaskId/.test(schedApiCode)}`
   )
 
   const gt43LoadMoreUi =
@@ -14812,9 +15676,9 @@ function verifyGantt() {
   assert(
     'GT43 静态：滑到底自动加载更多 + 顶部可手动点「加载更多」+ 已加载/共 N 条明示',
     gt43LoadMoreUi,
-    `滚动触发=${/@near-bottom/.test(ganttVue)} 手动入口=${
-      /加载更多/.test(ganttVue)
-    } 明示=${/向下滚动继续加载/.test(ganttVue)}`
+    `滚动触发=${/@near-bottom/.test(ganttVue)} 手动入口=${/加载更多/.test(
+      ganttVue
+    )} 明示=${/向下滚动继续加载/.test(ganttVue)}`
   )
 
   const dhxCode = stripComments(readSrc('components/DhxGantt/src/DhxGantt.vue'))
@@ -14828,9 +15692,9 @@ function verifyGantt() {
   assert(
     'GT44 静态：甘特纵向滚到底抛 nearBottom + 追加后保持滚动位置（否则滑不回底部）',
     gt44ScrollLoad,
-    `事件=${/emits\('nearBottom'\)/.test(dhxCode)} 滚动容器=${
-      /gantt_ver_scroll/.test(dhxCode)
-    } 保位=${/scrollTop = prevScrollTop/.test(dhxCode)}`
+    `事件=${/emits\('nearBottom'\)/.test(dhxCode)} 滚动容器=${/gantt_ver_scroll/.test(
+      dhxCode
+    )} 保位=${/scrollTop = prevScrollTop/.test(dhxCode)}`
   )
 
   const gt45CancelAppend =
@@ -14840,9 +15704,9 @@ function verifyGantt() {
   assert(
     'GT45 静态：追加请求可被换窗/重载/离页中止（旧页数据不回灌）',
     gt45CancelAppend,
-    `中止=${/moreCtrl\.abort\(\)/.test(schedStoreCode3)} 清理=${
-      /moreCtrl = null/.test(schedStoreCode3)
-    }`
+    `中止=${/moreCtrl\.abort\(\)/.test(schedStoreCode3)} 清理=${/moreCtrl = null/.test(
+      schedStoreCode3
+    )}`
   )
 
   /* ===== GT46–GT50：甘特第 2 步 · 负荷带聚合端点（2026-10-30 接 5号位 r13972）====
@@ -14904,9 +15768,9 @@ function verifyGantt() {
       bucketsIface !== '' ? '有' : '缺'
     } rowIface=${bucketRowIface !== '' ? '有' : '缺'} bucketWidth=${/bucketWidth\?:/.test(
       bucketsIface
-    )} bucketStart可选=${/bucketStart\?:/.test(bucketRowIface)} totalTasks可选=${
-      /totalTasks\?:/.test(bucketsIface)
-    }`
+    )} bucketStart可选=${/bucketStart\?:/.test(bucketRowIface)} totalTasks可选=${/totalTasks\?:/.test(
+      bucketsIface
+    )}`
   )
 
   // api 层：函数体切片（getGanttBuckets 之后的第一个 '\n  }'）
@@ -14950,8 +15814,7 @@ function verifyGantt() {
       ? schedStoreCode3.slice(fbIdx, schedStoreCode3.indexOf('function cancelBucketsLoad'))
       : ''
   const cblIdx = schedStoreCode3.indexOf('function cancelBucketsLoad')
-  const cblBody =
-    cblIdx >= 0 ? schedStoreCode3.slice(cblIdx, cblIdx + 600) : ''
+  const cblBody = cblIdx >= 0 ? schedStoreCode3.slice(cblIdx, cblIdx + 600) : ''
   const gt48BucketStore =
     lbIdx >= 0 &&
     fbIdx >= 0 &&
@@ -15014,8 +15877,8 @@ function verifyGantt() {
       schedStoreCode3
     )} 未排桶单列=${/unscheduledBucketRows = computed/.test(
       schedStoreCode3
-    )} 未按from裁=${!/bucketStart\s*>=/.test(schedStoreCode3)} 未按domainKey分组=${!(
-      /map\.(get|set)\(.*domainKey/.test(schedStoreCode3)
+    )} 未按from裁=${!/bucketStart\s*>=/.test(schedStoreCode3)} 未按domainKey分组=${!/map\.(get|set)\(.*domainKey/.test(
+      schedStoreCode3
     )}`
   )
 
@@ -15066,9 +15929,9 @@ function verifyGantt() {
       rlbBody
     )} 按laneId建表=${/map\.set\(band\.laneId/.test(
       dhxCode
-    )} addTaskLayer=${/addTaskLayer/.test(dhxCode)} 不挡交互=${
-      /pointer-events: none/.test(dhxCode)
-    }`
+    )} addTaskLayer=${/addTaskLayer/.test(dhxCode)} 不挡交互=${/pointer-events: none/.test(
+      dhxCode
+    )}`
   )
 
   // 负荷带计算体（精确切片到该 computed 的收尾 `})`）
@@ -15092,11 +15955,11 @@ function verifyGantt() {
   assert(
     'GT52 静态：页面把桶派生为 loadBands 并接线到 <DhxGantt>（切版本/切窗口都重取桶）',
     gt52PageWiring,
-    `接线=${/:load-bands="loadBands"/.test(ganttVue)} 派生=${
-      /const loadBands = computed/.test(lbPageBody)
-    } 源=${/scheduleStore\.bucketGroups/.test(lbPageBody)} 桶起点=${
-      /start: row\.bucketStart/.test(lbPageBody)
-    } 取数点=${loadBandsCalls}处`
+    `接线=${/:load-bands="loadBands"/.test(ganttVue)} 派生=${/const loadBands = computed/.test(
+      lbPageBody
+    )} 源=${/scheduleStore\.bucketGroups/.test(lbPageBody)} 桶起点=${/start: row\.bucketStart/.test(
+      lbPageBody
+    )} 取数点=${loadBandsCalls}处`
   )
 
   // GT53 无设备任务按**生产部门**拆人工泳道（2026-11-06 重写）
@@ -15128,9 +15991,9 @@ function verifyGantt() {
       ganttCode
     )} 泳道id=${/return `lane-manual-\$\{t\.productionDepartmentId \?\? 0\}`/.test(
       ganttCode
-    )} 建行=${/id: `lane-manual-\$\{deptId\}`/.test(ganttCode)} 标签=${
-      /label: laneLabel\('人工', v\.factory, v\.dept\)/.test(ganttCode)
-    } 兜底=${/if \(hasTrueUnassigned\) \{/.test(
+    )} 建行=${/id: `lane-manual-\$\{deptId\}`/.test(ganttCode)} 标签=${/label: laneLabel\('人工', v\.factory, v\.dept\)/.test(
+      ganttCode
+    )} 兜底=${/if \(hasTrueUnassigned\) \{/.test(
       ganttCode
     )} 任务归组=${/return isLaborTask\(task\) \? laborLaneId\(task\) : UNASSIGNED_LANE_ID/.test(
       ganttCode
@@ -15174,9 +16037,7 @@ function verifyGantt() {
       ganttCode
     )} 源=${/scheduleStore\.unscheduledBucketRows/.test(
       ganttCode
-    )} KPI=${/未排期/.test(ganttVue)} 条件=${/v-if="unscheduledLoad\.count > 0"/.test(
-      ganttVue
-    )}`
+    )} KPI=${/未排期/.test(ganttVue)} 条件=${/v-if="unscheduledLoad\.count > 0"/.test(ganttVue)}`
   )
 
   // GT56 桶宽按实际生效值画 + 不裁首桶（切片 loadBands 计算体，防同名绕过）
@@ -15210,9 +16071,9 @@ function verifyGantt() {
   assert(
     'GT57 静态：负荷带只在「按资源」视图显示（桶是资源级聚合，其余维度不硬凑）',
     gt57ResourceOnly,
-    `门控=${/groupBy\.value === 'resource'/.test(ganttCode)} 空图=${
-      /if \(!loadBandVisible\.value\) return \[\]/.test(ganttCode)
-    }`
+    `门控=${/groupBy\.value === 'resource'/.test(ganttCode)} 空图=${/if \(!loadBandVisible\.value\) return \[\]/.test(
+      ganttCode
+    )}`
   )
 
   /* ===== GT58–GT63：甘特根因区 · 后端 r13982 形状适配（2026-10-31）=====
@@ -15359,8 +16220,7 @@ function verifyGantt() {
 
   // GT65 类型位保留（对齐后端 DTO 预留位），但注释必须写明「永久缺键 + 撤除理由」
   const gt65TypeKept = /lockMarker\?:\s*TaskLockMarker/.test(typesSrc)
-  const gt65TypeComment =
-    /永久缺键/.test(typesSrc) && /ScheduleExplanationFact/.test(typesSrc)
+  const gt65TypeComment = /永久缺键/.test(typesSrc) && /ScheduleExplanationFact/.test(typesSrc)
   assert(
     'GT65 静态：types/schedule.ts 保留 lockMarker 类型位（对齐后端预留位）且注明永久缺键与撤除理由',
     gt65TypeKept && gt65TypeComment,
@@ -15377,9 +16237,7 @@ function verifyGantt() {
   const gt66ResEnd =
     gt66ResIdx >= 0 ? ganttCode.indexOf('return [...rows, ...laborRows]', gt66ResIdx) : -1
   const gt66ResourceBranch =
-    gt66ResIdx >= 0 && gt66ResEnd > gt66ResIdx
-      ? ganttCode.slice(gt66ResIdx, gt66ResEnd + 220)
-      : ''
+    gt66ResIdx >= 0 && gt66ResEnd > gt66ResIdx ? ganttCode.slice(gt66ResIdx, gt66ResEnd + 220) : ''
   const gt66FirstSeen =
     /const firstSeenOrder = new Map<string, number>\(\)/.test(gt66ResourceBranch) &&
     /data\.tasks\.forEach\(\(t: GanttTaskDto, i: number\) => \{/.test(gt66ResourceBranch) &&
@@ -15427,13 +16285,11 @@ function verifyGantt() {
       ganttCode
     )} computed=${/const versionGroups = computed/.test(
       ganttCode
-    )} 用displayedVersions=${/displayedVersions\.value/.test(
-      ganttCode
-    )} 两组标签=${/label: '常用版本'/.test(ganttCode) && /label: '其他版本'/.test(
-      ganttCode
-    )} 其余组真取全量=${/items: rest/.test(ganttCode) && /filter\(\(v\) => !pinnedIds\.has\(v\.id\)\)/.test(
-      ganttCode
-    )} 无平铺=${!/v-for="v in versions"/.test(ganttCode)}`
+    )} 用displayedVersions=${/displayedVersions\.value/.test(ganttCode)} 两组标签=${
+      /label: '常用版本'/.test(ganttCode) && /label: '其他版本'/.test(ganttCode)
+    } 其余组真取全量=${
+      /items: rest/.test(ganttCode) && /filter\(\(v\) => !pinnedIds\.has\(v\.id\)\)/.test(ganttCode)
+    } 无平铺=${!/v-for="v in versions"/.test(ganttCode)}`
   )
 
   // GT68 2026-10-31：任务清单空态必须接 emptyKind 口径（10-30 审计缺口 #3 之二）
@@ -15450,9 +16306,11 @@ function verifyGantt() {
     gt68EmptyText,
     `绑定=${/:description="taskListEmptyText"/.test(ganttCode)} computed=${/const taskListEmptyText = computed/.test(
       ganttCode
-    )} 四态=${/case 'window-empty'/.test(ganttCode) && /case 'no-tasks'/.test(ganttCode) && /case 'scope-denied'/.test(
-      ganttCode
-    )} 无旧文案=${!/description="该时间范围内没有任务"/.test(ganttCode)}`
+    )} 四态=${
+      /case 'window-empty'/.test(ganttCode) &&
+      /case 'no-tasks'/.test(ganttCode) &&
+      /case 'scope-denied'/.test(ganttCode)
+    } 无旧文案=${!/description="该时间范围内没有任务"/.test(ganttCode)}`
   )
 
   // GT69 2026-10-31 / 2026-11-06：维度泳道空值兜底必须中文，且维度取值不依赖「有没有设备」
@@ -15492,9 +16350,9 @@ function verifyGantt() {
       ganttCode
     ) &&
     /opts\.includes\(versionDomain as DomainKey\)/.test(ganttCode)
-  const gt70Bindings = (ganttCode.match(
-    /:default-domain-key="entryDomainKey \?\? currentDomainKey"/g
-  ) || []).length
+  const gt70Bindings = (
+    ganttCode.match(/:default-domain-key="entryDomainKey \?\? currentDomainKey"/g) || []
+  ).length
   const gt70Precedence =
     /preTask\?\.domainKey \?\? props\.defaultDomainKey \?\? props\.domainOptions\[0\]/.test(
       readSrc('views/Aps/components/GanttAdjustDialog.vue')
@@ -15655,8 +16513,7 @@ function verifyGantt() {
     !/goInsertImpactAnalysis/.test(ganttCode) &&
     !/purpose: 'INSERT_IMPACT_ANALYSIS'/.test(ganttCode)
   const gt107Flow =
-    !/toolbar-right/.test(ganttVue) &&
-    !/\.toolbar\s*\{[^}]*flex-direction:\s*column/.test(ganttVue)
+    !/toolbar-right/.test(ganttVue) && !/\.toolbar\s*\{[^}]*flex-direction:\s*column/.test(ganttVue)
   const gt107AfterSearch =
     ganttCode.indexOf('class="gantt-search"') >= 0 &&
     ganttCode.indexOf('class="gantt-search"') < ganttCode.indexOf('白天人工调整')
@@ -15737,8 +16594,7 @@ function verifyGantt() {
   //  ⚠️ 2026-11-19：份额读面 11-17 起换成 A5 `shares[]`（逐行全量），
   //    中性文案随之从「未提供订单份额数据（TaskShare）」改写为「未提供订单份额数据」
   //    （不再点名已不读的甘特体 `taskShare`）⇒ 判据按**当前文案**跟写。
-  const gt111Share =
-    /未提供订单份额数据/.test(ganttVue) && !/单 Order 任务/.test(ganttVue)
+  const gt111Share = /未提供订单份额数据/.test(ganttVue) && !/单 Order 任务/.test(ganttVue)
   const gt111Segments =
     !/未提供数量-时间拆分数据（TaskSegments）/.test(ganttVue) && !/单段加工/.test(ganttVue)
   assert(
@@ -15782,8 +16638,10 @@ function verifyGantt() {
     /dispatchStatus\?:\s*string/.test(typesSrc) &&
     /mesDispatchStatus\?:\s*string/.test(typesSrc)
   const gt113Drawer =
-    /detailRow\?\.mesWorkOrderNo\b/.test(ganttVue) && /selectedTask\.dispatchStatus\b/.test(ganttVue)
-  const gt113List = /row\.mesWorkOrderNo\b/.test(ganttVue) && /row\.mesDispatchStatus\b/.test(ganttVue)
+    /detailRow\?\.mesWorkOrderNo\b/.test(ganttVue) &&
+    /selectedTask\.dispatchStatus\b/.test(ganttVue)
+  const gt113List =
+    /row\.mesWorkOrderNo\b/.test(ganttVue) && /row\.mesDispatchStatus\b/.test(ganttVue)
   const gt113Hover = /mesDispatchStatusLabel\(t\.dispatchStatus\)/.test(ganttCode)
   const gt113Csv =
     /'MES工单号'/.test(ganttCode) &&
@@ -15807,13 +16665,7 @@ function verifyGantt() {
     /mesDispatchStatusLabel\(op\.dispatchStatus\)/.test(ganttCode)
   assert(
     'GT113 静态：MES 工单号（mesWorkOrderNo）+ 下发状态（三键过渡：甘特位 dispatchStatus / P05 位 mesDispatchStatus / P11 位 dispatchStatus）同源显示，键①②缺键同一句「不在下发队列」，CSV 带 MES 下发状态列',
-    gt113Type &&
-      gt113Drawer &&
-      gt113List &&
-      gt113Hover &&
-      gt113Csv &&
-      gt113Neutral &&
-      gt113Dict,
+    gt113Type && gt113Drawer && gt113List && gt113Hover && gt113Csv && gt113Neutral && gt113Dict,
     `类型=${gt113Type} 详情=${gt113Drawer} 清单=${gt113List} 悬停=${gt113Hover} CSV=${gt113Csv} 中性文案=${gt113Neutral}(抽屉=${gt113DrawerMissing} 列=${gt113ListMissing} CSV=${gt113CsvMissing}) 同词典=${gt113Dict}`
   )
 
@@ -15846,8 +16698,7 @@ function verifyGantt() {
   // 判据只看**代码**（剥掉 JS 注释与 HTML 注释）：注释里写「已撤」不算复活，展示位复活才算。
   const commonTypesSrc = stripComments(readSrc('api/aps-v1/types/common.ts'))
   const gt116Clean = ganttCode.replace(/<!--[\s\S]*?-->/g, '')
-  const gt116NoSegments =
-    !/taskSegments/.test(gt116Clean) && !/数量-时间拆分/.test(gt116Clean)
+  const gt116NoSegments = !/taskSegments/.test(gt116Clean) && !/数量-时间拆分/.test(gt116Clean)
   const gt116NoFactType =
     !/selectedTask\.factType/.test(gt116Clean) &&
     !/FACT_TYPE_LABELS/.test(gt116Clean) &&
@@ -15891,8 +16742,7 @@ function verifyGantt() {
   const gt117Drawer =
     /r\.objectType === 'ORDER'/.test(gt117Clean) &&
     (gt117Clean.match(/r\.objectType === 'ORDER'/g) || []).length >= 3
-  const gt117Mock =
-    /objectType: 'ORDER'/.test(mockSrc) && /objectType: 'TASK'/.test(mockSrc)
+  const gt117Mock = /objectType: 'ORDER'/.test(mockSrc) && /objectType: 'TASK'/.test(mockSrc)
   assert(
     'GT117 静态：delayReasons 行级 objectType（类型可选键 + 抽屉三个根因桶标「订单级」+ mock 同形）',
     gt117Type && gt117Label && gt117Drawer && gt117Mock,
@@ -15979,10 +16829,11 @@ function verifyGantt() {
   const gt127MesTypes = readSrc('api/aps-v1/types/mes.ts')
   // P11 工序行那一列（`label="下发状态"` 在 P11 面板；抽屉用的是 ElDescriptionsItem，锚点不撞）
   //   切片后剥掉 HTML 注释（注释里会写「不套用①②分类文案」等说明文字，不算渲染内容）
-  const gt127OpsCol = sliceFrom(ganttVue, '<ElTableColumn label="下发状态" width="100">', 320).replace(
-    /<!--[\s\S]*?-->/g,
-    ''
-  )
+  const gt127OpsCol = sliceFrom(
+    ganttVue,
+    '<ElTableColumn label="下发状态" width="100">',
+    320
+  ).replace(/<!--[\s\S]*?-->/g, '')
   // ①按行渲染：值走词典
   const gt127OpsRender = /mesDispatchStatusLabel\(op\.dispatchStatus\)/.test(gt127OpsCol)
   // ②不套用键①②的分类文案（列内不得出现「不在下发队列」）
@@ -16005,6 +16856,117 @@ function verifyGantt() {
       gt127TypesRowDriven &&
       gt127NoRename,
     `按行渲染=${gt127OpsRender} 无队列文案=${gt127OpsNoQueueText} 无未下发=${gt127OpsNoNotSent} 类型登记=${gt127TypesRowDriven} 未改名=${gt127NoRename}`
+  )
+
+  /* ===== GT128 / GT129：2026-11-21 P04 收口（0号位 v0.2 稿 §4 P04）=====
+   *   · GT128：三种组织方式按稿原句命名并**置顶** ＋「按部门定位」筛选 ＋ 前端侧筛选常驻计数
+   *   · GT129：共享 Task 的跨订单份额**在甘特上解释**（悬停卡逐行 ＋ 泳道行名「共担 N 条」）
+   *   风险点（都是「写一半」型）：
+   *     - 命名改了但没置顶 ⇒ 现场在下拉里找不到稿点名的三种；
+   *     - 部门筛选控件在但没进 filteredTasks ⇒ 点了没反应；
+   *     - 份额只在 P06 详情里有 ⇒ 稿要求的「共享Task的跨订单份额须正确解释」在甘特上不成立；
+   *     - `taskShare` 缺键被当成「只有一个订单」⇒ 替后端断言（缺键＝后端未下发）。
+   */
+  const p04Tpl = ganttVue.replace(/<!--[\s\S]*?-->/g, '')
+
+  // ---- GT128：三种组织方式按稿命名并置顶 +「按部门定位」筛选 + 常驻计数 ----
+  const groupByBody = sliceFrom(ganttCode, 'const GROUP_BY_OPTIONS', 1200)
+  const gt128Three =
+    /value:\s*'orderChain',\s*label:\s*'按根订单→大工艺→部门→任务'/.test(groupByBody) &&
+    /value:\s*'resource',\s*label:\s*'按资源→时间顺序'/.test(groupByBody) &&
+    /value:\s*'department',\s*label:\s*'按生产部门→资源→任务'/.test(groupByBody)
+  // 置顶：稿点名的三种必须排在补充视角（按阶段/按工厂/按订单/按物料）**之前**
+  const gt128Top3 = (() => {
+    const iChain = groupByBody.indexOf("value: 'orderChain'")
+    const iRes = groupByBody.indexOf("value: 'resource'")
+    const iDept = groupByBody.indexOf("value: 'department'")
+    const iStage = groupByBody.indexOf("value: 'stage'")
+    return iChain > -1 && iRes > iChain && iDept > iRes && iStage > iDept
+  })()
+  const gt128DeptState = /const departmentFilter = ref<string\[\]>\(\[\]\)/.test(ganttCode)
+  // 部门筛选真的进了 filteredTasks（部门取值与泳道同源 deptRefOf）
+  const gt128DeptFilter =
+    /if \(departmentFilter\.value\.length > 0\) \{[\s\S]{0,320}?deptRefOf\(/.test(
+      sliceFrom(ganttCode, 'const filteredTasks = computed', 1400)
+    )
+  const gt128DeptSelect =
+    /<ElSelect[^>]*v-model="departmentFilter"[^>]*>/.test(p04Tpl) &&
+    /placeholder="全部生产部门"/.test(p04Tpl)
+  // 常驻计数「命中 N 条 / 已加载 M 条」：M > N ⇒ 还有没加载进来的，不把「没筛到」说成「没有」
+  const gt128Count =
+    /命中 \{\{ filteredTasks\.length \}\} 条 \/ 已加载 \{\{ loadedTaskCount \}\} 条/.test(p04Tpl) &&
+    /const loadedTaskCount = computed/.test(ganttCode) &&
+    /departmentFilter\.value\.length > 0/.test(
+      sliceFrom(ganttCode, 'const hasLocalFilter = computed', 500)
+    )
+  assert(
+    'GT128 静态：P04 三种组织方式按稿原句命名并置顶（同一下拉内）＋「按部门定位」筛选接入 filteredTasks＋前端侧筛选常驻「命中/已加载」计数',
+    gt128Three && gt128Top3 && gt128DeptState && gt128DeptFilter && gt128DeptSelect && gt128Count,
+    `三种命名=${gt128Three} 置顶=${gt128Top3} 部门状态=${gt128DeptState} 部门入筛=${gt128DeptFilter} 部门控件=${gt128DeptSelect} 常驻计数=${gt128Count}`
+  )
+
+  // ---- GT129：共享 Task 的跨订单份额在甘特上解释（不重复占资源 + 缺键不替后端断言）----
+  const tooltipBody = sliceFrom(ganttCode, 'function buildTooltipLines', 3200)
+  // ①有值才逐行给：单份额一行、多份额「本工序由 N 个订单共担」＋逐行
+  const gt129ShareRows =
+    /if \(share && share\.length > 0\)/.test(tooltipBody) &&
+    /订单份额：/.test(tooltipBody) &&
+    /本工序由 \$\{share\.length\} 个订单共担/.test(tooltipBody) &&
+    /shareLineText\(/.test(tooltipBody)
+  // ②缺键不写份额行 ⇒ 甘特悬停卡里不许出现「只有一个订单」这类替后端断言的文案
+  //   ⚠️ 只判**悬停卡**：P06 详情抽屉的「订单份额」区有 `sharesProvided` 权威位，
+  //   写「本任务由 1 个订单承接」是**有据**的（那里能区分「无份额记录」）。
+  const gt129NoAssert =
+    !/本任务只有一个订单/.test(tooltipBody) && !/本任务由 1 个订单承接/.test(tooltipBody)
+  // ③组织方式①的订单行名标「共担 N 条」
+  const gt129LaneMark =
+    /共担 \$\{o\.sharedCount\} 条/.test(ganttCode) &&
+    /if \(t\.taskShare && t\.taskShare\.length > 1\) o\.sharedCount\+\+/.test(ganttCode)
+  // ④不重复占资源：共担订单**不再各画一条** ⇒ 订单泳道只按任务自身订单建（只有一处 orders.set）
+  const orderChainBody = sliceFrom(ganttCode, "if (groupBy.value === 'orderChain')", 3200)
+  const gt129NoDupLane =
+    (orderChainBody.match(/orders\.set\(/g) || []).length === 1 &&
+    !/taskShare/.test(sliceFrom(ganttCode, 'function orderChainParts', 900))
+  assert(
+    'GT129 静态：共享 Task 的跨订单份额在甘特上解释——悬停卡逐行给份额＋组织方式①行名标「共担 N 条」＋共担订单不重复画条（不重复占资源）＋taskShare 缺键不替后端断言',
+    gt129ShareRows && gt129NoAssert && gt129LaneMark && gt129NoDupLane,
+    `份额逐行=${gt129ShareRows} 不断言缺键=${gt129NoAssert} 泳道标记=${gt129LaneMark} 不重复画=${gt129NoDupLane}`
+  )
+
+  /* ===== GT130：2026-11-25 甲方案第二批 —— P04 甘特图 / P11 MES 衔接 页签按角色白名单显隐 =====
+   *   · 「甘特图」「MES 衔接」两个页签的可见性按**角色码白名单**判（与 P12 资源负荷同一写法）：
+   *     班组长（aps.supervisor.teamlead）看得见 P04/P11；生产部门员工（自建角色）只剩任务清单。
+   *   风险点（都是「写一半」型）：
+   *     - 白名单常量写了但模板不接 v-if ⇒ 点了没反应；
+   *     - computed 恒 true / 不用 apsAuth.roles ⇒ 门控形同虚设；
+   *     - 停在不可见页签上（首屏默认甘特，员工无 P04）⇒ 空白页。
+   */
+  // ⚠️ 白名单必须**按数组字面量精确截取**：按字符数切片会串到下一个白名单
+  //   （两个数组都含 aps.supervisor.teamlead ⇒ 串了也检不出「班组长被摘掉」）。
+  const ganttRolesBody = (ganttCode.match(/const GANTT_VIEW_ROLES:[^=]*=\s*\[[\s\S]*?\]/) || [
+    ''
+  ])[0]
+  const mesRolesBody = (ganttCode.match(/const MES_VIEW_ROLES:[^=]*=\s*\[[\s\S]*?\]/) || [''])[0]
+  const gt130GanttGate =
+    /v-if="canViewGanttTab"/.test(p04Tpl) &&
+    /const canViewGanttTab = computed\(\(\) =>\s*apsAuth\.roles\.some\(/.test(ganttCode) &&
+    /aps\.supervisor\.teamlead/.test(ganttRolesBody) &&
+    !/aps\.coordinator\.material/.test(ganttRolesBody)
+  const gt130MesGate =
+    /v-if="canViewMesTab"/.test(p04Tpl) &&
+    /const canViewMesTab = computed\(\(\) =>\s*apsAuth\.roles\.some\(/.test(ganttCode) &&
+    /aps\.supervisor\.teamlead/.test(mesRolesBody) &&
+    // §7.12：P11 使用者不含统计/管理者
+    !/aps\.viewer\.management/.test(mesRolesBody)
+  const gt130Fallback =
+    /function isTabVisible/.test(ganttCode) &&
+    /function fallbackTab/.test(ganttCode) &&
+    /if \(!isTabVisible\(v\)\)/.test(ganttCode) &&
+    /if \(!isTabVisible\(viewTab\.value\)\) viewTab\.value = fallbackTab\(\)/.test(ganttCode)
+  assert(
+    'GT130 静态：P04 甘特图 / P11 MES 衔接 页签按角色白名单显隐（班组长可见 P04/P11、员工只剩任务清单）＋不可达页签兜底退回',
+    gt130GanttGate && gt130MesGate && gt130Fallback,
+    `甘特门控=${gt130GanttGate} MES门控=${gt130MesGate} 兜底=${gt130Fallback}`
   )
 
   // ---- GT119：任务清单信息补全（5号位 2026-11-05 r14043/14044，tasks[] 新增 10 键）----
@@ -16108,8 +17070,10 @@ function verifyGantt() {
   )
 
   // GT78 资源负荷视图（行=资源 × 列=时间桶）；**无产能口径 ⇒ 不标超载**
+  // 2026-11-25：viewTab 已有第四档 'mes'（P11 MES 衔接）⇒ 正则补上，否则本条恒红（假阴）
   const gt78Tab =
-    /ref<'gantt' \| 'load' \| 'tasks'>/.test(ganttCode) && /v-show="viewTab === 'load'"/.test(ganttVue)
+    /ref<'gantt' \| 'load' \| 'tasks' \| 'mes'>/.test(ganttCode) &&
+    /v-show="viewTab === 'load'"/.test(ganttVue)
   const gt78Grid =
     /const loadHeatmap = computed/.test(ganttCode) &&
     /const loadGridCells = computed/.test(ganttCode) &&
@@ -16172,14 +17136,29 @@ function verifyGantt() {
    */
   // GT81 关键词搜索
   const gt81Input = /<ElInput\s+v-model="keyword"/.test(ganttVue)
-  const gt81Matcher = /function matchKeyword\(t: GanttTaskDto, resourceMap: Map<number, GanttResourceDto>\): boolean/.test(ganttCode)
-  const gt81Fields = ['taskNo', 'orderNo', 'materialCode', 'materialName', 'operationCode', 'resourceCode', 'resourceName'].every(
-    (f) => new RegExp(`\\b${f}\\b`).test(sliceFrom(ganttCode, 'function matchKeyword', 700))
-  )
+  const gt81Matcher =
+    /function matchKeyword\(t: GanttTaskDto, resourceMap: Map<number, GanttResourceDto>\): boolean/.test(
+      ganttCode
+    )
+  const gt81Fields = [
+    'taskNo',
+    'orderNo',
+    'materialCode',
+    'materialName',
+    'operationCode',
+    'resourceCode',
+    'resourceName'
+  ].every((f) => new RegExp(`\\b${f}\\b`).test(sliceFrom(ganttCode, 'function matchKeyword', 700)))
   // 甘特（filteredTasks）与清单（taskListRows）**必须**同源。
   // 2026-11-04 起清单直接取 filteredTasks（同源变成结构性保证：清单不可能漏掉关键词/筛选）
-  const gt81Gantt = /matchKeyword\(t, map\)/.test(sliceFrom(ganttCode, 'const filteredTasks = computed', 600))
-  const gt81List = /filteredTasks\.value/.test(sliceFrom(ganttCode, 'const taskListRows = computed', 900))
+  // 2026-11-21：窗口 600 → 1000（filteredTasks 里新增「按部门定位」过滤块，
+  //   `matchKeyword(t, map)` 被推到 622 字处 ⇒ 窗口不够会假红）
+  const gt81Gantt = /matchKeyword\(t, map\)/.test(
+    sliceFrom(ganttCode, 'const filteredTasks = computed', 1000)
+  )
+  const gt81List = /filteredTasks\.value/.test(
+    sliceFrom(ganttCode, 'const taskListRows = computed', 900)
+  )
   const gt81Count = /命中 \{\{ filteredTasks\.length \}\} 条/.test(ganttVue)
   assert(
     'GT81 静态：关键词搜索（工具栏输入框 + 甘特/清单同源过滤 + 命中字段含任务号/订单/物料/资源）',
@@ -16188,15 +17167,22 @@ function verifyGantt() {
   )
 
   // GT82 窗口只由「时间尺度」驱动（2026-11-03 撤掉「全览」入口）
-  const gt82State = /const ganttWindow = ref<\{ from: string; to: string; spanDays: number \} \| null>\(null\)/.test(ganttCode)
+  const gt82State =
+    /const ganttWindow = ref<\{ from: string; to: string; spanDays: number \} \| null>\(null\)/.test(
+      ganttCode
+    )
   // 「全览」入口不得复活（它只会收窄窗口，和「选一档」不是一回事 ⇒ 同一轴的第二个入口）
   const gt82NoFit = !/applyFitWindow/.test(ganttCode) && !/全览/.test(ganttCode)
   // 窗口实际状态只由窗口标签表达（须显示真实起止日，不得拿档位名冒充窗口）
   const wlBody = sliceFrom(ganttCode, 'const windowLabel = computed', 400)
   const gt82Label =
-    /dateRange\.value\.from/.test(wlBody) && /dateRange\.value\.to/.test(wlBody) && /currentSpanDays\.value/.test(wlBody)
+    /dateRange\.value\.from/.test(wlBody) &&
+    /dateRange\.value\.to/.test(wlBody) &&
+    /currentSpanDays\.value/.test(wlBody)
   // 窗口一变必须按新窗重新取数（后端按窗口过滤 ⇒ 不重取就还是旧窗的数据）
-  const gt82Reload = /watch\(ganttWindow,[\s\S]{0,240}?loadCurrent\(currentGanttWindow\(\)\)/.test(ganttCode)
+  const gt82Reload = /watch\(ganttWindow,[\s\S]{0,240}?loadCurrent\(currentGanttWindow\(\)\)/.test(
+    ganttCode
+  )
   assert(
     'GT82 静态：窗口只由「时间尺度」驱动（无「全览」入口）+ 窗口标签显示实际起止 + 换档按新窗重取数',
     gt82State && gt82NoFit && gt82Label && gt82Reload,
@@ -16209,8 +17195,11 @@ function verifyGantt() {
   const ozBody87 = sliceFrom(ganttCode, 'function onZoomChange', 900)
   const scaleBody87 = sliceFrom(ganttCode, 'function applyScaleWindow', 800)
   const gt87Span = /const spanDays = SCALE_SPAN_DAYS\[unit\]/.test(scaleBody87)
-  const gt87Anchor = /visibleRowStart/.test(scaleBody87) && /ganttWindow\.value = \{/.test(scaleBody87)
-  const gt87EchoGuard = /const userChanged = unit !== zoomUnit\.value/.test(ozBody87) && /if \(!userChanged\) return/.test(ozBody87)
+  const gt87Anchor =
+    /visibleRowStart/.test(scaleBody87) && /ganttWindow\.value = \{/.test(scaleBody87)
+  const gt87EchoGuard =
+    /const userChanged = unit !== zoomUnit\.value/.test(ozBody87) &&
+    /if \(!userChanged\) return/.test(ozBody87)
   assert(
     'GT87 静态：换尺度时窗口按该档跨度重算（锚在当前可见行 + 程序回显不改窗口）',
     gt87Span && gt87Anchor && gt87EchoGuard,
@@ -16223,9 +17212,15 @@ function verifyGantt() {
   const gt88State = /const selectedResourceIds = ref<number\[\]>\(\[\]\)/.test(ganttCode)
   const gt88Bind = /v-model="selectedResourceIds"/.test(ganttVue)
   const gt88Known = /const knownResources = ref<GanttResourceDto\[\]>\(\[\]\)/.test(ganttCode)
-  const gt88GanttWin = /resourceIds: selectedResourceIds\.value/.test(sliceFrom(ganttCode, 'function currentGanttWindow', 400))
-  const gt88BucketWin = /resourceIds: selectedResourceIds\.value/.test(sliceFrom(ganttCode, 'function currentBucketWindow', 600))
-  const gt88Reload = /watch\(selectedResourceIds/.test(ganttCode) && /reloadCurrentWindow\(\)/.test(sliceFrom(ganttCode, 'watch(selectedResourceIds', 300))
+  const gt88GanttWin = /resourceIds: selectedResourceIds\.value/.test(
+    sliceFrom(ganttCode, 'function currentGanttWindow', 400)
+  )
+  const gt88BucketWin = /resourceIds: selectedResourceIds\.value/.test(
+    sliceFrom(ganttCode, 'function currentBucketWindow', 600)
+  )
+  const gt88Reload =
+    /watch\(selectedResourceIds/.test(ganttCode) &&
+    /reloadCurrentWindow\(\)/.test(sliceFrom(ganttCode, 'watch(selectedResourceIds', 300))
   assert(
     'GT88 静态：资源多选筛选（甘特体/负荷桶同过滤 + 选项表累积不收缩）',
     gt88State && gt88Bind && gt88Known && gt88GanttWin && gt88BucketWin && gt88Reload,
@@ -16235,9 +17230,14 @@ function verifyGantt() {
   // GT84 导出 CSV
   const gt84Fn = /function exportTaskList\(\): void/.test(ganttCode)
   const gt84Bom = /new Blob\(\['\\uFEFF'/.test(ganttCode)
-  const gt84Escape = /function csvCell\(value: unknown\): string/.test(ganttCode) && /replace\(\/"\/g, '""'\)/.test(ganttCode)
-  const gt84Source = /taskListRows\.value/.test(sliceFrom(ganttCode, 'function exportTaskList', 1200))
-  const gt84Download = /a\.download =/.test(ganttCode) && /URL\.createObjectURL\(blob\)/.test(ganttCode)
+  const gt84Escape =
+    /function csvCell\(value: unknown\): string/.test(ganttCode) &&
+    /replace\(\/"\/g, '""'\)/.test(ganttCode)
+  const gt84Source = /taskListRows\.value/.test(
+    sliceFrom(ganttCode, 'function exportTaskList', 1200)
+  )
+  const gt84Download =
+    /a\.download =/.test(ganttCode) && /URL\.createObjectURL\(blob\)/.test(ganttCode)
   assert(
     'GT84 静态：导出任务清单 CSV（UTF-8 BOM + CSV 转义 + 导出源=清单页同一批行 + 浏览器下载）',
     gt84Fn && gt84Bom && gt84Escape && gt84Source && gt84Download,
@@ -16251,9 +17251,13 @@ function verifyGantt() {
     const m = ganttCode.match(/const EXPORT_COLUMNS = \[([\s\S]*?)\] as const/)
     return m ? m[1] : ''
   })()
-  const gt85Cols = exportColsSrc.includes('任务号') && exportColsSrc.includes('计划开始') && exportColsSrc.includes('单位')
-  const gt85NoFake =
-    !/(mesEligible|资格|执行状态|实际开始|实际结束|完成进度|锁定|冻结区)/.test(exportColsSrc)
+  const gt85Cols =
+    exportColsSrc.includes('任务号') &&
+    exportColsSrc.includes('计划开始') &&
+    exportColsSrc.includes('单位')
+  const gt85NoFake = !/(mesEligible|资格|执行状态|实际开始|实际结束|完成进度|锁定|冻结区)/.test(
+    exportColsSrc
+  )
   const gt85Mes =
     exportColsSrc.includes('MES工单号') &&
     exportColsSrc.includes('MES下发状态') &&
@@ -16319,7 +17323,8 @@ function verifyGantt() {
   const gt91Order = /value:\s*'order',\s*label:\s*'按订单'/.test(groupOptionsBody)
   const gt91Material = /value:\s*'material',\s*label:\s*'按物料'/.test(groupOptionsBody)
   // 类型联合必须含这两个值，否则 TS 编译不过（静态探针补一层，防类型被收窄）
-  const gt91Type = /type GroupByKey =([\s\S]{0,300}?)'order'/.test(ganttCode) &&
+  const gt91Type =
+    /type GroupByKey =([\s\S]{0,300}?)'order'/.test(ganttCode) &&
     /type GroupByKey =([\s\S]{0,300}?)'material'/.test(ganttCode)
   assert(
     'GT91 静态：A1 分组维度新增「按订单 / 按物料」（纯前端维度，不新增后端字段）',
@@ -16329,13 +17334,17 @@ function verifyGantt() {
 
   // ---- GT92：A1 泳道行 id 与任务 parent 必须同源 ----
   const lanesOrderBody = sliceFrom(ganttCode, "if (groupBy.value === 'order')", 2200)
-  const groupKeyBody = sliceFrom(ganttCode, 'function getTaskGroupKey', 900)
+  // 2026-11-21：窗口 900 → 1500（getTaskGroupKey 增了 department / orderChain 两个分支，
+  //   `case 'material'` 被推出 900 字窗口外 ⇒ 假红）
+  const groupKeyBody = sliceFrom(ganttCode, 'function getTaskGroupKey', 1500)
   const gt92LaneIds =
     /id:\s*`lane-order-\$\{orderNo\}`/.test(lanesOrderBody) &&
     /id:\s*`lane-material-\$\{code\}`/.test(lanesOrderBody)
   const gt92KeyIds =
     /case\s+'order':\s*return\s*`lane-order-\$\{orderGroupValue\(task\)\}`/.test(groupKeyBody) &&
-    /case\s+'material':\s*return\s*`lane-material-\$\{materialGroupValue\(task\)\}`/.test(groupKeyBody)
+    /case\s+'material':\s*return\s*`lane-material-\$\{materialGroupValue\(task\)\}`/.test(
+      groupKeyBody
+    )
   // 同源：两端都走同一个取值助手（各写各的 ⇒ 改一处就断链）
   // ⚠️ 判**调用形**（助手名 + 实参），不判「文件里出现过这个名字」——
   //   只判名字的话，把 `orderGroupValue` 改名成 `orderGroupValueX` 探针照绿（假绿）。
@@ -16382,10 +17391,9 @@ function verifyGantt() {
       filteredBody
     )
   // 工序选项取「已加载任务」的去重（不受过滤影响 ⇒ 打开筛选后选项不会自己消失）
-  const gt94OptionsStable =
-    /for \(const t of ganttData\.value\?\.tasks \?\? \[\]\)/.test(
-      sliceFrom(ganttCode, 'const availableOperations = computed', 600)
-    )
+  const gt94OptionsStable = /for \(const t of ganttData\.value\?\.tasks \?\? \[\]\)/.test(
+    sliceFrom(ganttCode, 'const availableOperations = computed', 600)
+  )
   assert(
     'GT94 静态：A3 两个筛选进 filteredTasks（AND 关系；延期用后端 isDelayed，工序用后端 operationCode）',
     gt94Delayed && gt94Operation && gt94OptionsStable,
@@ -16413,8 +17421,7 @@ function verifyGantt() {
 
   // ---- GT96：A4 任务号只写在条内（不再有外挂条尾标签图层）----
   const dhxTypes = readSrc('components/DhxGantt/src/types.ts')
-  const gt96Types =
-    /barLabel\?:\s*string/.test(dhxTypes) && !/tailLabel\?:\s*string/.test(dhxTypes)
+  const gt96Types = /barLabel\?:\s*string/.test(dhxTypes) && !/tailLabel\?:\s*string/.test(dhxTypes)
   const gt96Inside =
     /if \(!task \|\| !task\.barLabel\) return ''/.test(dhxWrapperCode) &&
     /<span class="dhx-bar-label">\$\{escapeHtml\(task\.barLabel\)\}<\/span>/.test(dhxWrapperCode) &&
@@ -16459,7 +17466,9 @@ function verifyGantt() {
     (dhxWrapperCode.match(/gantt\.config\.columns = \[([\s\S]*?)\n {2}\]/) || [])[1] || ''
   const gt121ColSet =
     /name:\s*'endText'[\s\S]{0,80}?label:\s*'结束'/.test(gt121Cols) &&
-    /name:\s*'qtyText'[\s\S]{0,120}?props\.qtyUnit \? `数量\(\$\{props\.qtyUnit\}\)` : '数量'/.test(gt121Cols) &&
+    /name:\s*'qtyText'[\s\S]{0,120}?props\.qtyUnit \? `数量\(\$\{props\.qtyUnit\}\)` : '数量'/.test(
+      gt121Cols
+    ) &&
     // 数量列左对齐（2026-11-06 用户要求；曾为 right）
     /name:\s*'qtyText'[\s\S]{0,200}?align:\s*'left'/.test(gt121Cols) &&
     /label:\s*'开始'/.test(gt121Cols) &&
@@ -16473,10 +17482,14 @@ function verifyGantt() {
   // 结束/数量必须是**后端原值**：结束若由 duration 反推会四舍五入到整小时（08:01:45 → 09:00）
   const gt121TaskCells =
     /endText:\s*t\.plannedEndTime\s*\?\s*formatDate\(t\.plannedEndTime\)/.test(ganttCode) &&
-    /qtyText:\s*sharedQtyUnit\.value\s*\?\s*String\(t\.plannedProcessQty \?\? t\.netQty\)/.test(ganttCode)
+    /qtyText:\s*sharedQtyUnit\.value\s*\?\s*String\(t\.plannedProcessQty \?\? t\.netQty\)/.test(
+      ganttCode
+    )
   // 泳道行也走同一组列 ⇒ 结束列要有值（占用区间终点），否则泳道行整行空一格
   const gt121LaneCell = /endText:\s*spanEnd\s*\?\s*formatDate\(spanEnd\)\s*:\s*''/.test(ganttCode)
-  const tipBody = sliceFrom(ganttCode, 'function buildTooltipLines', 1600)
+  // 2026-11-21：窗口 1600 → 3200（悬停卡加了「订单份额」段，函数体 2100 → 2800 字；
+  //   窗口不够 ⇒ 尾部「MES 工单 / 计划加工数量」被切掉 ⇒ 假红）
+  const tipBody = sliceFrom(ganttCode, 'function buildTooltipLines', 3200)
   const gt121Tip =
     /t\.mtS_InstructionNo/.test(tipBody) &&
     /t\.orderNo/.test(tipBody) &&
@@ -16484,8 +17497,7 @@ function verifyGantt() {
     /t\.mesWorkOrderNo/.test(tipBody) &&
     /t\.plannedProcessQty/.test(tipBody)
   const matchBody = sliceFrom(ganttCode, 'function matchKeyword', 900)
-  const gt121Search =
-    /t\.mtS_InstructionNo/.test(matchBody) && /t\.mesWorkOrderNo/.test(matchBody)
+  const gt121Search = /t\.mtS_InstructionNo/.test(matchBody) && /t\.mesWorkOrderNo/.test(matchBody)
   assert(
     'GT121 静态：左表 = 开始/结束/数量（无时长列、数量列左对齐），单位一致时提到表头「数量(PS)」且格子只写数字，悬停补指示号·订单·物料·MES 工单·计划加工数量，搜索可命中指示号',
     gt121ColSet && gt121QtyUnit && gt121TaskCells && gt121LaneCell && gt121Tip && gt121Search,
@@ -16566,7 +17578,9 @@ function verifyGantt() {
   //   ⇒ Vue 解析不到该组件 ⇒ **页面里根本不渲染这个控件**（静态探针看模板字符串是全绿的）。
   //   这类缺陷只能靠「模板里出现的每个 El* 都在 import 列表里」这条来兜。
   const ganttElTags = [...new Set((ganttTpl.match(/<El[A-Za-z]+/g) || []).map((s) => s.slice(1)))]
-  const epImportBodies = [...ganttCode.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]element-plus['"]/g)]
+  const epImportBodies = [
+    ...ganttCode.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]element-plus['"]/g)
+  ]
     .map((m) => m[1])
     .join('\n')
   const gt97Missing = ganttElTags.filter((c) => !new RegExp(`\\b${c}\\b`).test(epImportBodies))
@@ -16584,7 +17598,10 @@ function verifyGantt() {
   const tipScopeBody = sliceFrom(dhxWrapperCode, 'const applyTooltipScope', 1200)
   const gt98Detach = /tooltips\.detach\(/.test(tipScopeBody) && /gantt_task_row/.test(tipScopeBody)
   const gt98Selector = /selector:\s*'\.gantt_task_line'/.test(tipScopeBody)
-  const gt98Wired = /attachEvent\(\s*'onGanttReady'\s*,\s*\(\)\s*=>\s*applyTooltipScope\(\)\s*\)/.test(dhxWrapperCode)
+  const gt98Wired =
+    /attachEvent\(\s*'onGanttReady'\s*,\s*\(\)\s*=>\s*applyTooltipScope\(\)\s*\)/.test(
+      dhxWrapperCode
+    )
   assert(
     'GT98 静态：悬浮提示只挂右侧时间轴任务条（左侧行名列不弹黑框）',
     gt98Detach && gt98Selector && gt98Wired,
@@ -16679,12 +17696,16 @@ function verifyGantt() {
   // 现象：甘特窗口锚在「今天起 N 天」，而某版本的任务排在更早（例如 TZP 96 条排在 10-30~11-02）⇒ 窗口内 0 条。
   // 收敛：空窗时用**桶聚合**（轻量）算出该版本任务的真实起止，提示条写明「该版本 N 条任务排在 …，不在当前时间窗（…）」，
   //       并给「跳到任务所在时间」按钮（把窗口挪过去）。
-  const gt103UsesBuckets = /getGanttBuckets\(/.test(ganttCode) && /firstStart/.test(ganttCode) && /lastEnd/.test(ganttCode)
-  const gt103SpanText = /该版本\s*\{\{\s*versionTotalTasks\s*\?\?\s*0\s*\}\}\s*条任务排在\s*\{\{\s*taskSpanText\s*\}\}/.test(
-    ganttTpl
-  )
+  const gt103UsesBuckets =
+    /getGanttBuckets\(/.test(ganttCode) && /firstStart/.test(ganttCode) && /lastEnd/.test(ganttCode)
+  const gt103SpanText =
+    /该版本\s*\{\{\s*versionTotalTasks\s*\?\?\s*0\s*\}\}\s*条任务排在\s*\{\{\s*taskSpanText\s*\}\}/.test(
+      ganttTpl
+    )
   const gt103JumpBtn = /跳到任务所在时间/.test(ganttTpl) && /@click="jumpToTaskSpan"/.test(ganttTpl)
-  const gt103JumpFn = /function jumpToTaskSpan\(\)[\s\S]{0,400}?ganttWindow\.value\s*=/.test(ganttCode)
+  const gt103JumpFn = /function jumpToTaskSpan\(\)[\s\S]{0,400}?ganttWindow\.value\s*=/.test(
+    ganttCode
+  )
   assert(
     'GT103 静态：窗口空时提示任务真实所在区间并提供「跳到任务所在时间」按钮',
     gt103UsesBuckets && gt103SpanText && gt103JumpBtn && gt103JumpFn,
@@ -16844,9 +17865,9 @@ function verifyM10A1Order() {
   //  口径：弹窗一次只处理一个排程域；候选集按域过滤；默认域优先取「预选订单自身的域」。
 
   // M04-1：Order.vue advanceCandidates 透传 domainKey（列表项本就带 o.DomainKey）
-  const orderVueCandidates = orderVueContent.match(
-    /const advanceCandidates = computed\(\(\) =>[\s\S]*?\n\s*\}\)\n/
-  )?.[0] ?? ''
+  const orderVueCandidates =
+    orderVueContent.match(/const advanceCandidates = computed\(\(\) =>[\s\S]*?\n\s*\}\)\n/)?.[0] ??
+    ''
   const orderPassesDomainKey = /domainKey:\s*o\.domainKey/.test(orderVueCandidates)
   assert(
     'M04-1 静态：Order.vue advanceCandidates 透传 domainKey: o.domainKey',
@@ -16865,7 +17886,8 @@ function verifyM10A1Order() {
   // M04-3：buildRows 按排程域过滤（一次只处理一个域）
   const buildRowsBlock = dlgContent.match(/function buildRows\([\s\S]*?\n\}/)?.[0] ?? ''
   const buildRowsFilters =
-    /props\.orders/.test(buildRowsBlock) && /filter\(\(o\) => o\.domainKey === dk\)/.test(buildRowsBlock)
+    /props\.orders/.test(buildRowsBlock) &&
+    /filter\(\(o\) => o\.domainKey === dk\)/.test(buildRowsBlock)
   assert(
     'M04-3 静态：OrderAdvanceDialog.vue buildRows 按 domainKey 过滤候选集',
     buildRowsFilters,
@@ -16880,9 +17902,7 @@ function verifyM10A1Order() {
   assert(
     'M04-4 静态：OrderAdvanceDialog.vue 默认域 = 预选订单自身的域 → 页面默认域 → 首个选项',
     defaultDomainRule,
-    defaultDomainRule
-      ? '默认域取预选订单所在域（跨域提交入口被堵）'
-      : '默认域未取预选订单自身的域'
+    defaultDomainRule ? '默认域取预选订单所在域（跨域提交入口被堵）' : '默认域未取预选订单自身的域'
   )
 
   // M04-5：域切换时重建行 + 清空勾选 + 重放预选（不残留上一域的勾选）
@@ -16894,14 +17914,14 @@ function verifyM10A1Order() {
   assert(
     'M04-5 静态：OrderAdvanceDialog.vue 切换排程域时重建行 + 清空勾选 + 重放预选',
     domainWatchOk,
-    domainWatchOk
-      ? '切域后候选集与勾选同步刷新'
-      : '切域未重建行/未清空勾选/未重放预选'
+    domainWatchOk ? '切域后候选集与勾选同步刷新' : '切域未重建行/未清空勾选/未重放预选'
   )
 
   // M04-6：模板提示面向用户（说明「仅显示当前排程域的订单」），且无内部措辞
   const dlgTemplateDomain = dlgTemplate.includes('仅显示排程域')
-  const dlgDomainLeaks = ['§', '号位', 'B4', '回执', '兼容回退'].filter((t) => dlgTemplate.includes(t))
+  const dlgDomainLeaks = ['§', '号位', 'B4', '回执', '兼容回退'].filter((t) =>
+    dlgTemplate.includes(t)
+  )
   assert(
     'M04-6 静态：OrderAdvanceDialog.vue 模板含「仅显示排程域」提示且无内部措辞',
     dlgTemplateDomain && dlgDomainLeaks.length === 0,
@@ -16912,10 +17932,16 @@ function verifyM10A1Order() {
 
   // M02 接受类（默认跳过；VERIFY_ALLOW_WRITE=1 时开启）
   if (process.env.VERIFY_ALLOW_WRITE !== '1') {
-    skip('M02 接受类', 'VERIFY_ALLOW_WRITE 未设置=1（脏数据风险；接受类需 Order 页选单 + Dialog 自动带入 + 提交跳转 Candidate 端到端）')
+    skip(
+      'M02 接受类',
+      'VERIFY_ALLOW_WRITE 未设置=1（脏数据风险；接受类需 Order 页选单 + Dialog 自动带入 + 提交跳转 Candidate 端到端）'
+    )
   } else {
     // TODO（VERIFY_ALLOW_WRITE=1 时实施）：从 Order 页 UI 选订单 → 打开 OrderAdvanceDialog → 验证 Row.canonicalId = OrderBasicInfo.orderCanonicalId → 改 manualTargetDueDate + 提交 → 验证 /api/governance/run/candidate 200 + payload.orderTargets[].orderCanonicalId = 覆盖值
-    skip('M02 接受类', 'VERIFY_ALLOW_WRITE=1 但 M02 端到端需浏览器走查（前端 Playwright/Cypress 不在本次范围；本段为静态绿 + 接受类开关）')
+    skip(
+      'M02 接受类',
+      'VERIFY_ALLOW_WRITE=1 但 M02 端到端需浏览器走查（前端 Playwright/Cypress 不在本次范围；本段为静态绿 + 接受类开关）'
+    )
   }
 }
 
@@ -16934,6 +17960,9 @@ function verifyPeggingTraceStatic() {
   const storeSrc = readSrc('store/modules/aps/peggingTrace.ts')
   const vueSrc = readSrc('views/Aps/PeggingTrace.vue')
   const scheduleTypes = readSrc('api/aps-v1/types/schedule.ts')
+  // 2026-11-26：承诺状态标签已改走共享词典 `codeLabels.ts`（不再在页面里各造一份常量），
+  //   PT05 的「未知码原样显示」判据随之落到共享取词函数上。
+  const codeLabelsSrc = readSrc('api/aps-v1/codeLabels.ts')
 
   // PT01 路由：绝对 path + 权限码 + 组件存在
   //   ⚠️ 必须**框死在本路由对象内**再判：整文件搜 `apsRequiredPermissions: ['aps.plan.view']`
@@ -17256,24 +18285,85 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT21d 视图：有计数显示真总数，取不到就明说不可用（不拿当页行数冒充总数）
+  //
+  // 2026-11-26 更正：旧判据要求「共 {{ num(filteredTotal) }} 笔」**连写**，
+  //   而模板里这句被 <template v-if> 拆成两段（`共 {{ num(filteredTotal) }}</template>` + 换行 + `笔分配 →`）
+  //   ⇒ 判据恒红。改为只框「共 {{ num(filteredTotal) }}」这一段（仍是唯一一处），
+  //   「取不到就说不可用」继续由 `总条数暂不可用` 兜住。
   const pt21d =
     /filteredTotal !== null/.test(vueSrc) &&
-    /共 \{\{ num\(filteredTotal\) \}\} 笔/.test(vueSrc) &&
+    /共 \{\{ num\(filteredTotal\) \}\}/.test(vueSrc) &&
     /总条数暂不可用/.test(vueSrc)
   assert(
     'PT21d 静态：页面显示 count 真总数，取不到时明说「总条数暂不可用」（不编数）',
     pt21d,
-    `判空守卫=${/filteredTotal !== null/.test(vueSrc)} 显示真总数=${/共 \{\{ num\(filteredTotal\) \}\} 笔/.test(vueSrc)} 不可用文案=${/总条数暂不可用/.test(vueSrc)}`
+    `判空守卫=${/filteredTotal !== null/.test(vueSrc)} 显示真总数=${/共 \{\{ num\(filteredTotal\) \}\}/.test(vueSrc)} 不可用文案=${/总条数暂不可用/.test(vueSrc)}`
+  )
+
+  // ===== PT22 「缺口」列不落跨口径的假缺口（2026-11-26 实看发现）=====
+  //
+  //  现象（dev 实看，pmc，计划版本 #999473）：
+  //    按**当前订单号** P17245210 查 ⇒ 物料 ASSY-25A-P36202031A 那组显示
+  //    「需求量 42 / 已分配 6 / **缺口 36**」；
+  //    按**根订单号** O20673069 查同一物料 ⇒ 「需求量 42 / 已分配 42 / **缺口 —**」⇒ 真缺口 = 0。
+  //  根因：后端 `orderNo` LIKE 命中 RootOrderNo **或** CurrentOrderNo ⇒ 按当前订单查取到的
+  //    是根订单分配的**一部分**；而需求量取的是**根订单全量**、已分配取的是**筛选子集**
+  //    ⇒ 两个范围相减必然多算（假缺口）。
+  //  前端止血：口径不完整（命中当前订单 / 叠加来源·承诺状态·来源单据号筛选 / 取数被 500 截断）
+  //    ⇒ 该组**不落缺口数字**（显示「—」），并在页面上提示「真实缺口按根订单号查」。
+  //  根治在 5号位（已出函）：命中 CurrentOrderNo 时应返回根订单**全部分配**，或 DTO 增全量已分配列。
+  //  反向自证：删掉 store 的口径守卫 / 把页面的「不可信就不落数字」分支去掉 ⇒ 逐条转红。
+
+  // PT22a store 层：口径守卫齐（截断 / 来源·承诺·单据号筛选 / 命中当前订单）
+  const pt22a =
+    /function isGroupScopeComplete\(groupOrderNo: string\): boolean/.test(storeSrc) &&
+    /if \(orderScopeTruncated\.value\) return false/.test(storeSrc) &&
+    /if \(f\.supplyType \|\| f\.commitmentStatus \|\| f\.supplyDocumentNo\.trim\(\)\) return false/.test(
+      storeSrc
+    ) &&
+    /if \(q && groupOrderNo !== q\) return false/.test(storeSrc) &&
+    /g\.gapReliable = isGroupScopeComplete\(g\.orderNo\)/.test(storeSrc) &&
+    /g\.shortage = g\.gapReliable/.test(storeSrc)
+  assert(
+    'PT22a 静态：store 按口径完整性判缺口可信（命中当前订单/叠加筛选/取数截断 ⇒ 不算缺口）',
+    pt22a,
+    `守卫函数=${/function isGroupScopeComplete\(groupOrderNo: string\): boolean/.test(storeSrc)} 截断=${/if \(orderScopeTruncated\.value\) return false/.test(storeSrc)} 叠加筛选=${/if \(f\.supplyType \|\| f\.commitmentStatus \|\| f\.supplyDocumentNo\.trim\(\)\) return false/.test(storeSrc)} 命中当前订单=${/if \(q && groupOrderNo !== q\) return false/.test(storeSrc)} 标记=${/g\.gapReliable = isGroupScopeComplete\(g\.orderNo\)/.test(storeSrc)} 不落数=${/g\.shortage = g\.gapReliable/.test(storeSrc)}`
+  )
+
+  // PT22b 视图层：不可信的行不显示缺口数字 + 页面出提示
+  const gapColBlock = (() => {
+    const i = vueSrc.indexOf('<ElTableColumn label="缺口"')
+    if (i < 0) return ''
+    const j = vueSrc.indexOf('</ElTableColumn>', i)
+    return j > 0 ? vueSrc.slice(i, j) : vueSrc.slice(i, 900)
+  })()
+  const gapGuardIdx = gapColBlock.indexOf('v-if="!row.gapReliable"')
+  const gapValueIdx = gapColBlock.indexOf('v-else-if="row.shortage > 0"')
+  const pt22b =
+    gapColBlock.length > 0 &&
+    gapGuardIdx >= 0 &&
+    gapValueIdx > gapGuardIdx &&
+    /hasIncompleteGapScope/.test(vueSrc) &&
+    /要看真实缺口，请用根订单号单独查询/.test(vueSrc)
+  assert(
+    'PT22b 静态：页面在口径不完整时不落缺口数字（显示 —）并提示「真实缺口按根订单号查」',
+    pt22b,
+    `缺口列块=${gapColBlock.length > 0} 不可信分支=${gapGuardIdx >= 0} 只在可信分支渲染数值=${gapValueIdx > gapGuardIdx} 提示开关=${/hasIncompleteGapScope/.test(vueSrc)} 提示文案=${/要看真实缺口，请用根订单号单独查询/.test(vueSrc)}`
   )
 
   //   反向自证：把 `?? v` 改成 `?? '-'` → 转红
+  //
+  // 2026-11-26 更正：承诺状态的取词已挪进共享词典 `codeLabels.ts` 的 `commitmentStatusLabel()`
+  //   （页面里不再有本地 `COMMITMENT_LABELS` 常量），判据随之改到**真正的实现位置**：
+  //   页面侧查「供给类型本地兜底」+「承诺状态走共享取词」，共享侧查「词典未收录 ⇒ 原样返回后端码」。
   const pt05 =
     /SUPPLY_TYPE_LABELS\[v\]\s*\?\?\s*v/.test(vueSrc) &&
-    /COMMITMENT_LABELS\[v\]\s*\?\?\s*v/.test(vueSrc)
+    /commitmentStatusLabel\(/.test(vueSrc) &&
+    /dict\[v\]\s*\?\?\s*v/.test(codeLabelsSrc)
   assert(
     'PT05 静态：未知供给类型/承诺状态原样显示（不吞成空白/占位符）',
     pt05,
-    `供给类型降级=${/SUPPLY_TYPE_LABELS\[v\]\s*\?\?\s*v/.test(vueSrc)} 承诺状态降级=${/COMMITMENT_LABELS\[v\]\s*\?\?\s*v/.test(vueSrc)}`
+    `供给类型降级=${/SUPPLY_TYPE_LABELS\[v\]\s*\?\?\s*v/.test(vueSrc)} 承诺状态走共享词典=${/commitmentStatusLabel\(/.test(vueSrc)} 共享兜底原样透码=${/dict\[v\]\s*\?\?\s*v/.test(codeLabelsSrc)}`
   )
 
   // PT06 零写调用：本页只读（后端也只读）
@@ -17391,14 +18481,16 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT14 空态说人话：告诉用户「为什么空、下一步怎么办」
-  const pt14 =
-    /ElEmpty/.test(vueSrc) &&
-    /换一版/.test(vueSrc) &&
-    /没有符合当前筛选条件/.test(vueSrc)
+  //
+  // 2026-11-26 更正：判据必须框在**模板里的那整句**上。
+  //   旧判据只搜半句「没有符合当前筛选条件」，而文件头注释里也写着这半句 ⇒
+  //   反向自证把模板里的整句改掉后，注释里的半句仍命中 ⇒ 判据打不红（假绿）。
+  const PT14_EMPTY_TEXT = '没有符合当前筛选条件的分配记录。换个条件或点「重置」。'
+  const pt14 = /ElEmpty/.test(vueSrc) && /换一版/.test(vueSrc) && vueSrc.includes(PT14_EMPTY_TEXT)
   assert(
     'PT14 静态：空态说清「为什么空 / 下一步怎么办」（换一版 / 改条件）',
     pt14,
-    `ElEmpty=${/ElEmpty/.test(vueSrc)} 提示文案=${/换一版/.test(vueSrc) && /没有符合当前筛选条件/.test(vueSrc)}`
+    `ElEmpty=${/ElEmpty/.test(vueSrc)} 提示文案=${/换一版/.test(vueSrc) && vueSrc.includes(PT14_EMPTY_TEXT)}`
   )
 
   // PT15 齐套表三列齐全：需求量 / 已分配 / 缺口（缺一列就答不了「齐没齐」）
@@ -17424,6 +18516,134 @@ function verifyPeggingTraceStatic() {
   // PT17 无页头大标题（2026-10-16 定调：页面不要大标题页头）
   const pt17 = !/page-title|page-header/.test(vueSrc)
   assert('PT17 静态：页面无大标题页头', pt17, pt17 ? '无' : '出现 page-title/page-header')
+
+  /* ===== PT23～PT27：稿 v0.2 §4 P07 第 230 行（2026-11-30 收口）=====
+   *
+   * 稿原文：「从**真实 Supply 出发**，支持按物料、工厂、**仓库代码/名称**、来源单据类型/号码、PV 查
+   *   **Supply→Allocation→Demand→受影响顶层 SO/PI**；亦可自 P02 节点反向进入，
+   *   **支持共享 Supply 的多 Demand 承接核账**。」
+   *
+   * 我方零后端依赖能落地的两条：① 两张表补「订单类型（SO/PI）」列；② 新增「来源（Supply）承接小结」。
+   * 其余（仓库筛选 / 来源单据类型取值 / 未闭合结果 / SH 身份 / PI Position 定位键）
+   *   在后端读面缺 ⇒ 页面不编，已去函 5号位（PT27 把「不摆假仓库筛选」锁住）。
+   *
+   * ⚠️ 判据锚点必须落在**模板代码**上，不能落在文件头注释里
+   *   （探针读源码不剥注释 ⇒ 只锚字面量会被注释里的同一句话顶成假绿）。
+   * 反向自证：删列 / 去掉归组守卫 / 去掉「不是可用量」口径说明 / 把仓码塞进查询参数 ⇒ 逐条转红。
+   */
+  const ptOrderScopeTable = (() => {
+    const i = vueSrc.indexOf('<!-- 订单齐套 -->')
+    if (i < 0) return ''
+    const j = vueSrc.indexOf('<!-- 分配明细 -->', i)
+    return j > i ? vueSrc.slice(i, j) : vueSrc.slice(i, 6000)
+  })()
+
+  // PT23 订单齐套表有「订单类型」列（顶层 SO/PI 在列表上看得见）
+  const pt23 =
+    ptOrderScopeTable.length > 0 &&
+    /label="订单类型"/.test(ptOrderScopeTable) &&
+    /orderTypeLabel\(row\.orderType\)/.test(ptOrderScopeTable)
+  assert(
+    'PT23 静态：订单齐套表有「订单类型（SO/PI）」列（稿 P07「受影响顶层 SO/PI」）',
+    pt23,
+    `表块=${ptOrderScopeTable.length > 0} 列=${/label="订单类型"/.test(ptOrderScopeTable)} 取值=${/orderTypeLabel\(row\.orderType\)/.test(ptOrderScopeTable)}`
+  )
+
+  // PT24 分配明细表有「订单类型」列
+  const pt24 =
+    ptDetailTable.length > 0 &&
+    /label="订单类型"/.test(ptDetailTable) &&
+    /orderTypeLabel\(row\.orderType\)/.test(ptDetailTable)
+  assert(
+    'PT24 静态：分配明细表有「订单类型（SO/PI）」列',
+    pt24,
+    `表块=${ptDetailTable.length > 0} 列=${/label="订单类型"/.test(ptDetailTable)} 取值=${/orderTypeLabel\(row\.orderType\)/.test(ptDetailTable)}`
+  )
+
+  // PT25 store：供给清单（Supply-first 主表）的归组口径（2026-12-01 改版）
+  //   ① **Source 身份**怎么认：有来源单据号 ⇒（类型, 工厂, 单据号）；
+  //      没有来源单据号 ⇒（类型, 工厂, 物料编码）—— 库存这类必须**合成一行**，
+  //      **不许整批剔掉**（旧口径「无单据号不成组」会把大半数据面凭空删掉）。
+  //   ② 受影响顶层订单要分开数「客户订单 / 生产指示」（稿的 SO/PI）。
+  //   ③ 供给清单取数走**独立窗口**（不分页）⇒ 归组数不随明细翻页跳动。
+  const supplyListBlock = (() => {
+    const i = storeSrc.indexOf('const supplyList = computed')
+    if (i < 0) return ''
+    const j = storeSrc.indexOf('const supplyWindowTruncated', i)
+    return j > i ? storeSrc.slice(i, j) : storeSrc.slice(i, 4000)
+  })()
+  const pt25 =
+    supplyListBlock.length > 0 &&
+    /\$\{docNo\}/.test(supplyListBlock) &&
+    /物料:\$\{row\.materialCode\}/.test(supplyListBlock) &&
+    !/if \(!docNo\) continue/.test(supplyListBlock) &&
+    /customerOrderCount/.test(supplyListBlock) &&
+    /productionInstructionCount/.test(supplyListBlock) &&
+    /const supplyWindow = ref/.test(storeSrc)
+  assert(
+    'PT25 静态：供给清单按「有单据号按单据、无单据号按物料+工厂」归组（不丢弃），并分开数客户订单/生产指示',
+    pt25,
+    `块=${supplyListBlock.length > 0} 按单据归组=${/\$\{docNo\}/.test(supplyListBlock)} 按物料归组=${/物料:\$\{row\.materialCode\}/.test(supplyListBlock)} 无单据号不成组=${/if \(!docNo\) continue/.test(supplyListBlock)} 客户订单=${/customerOrderCount/.test(supplyListBlock)} 生产指示=${/productionInstructionCount/.test(supplyListBlock)} 独立窗口=${/const supplyWindow = ref/.test(storeSrc)}`
+  )
+
+  // PT26 页面：「供给清单」主表（8 列）+「不是可用量」口径说明 + 未闭合结果独立页签
+  //   （稿第 235 行：非正式、非承诺结果**不得**与正式 Supply/Allocation 混表）
+  const pt26 =
+    /label="供给清单"/.test(vueSrc) &&
+    /label="承接概览"/.test(vueSrc) &&
+    /<strong>不是该来源的可用量<\/strong>/.test(vueSrc) &&
+    /name="uncommitted"/.test(vueSrc) &&
+    /label="非承诺结果"/.test(vueSrc)
+  assert(
+    'PT26 静态：页面有「供给清单」主表、写明承接量不是可用量、未闭合结果单列页签',
+    pt26,
+    `供给清单=${/label="供给清单"/.test(vueSrc)} 承接概览列=${/label="承接概览"/.test(vueSrc)} 口径说明=${/<strong>不是该来源的可用量<\/strong>/.test(vueSrc)} 非承诺页签=${/name="uncommitted"/.test(vueSrc)}`
+  )
+
+  // PT27 不摆「假仓库筛选」：后端查询参数里没有仓码/仓名这一项（dev 实测传了也不生效），
+  //   摆出来就是点了没反应的控件 ⇒ 不许往查询参数里塞仓码。
+  const currentFilterParamsBlock = (() => {
+    const i = storeSrc.indexOf('function currentFilterParams')
+    if (i < 0) return ''
+    const j = storeSrc.indexOf('async function loadList', i)
+    return j > i ? storeSrc.slice(i, j) : storeSrc.slice(i, 1200)
+  })()
+  const pt27 =
+    currentFilterParamsBlock.length > 0 &&
+    !/warehouseCode/i.test(currentFilterParamsBlock) &&
+    !/v-model="filter\.[^"]*[wW]arehouse/i.test(vueSrc)
+  assert(
+    'PT27 静态：查询参数不含仓码、页面不摆仓库筛选（后端无该谓词 ⇒ 不摆假筛选）',
+    pt27,
+    `参数块=${currentFilterParamsBlock.length > 0} 参数无仓码=${!/warehouseCode/i.test(currentFilterParamsBlock)} 页面无仓码控件=${!/v-model="filter\.[^"]*[wW]arehouse/i.test(vueSrc)}`
+  )
+
+  // PT28 「来源单据类型」的**值域**＝冻结 07 v5.1.17 §5 PSA 表第 4221 行的五值
+  //   （依据 4号位致5号位 2026-12-01 函 §二 R10）。
+  //   ⚠️ 借错域的后果是**静默失效**：2号位 按冻结五值落列后，下拉选「供给类型」那套七码的任何一项都 0 行
+  //   （用户看不出是值域对不上，只会以为「这批货没有来源类型」）。
+  //   ⚠️ 判据只切**词典本体**（从 export 到第一个收尾 `}`）⇒ 文件头注释里出现的码不参与判断。
+  const sdtDictBlock = (
+    codeLabelsSrc.match(/export const SUPPLY_DOCUMENT_TYPE_LABELS[\s\S]*?\n\}/) ?? ['']
+  )[0]
+  const pt28Five = [
+    'STOCK',
+    'SHIPPING_INSTRUCTION',
+    'PURCHASE_ORDER',
+    'PRODUCTION_INSTRUCTION',
+    'PIPELINE'
+  ]
+  const pt28 =
+    sdtDictBlock.length > 0 &&
+    pt28Five.every((c) => new RegExp(`\\b${c}:`).test(sdtDictBlock)) &&
+    !/\b(INVENTORY|WIP|INTER_FACTORY_ORDER|NEW_REQUIREMENT)\s*:/.test(sdtDictBlock) &&
+    /Object\.entries\(SUPPLY_DOCUMENT_TYPE_LABELS\)/.test(vueSrc) &&
+    /supplyDocumentTypeLabel\(row\.supplyDocumentType\)/.test(vueSrc)
+  assert(
+    'PT28 静态：来源单据类型值域＝冻结五值（不混「供给类型」七码），下拉与行内取词同词典',
+    pt28,
+    `块=${sdtDictBlock.length > 0} 五值齐=${pt28Five.every((c) => new RegExp(`\\b${c}:`).test(sdtDictBlock))} 无七码=${!/\b(INVENTORY|WIP|INTER_FACTORY_ORDER|NEW_REQUIREMENT)\s*:/.test(sdtDictBlock)} 下拉走词典=${/Object\.entries\(SUPPLY_DOCUMENT_TYPE_LABELS\)/.test(vueSrc)} 行内取词=${/supplyDocumentTypeLabel\(row\.supplyDocumentType\)/.test(vueSrc)}`
+  )
 }
 
 /* ==================== [PI] PI 位置页（/aps/pi）====================
@@ -17447,7 +18667,9 @@ function verifyPiStatic() {
 
   // PI01 手写假 PI 已彻底删除（原先 api/pi.ts 内嵌 8 条 PI-2026-000x）
   const fakePi = /PI-2026-000\d/.test(apiCode + storeCode + typesCode + vueCode)
-  const fakeArray = /\bpiListData\b|\bapplyFilter\b|\btoListItem\b/.test(apiCode + storeCode + typesCode + vueCode)
+  const fakeArray = /\bpiListData\b|\bapplyFilter\b|\btoListItem\b/.test(
+    apiCode + storeCode + typesCode + vueCode
+  )
   assert(
     'PI01 静态：PI 页无手写假 PI 数据、无桩数组',
     !fakePi && !fakeArray,
@@ -17481,8 +18703,15 @@ function verifyPiStatic() {
   )
 
   // PI04 位置类型字典 = 6 个预留值，且旧的 6 个自拟值一个都不许回来
-  const dictBlock = (commonCode.match(/PI_POSITION_TYPES\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '')
-  const reserved = ['STAGE_WAITING', 'FIRST_STAGE_PENDING', 'XC', 'INTERPLANT_TRANSIT', 'UNLOCATED', 'WAITING_INBOUND']
+  const dictBlock = commonCode.match(/PI_POSITION_TYPES\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? ''
+  const reserved = [
+    'STAGE_WAITING',
+    'FIRST_STAGE_PENDING',
+    'XC',
+    'INTERPLANT_TRANSIT',
+    'UNLOCATED',
+    'WAITING_INBOUND'
+  ]
   const dictOk = reserved.every((v) => dictBlock.includes(`'${v}'`))
   const invented = ['ERP_REMAINING', 'CROSS_STAGE', "'PRODUCTION'", "'TRANSIT'", "'WAITING'"]
   const inventedHit = invented.filter((v) => dictBlock.includes(v))
@@ -17504,7 +18733,9 @@ function verifyPiStatic() {
   // PI06 服务端分页真的发 skip/take，且 take 夹到后端上限 500
   // （后端 2026-10-17 起也是夹到 500；前端自夹作双保险）
   const paging = /skip:\s*\(pageIndex\.value\s*-\s*1\)\s*\*\s*pageSize\.value/.test(storeCode)
-  const capped = /Math\.min\(pageSize\.value,\s*PAGE_SIZE_CAP\)/.test(storeCode) && /PAGE_SIZE_CAP\s*=\s*500/.test(storeCode)
+  const capped =
+    /Math\.min\(pageSize\.value,\s*PAGE_SIZE_CAP\)/.test(storeCode) &&
+    /PAGE_SIZE_CAP\s*=\s*500/.test(storeCode)
   assert(
     'PI06 静态：列表走服务端分页 skip/take 且 take 夹到 500',
     paging && capped,
@@ -17524,7 +18755,9 @@ function verifyPiStatic() {
   )
 
   // PI08 推断出来的 MES 资格不许复活（原 mesEligible 由「无 UNLOCATED + 无占位」前端推导）
-  const mesInfer = /\bmesEligible\b|\bmesStats\b|\bMES_ELIGIBLE\b/.test(vueCode + storeCode + typesCode + apiCode)
+  const mesInfer = /\bmesEligible\b|\bmesStats\b|\bMES_ELIGIBLE\b/.test(
+    vueCode + storeCode + typesCode + apiCode
+  )
   assert(
     'PI08 静态：无前端推断的 mesEligible / mesStats',
     !mesInfer,
@@ -17532,8 +18765,11 @@ function verifyPiStatic() {
   )
 
   // PI09 U16 只保留数据驱动判据 positionType === 'UNLOCATED'，U17/U18 不显示
-  const u16 = /positionType\s*===\s*UNLOCATED|'UNLOCATED'/.test(vueCode) && /isUnlocated/.test(vueCode)
-  const u1718 = /NO_PI|PLACEHOLDER_DEPENDENCY|isPlanningOnlyPlaceholder/.test(vueCode + storeCode + typesCode)
+  const u16 =
+    /positionType\s*===\s*UNLOCATED|'UNLOCATED'/.test(vueCode) && /isUnlocated/.test(vueCode)
+  const u1718 = /NO_PI|PLACEHOLDER_DEPENDENCY|isPlanningOnlyPlaceholder/.test(
+    vueCode + storeCode + typesCode
+  )
   assert(
     'PI09 静态：U16 数据驱动保留 / U17·U18 不显示',
     u16 && !u1718,
@@ -17541,12 +18777,10 @@ function verifyPiStatic() {
   )
 
   // PI10 供给构成整块下线（原 9 类自拟 SupplyType + 供给拆解表 + 供给类型分布）
-  const supply = /SupplyTraceLine|supplyTypeCounts|供给拆解|供给类型分布|供给构成/.test(vueCode + storeCode + typesCode + apiCode)
-  assert(
-    'PI10 静态：供给构成整块下线',
-    !supply,
-    supply ? '仍有供给构成区块' : '供给区块已移除'
+  const supply = /SupplyTraceLine|supplyTypeCounts|供给拆解|供给类型分布|供给构成/.test(
+    vueCode + storeCode + typesCode + apiCode
   )
+  assert('PI10 静态：供给构成整块下线', !supply, supply ? '仍有供给构成区块' : '供给区块已移除')
 
   // PI11 KPI 只能来自 /summary 服务端聚合，不许拿 list.length 当总数
   const totalFromSummary = /summary\.value\?\.totalPositions\s*\?\?\s*0/.test(storeCode)
@@ -17570,12 +18804,16 @@ function verifyPiStatic() {
   //   5号位 2026-10-17 回执 §一 确认：渲染它等于告诉用户「有溯源」，反而误导。
   //   同时不得再出现「部分位置行带来源信息」这类正面断言（值非空 ≠ 有来源）。
   const sourceKeyRendered =
-    /row\.sourceKey\b/.test(vueCode) || /prop="sourceKey"/.test(vueCode) || /detailHasTrace/.test(vueCode)
+    /row\.sourceKey\b/.test(vueCode) ||
+    /prop="sourceKey"/.test(vueCode) ||
+    /detailHasTrace/.test(vueCode)
   const traceClaim = /带来源信息|有来源信息/.test(vueCode)
   assert(
     'PI22 静态：sourceKey 不渲染，也不宣称「行带来源信息」',
     !sourceKeyRendered && !traceClaim,
-    !sourceKeyRendered && !traceClaim ? '兜底标记未泄漏到视图' : `渲染=${sourceKeyRendered} 宣称=${traceClaim}`
+    !sourceKeyRendered && !traceClaim
+      ? '兜底标记未泄漏到视图'
+      : `渲染=${sourceKeyRendered} 宣称=${traceClaim}`
   )
 
   // PI13 页面名 = 冻结中文术语「生产指示位置」（11-12 去掉字母 PI），旧自拟名不得出现在活代码里
@@ -17589,8 +18827,25 @@ function verifyPiStatic() {
   )
 
   // PI14 DTO 字段集与冻结 07:4042-4062 一一对应，不多不少
-  const dtoBlock = (typesCode.match(/export interface PiPositionDto \{([\s\S]*?)\n\}/)?.[1] ?? '')
-  const frozen = ['id', 'scheduleRunId', 'planVersionId', 'productionInstructionNo', 'materialId', 'materialCode', 'positionType', 'quantity', 'currentStageCode', 'nextStageCode', 'availableTime', 'sourceType', 'sourceKey', 'issueCode', 'confidence', 'createdAt']
+  const dtoBlock = typesCode.match(/export interface PiPositionDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const frozen = [
+    'id',
+    'scheduleRunId',
+    'planVersionId',
+    'productionInstructionNo',
+    'materialId',
+    'materialCode',
+    'positionType',
+    'quantity',
+    'currentStageCode',
+    'nextStageCode',
+    'availableTime',
+    'sourceType',
+    'sourceKey',
+    'issueCode',
+    'confidence',
+    'createdAt'
+  ]
   const missing = frozen.filter((f) => !new RegExp(`\\b${f}[?]?:`).test(dtoBlock))
   assert(
     'PI14 静态：PiPositionDto 16 字段齐全',
@@ -17733,11 +18988,18 @@ async function verifyPi(token) {
   // 动态段需要一个真有位置的版本（dev 上 ACTIVE 版本为空、最新版本也空）
   const vres = await call('GET', '/api/schedule/versions', { token, query: { take: 60 } })
   const vlist = Array.isArray(vres.json?.data) ? vres.json.data : []
-  assert('PI15 动态：GET /api/schedule/versions 可取版本列表', vres.ok && vlist.length > 0, `版本数=${vlist.length}`)
+  assert(
+    'PI15 动态：GET /api/schedule/versions 可取版本列表',
+    vres.ok && vlist.length > 0,
+    `版本数=${vlist.length}`
+  )
 
   let picked = null
   for (const v of vlist) {
-    const s = await call('GET', '/api/pi-position/summary', { token, query: { planVersionId: v.id } })
+    const s = await call('GET', '/api/pi-position/summary', {
+      token,
+      query: { planVersionId: v.id }
+    })
     if ((s.json?.data?.totalPositions ?? 0) > 0) {
       picked = { id: v.id, total: s.json.data.totalPositions, summary: s.json.data }
       break
@@ -17763,10 +19025,32 @@ async function verifyPi(token) {
   )
 
   // PI17 列表行的键必须全部是冻结字段，出现未知键即契约漂移
-  const lres = await call('GET', '/api/pi-position', { token, query: { planVersionId: picked.id, take: 5 } })
+  const lres = await call('GET', '/api/pi-position', {
+    token,
+    query: { planVersionId: picked.id, take: 5 }
+  })
   const rows = Array.isArray(lres.json?.data) ? lres.json.data : []
-  const frozenKeys = new Set(['id', 'scheduleRunId', 'planVersionId', 'productionInstructionNo', 'materialId', 'materialCode', 'positionType', 'quantity', 'currentStageCode', 'nextStageCode', 'availableTime', 'sourceType', 'sourceKey', 'issueCode', 'confidence', 'createdAt'])
-  const unknown = rows.length ? [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !frozenKeys.has(k)) : []
+  const frozenKeys = new Set([
+    'id',
+    'scheduleRunId',
+    'planVersionId',
+    'productionInstructionNo',
+    'materialId',
+    'materialCode',
+    'positionType',
+    'quantity',
+    'currentStageCode',
+    'nextStageCode',
+    'availableTime',
+    'sourceType',
+    'sourceKey',
+    'issueCode',
+    'confidence',
+    'createdAt'
+  ])
+  const unknown = rows.length
+    ? [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !frozenKeys.has(k))
+    : []
   assert(
     'PI17 动态：列表行键全部落在冻结 16 字段内',
     rows.length > 0 && unknown.length === 0,
@@ -17775,7 +19059,18 @@ async function verifyPi(token) {
 
   // PI18 positionType 实测值必须都在 6 个预留值里（出现第 7 个 = 码表又漂了）
   const seen = [...new Set(rows.map((r) => r.positionType))]
-  const offDict = seen.filter((t) => !['STAGE_WAITING', 'STAGE_WIP', 'FIRST_STAGE_PENDING', 'XC', 'INTERPLANT_TRANSIT', 'UNLOCATED', 'WAITING_INBOUND'].includes(t))
+  const offDict = seen.filter(
+    (t) =>
+      ![
+        'STAGE_WAITING',
+        'STAGE_WIP',
+        'FIRST_STAGE_PENDING',
+        'XC',
+        'INTERPLANT_TRANSIT',
+        'UNLOCATED',
+        'WAITING_INBOUND'
+      ].includes(t)
+  )
   assert(
     'PI18 动态：positionType 取值都在前端预留的 6 值内',
     offDict.length === 0,
@@ -17785,9 +19080,15 @@ async function verifyPi(token) {
   // PI19 take 超上限 → 夹到 500（5号位 2026-10-17 已修，原来静默回落 100）
   //   判据：take=600 的返回条数必须与 take=500 **完全相同**（版本行数不足 500 时同样成立），
   //   而不是退到 100。前端仍自夹 ≤500 作双保险。
-  const take500 = await call('GET', '/api/pi-position', { token, query: { planVersionId: picked.id, take: 500 } })
+  const take500 = await call('GET', '/api/pi-position', {
+    token,
+    query: { planVersionId: picked.id, take: 500 }
+  })
   const len500 = Array.isArray(take500.json?.data) ? take500.json.data.length : -1
-  const over = await call('GET', '/api/pi-position', { token, query: { planVersionId: picked.id, take: 600 } })
+  const over = await call('GET', '/api/pi-position', {
+    token,
+    query: { planVersionId: picked.id, take: 600 }
+  })
   const overLen = Array.isArray(over.json?.data) ? over.json.data.length : -1
   assert(
     'PI19 动态：take 超上限夹到 500（与 take=500 同长，不再回落 100）',
@@ -17801,7 +19102,10 @@ async function verifyPi(token) {
     skip('PI20 动态', '取不到 productionInstructionNo')
     return
   }
-  const dres = await call('GET', `/api/pi-position/${encodeURIComponent(piNo)}`, { token, query: { planVersionId: picked.id } })
+  const dres = await call('GET', `/api/pi-position/${encodeURIComponent(piNo)}`, {
+    token,
+    query: { planVersionId: picked.id }
+  })
   const drows = Array.isArray(dres.json?.data) ? dres.json.data : []
   const allSamePi = drows.length > 0 && drows.every((r) => r.productionInstructionNo === piNo)
   assert(
@@ -17811,7 +19115,10 @@ async function verifyPi(token) {
   )
 
   // PI21 筛选参数真实生效（positionType=BOGUS 必须返回空，而不是被忽略）
-  const bogus = await call('GET', '/api/pi-position', { token, query: { planVersionId: picked.id, positionType: 'BOGUS_TYPE_X', take: 5 } })
+  const bogus = await call('GET', '/api/pi-position', {
+    token,
+    query: { planVersionId: picked.id, positionType: 'BOGUS_TYPE_X', take: 5 }
+  })
   const bogusLen = Array.isArray(bogus.json?.data) ? bogus.json.data.length : -1
   assert(
     'PI21 动态：positionType 筛选真实生效（未知值返空）',
@@ -17853,17 +19160,18 @@ function verifyOrderStatic() {
   const overviewCode = strip(readSrc('views/Aps/Overview.vue'))
   const fixturesCode = strip(readSrc('api/aps-v1/__mocks__/fixtures.ts'))
   const all = apiCode + typesCode + commonCode + storeCode + vueCode
+  // 2026-11-29：列表列的**元数据单一真相源** = `src/constants/apsOrderColumns.ts`
+  //   （主表改 v-for 动态渲染 ⇒ 列标题不再写在 Order.vue 里）⇒ 列位断言改打注册表。
+  const colsCode = strip(readSrc('constants/apsOrderColumns.ts'))
+  // P09 排产异常与原因解释页的订单池：订单状态**仍在那里渲染**（本轮只撤订单页）
+  const poolCode = strip(readSrc('views/Aps/components/OrderPoolPanel.vue'))
 
   // OD01 四个自拟订单类型彻底删除，且不得被重新引入
   const ghostTypes =
     /\bOrderBasicInfo\b|\bOrderScheduleDetailDto\b|\bOrderSummaryStatus\b|\bORDER_SUMMARY_STATUS_LABELS\b/.test(
       all
     )
-  assert(
-    'OD01 静态：四个自拟订单类型已彻底删除',
-    !ghostTypes,
-    ghostTypes ? '仍有引用' : '已清零'
-  )
+  assert('OD01 静态：四个自拟订单类型已彻底删除', !ghostTypes, ghostTypes ? '仍有引用' : '已清零')
 
   // OD02 列表 DTO 字段名必须是后端真名（id / quantity / mtS_InstructionNo / priority）
   //  - 旧前端用的是 orderId / orderQty / productionInstructionNo / prioritySegmentCode —— 后端一个都没有
@@ -17894,7 +19202,10 @@ function verifyOrderStatic() {
 
   // OD04 页面不引用任何被删字段（两种写法都堵：`row.X` 与 prop="X"）
   //  —— PI07 只查 row.X 漏查 prop="X" 的整列绑定，是同型第三次
-  const deadFields = ['orderId', 'orderQty', 'materialName', 'prioritySegmentCode', 'customerCode']
+  // ⚠️ 2026-11-29：`materialName` **不再是死字段** —— 5号位 11-29 复函 §四已落码投影品名
+  //   （r14522，在既有 `LEFT JOIN Material` 上多投影一列）⇒ 列表「品番/品名」格正式读它，
+  //   键缺显「品名未提供」（禁由品番反推）⇒ 把它留在死字段表里会变成**假红**。
+  const deadFields = ['orderId', 'orderQty', 'prioritySegmentCode', 'customerCode']
   const hitDead = deadFields.filter(
     (f) => new RegExp(`row\\.${f}\\b`).test(vueCode) || new RegExp(`prop="${f}"`).test(vueCode)
   )
@@ -17905,8 +19216,7 @@ function verifyOrderStatic() {
   )
 
   // OD05 三组硬编码假下拉全部删除，且不得再出现那些字面量
-  const fakeOptions =
-    /F-SUZ-01|F-CDG-02|F-BJ-01|CUST-00\d|\bINJECTION\b|\bASSEMBLY\b/.test(all)
+  const fakeOptions = /F-SUZ-01|F-CDG-02|F-BJ-01|CUST-00\d|\bINJECTION\b|\bASSEMBLY\b/.test(all)
   const baseConsts =
     /CUSTOMER_OPTIONS|FACTORY_BASE|PRODUCT_FAMILY_BASE|ORDER_FACTORIES|ORDER_CUSTOMERS/.test(all)
   assert(
@@ -17929,51 +19239,49 @@ function verifyOrderStatic() {
   )
   // 三值里的 OPEN/CLOSED 不得再占 ORDER_STATUSES 的位（CLOSED 从未在 07:3611 六值内）
   const sNoLegacy = !statusDict.includes("'CLOSED'")
-  const d3 = ['ON_TIME', 'FIRST_DELAY', 'REPEATED_DELAY'].every((v) =>
-    delayDict.includes(`'${v}'`)
-  )
+  const d3 = ['ON_TIME', 'FIRST_DELAY', 'REPEATED_DELAY'].every((v) => delayDict.includes(`'${v}'`))
   assert(
     'OD06 静态：订单状态词表 = 冻结 07:3611 六值（不再是三值），延迟状态另成一套',
     s6 && sNoLegacy && d3,
     `六值齐=${s6} 三值残留CLOSED=${!sNoLegacy} DelayStatus=${d3}`
   )
 
-  // OD06b 筛选下拉只放实测真查得到的值 —— 六值里五个在域无产出，进了下拉就是「选了必空」的假筛选
-  //   实测（dev 2026-10-19）：PLANNED → v190 total=22,017 / v195 total=1；OPEN → v2/v5 total=22,163；
-  //   NEW / CONFIRMED / IN_PROGRESS / COMPLETED / CANCELLED → total=0。
-  //   ⇒ 词表六值（能渲染）+ 下拉两项（能筛），两者故意不等。
-  //   视图侧必须用 ORDER_STATUS_FILTER_OPTIONS，不得直接 v-for ORDER_STATUSES。
-  const filterOptions = commonCode.match(/ORDER_STATUS_FILTER_OPTIONS\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? ''
-  const foHas = ['PLANNED', 'OPEN'].every((v) => filterOptions.includes(`'${v}'`))
-  const foNoZero = ['NEW', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'].every(
-    (v) => !filterOptions.includes(`'${v}'`)
-  )
-  const viewUsesOptions = /ORDER_STATUS_FILTER_OPTIONS/.test(vueCode)
-  const viewNotFullTable = !/v-for="s in ORDER_STATUSES"/.test(vueCode)
-  // 历史遗留 Open 必须仍有中文标签（老版本 22,163 行不能显示成裸英文）
-  const legacyLabeled = /OPEN:\s*'进行中'/.test(commonCode) || /\[ORDER_STATUS_LEGACY_OPEN\]:\s*'进行中'/.test(commonCode)
+  // OD06b 订单状态**筛选维度已撤除**（2026-11-29 用户拍板「订单状态和优先级这两个字段去掉，
+  //   列表和筛选区域都去掉」）⇒ 后端 `status` 筛参不再由本页下发，筛选下拉连同导出一起删。
+  //   ⚠️ 六值词表 / 中文标签 / 未知值降级**一律保留**（P09 订单池仍在渲染订单状态）——
+  //      撤的是「筛选维度」，不是「词表」。
+  const filterOptionsGone = !/ORDER_STATUS_FILTER_OPTIONS/.test(commonCode)
+  const noStatusSelect = !/placeholder="订单状态"/.test(vueCode) && !/\bstatusInput\b/.test(vueCode)
+  const noStatusParam =
+    !/status:\s*statusInput/.test(vueCode) && !/setFilter\(\{[^}]*\bstatus\b/.test(vueCode)
+  const dictKept =
+    /export const ORDER_STATUSES/.test(commonCode) &&
+    /export const ORDER_STATUS_LABELS/.test(commonCode) &&
+    /export const normalizeOrderStatus/.test(commonCode)
   assert(
-    'OD06b 静态：状态筛选下拉 = PLANNED + OPEN 两项（五值零产出不入下拉），历史 Open 仍有中文标签',
-    foHas && foNoZero && viewUsesOptions && viewNotFullTable && legacyLabeled,
-    `下拉两项=${foHas} 零产出已排除=${foNoZero} 视图用FILTER_OPTIONS=${viewUsesOptions} 未直用全表=${viewNotFullTable} 遗留标签=${legacyLabeled}`
+    'OD06b 静态：订单状态筛选维度已撤除（下拉候选导出已删、页面不再下发 status 筛参），六值词表保留',
+    filterOptionsGone && noStatusSelect && noStatusParam && dictKept,
+    `导出已删=${filterOptionsGone} 页面无状态控件=${noStatusSelect} 不下发status=${noStatusParam} 词表保留=${dictKept}`
   )
 
   // OD07 未知状态降级原样显示（实库 status='Open' / 'CONFIRMED' 都不在冻结词表内）
-  //  - 断言**必须限定在两个标签函数体内**：全文件搜 `?? raw` 会匹到别处的降级写法，
+  //  - 断言**必须限定在标签函数体内**：全文件搜 `?? raw` 会匹到别处的降级写法，
   //    把标签函数的降级删掉照样判绿（PI03 / GT02 同型「匹到别的声明」的第三次复发）
   //  - 2026-11-02：交付状态标签函数由 `delayLabel`（ERP 维度）换成 `riskLabel`（计划派生）
+  //  - 2026-11-29：订单状态已**不在订单页渲染**（列表列/筛选/详情面全撤）⇒ 状态标签的降级断言
+  //    改打在 **P09 订单池**（OrderPoolPanel.vue）—— 它仍渲染订单状态。
   const delayFn =
     vueCode.match(/function riskLabel\([^)]*\)\s*:\s*string\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
-  const statusFn =
-    vueCode.match(/function statusLabel\([^)]*\)\s*:\s*string\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
   const delayDegrade = /\?\?\s*raw/.test(delayFn)
-  const statusDegrade = /:\s*raw\s*$/.test(statusFn.trim()) || /:\s*raw\s*\n\}/.test(statusFn)
-  const hasNormalize =
-    /export const normalizeOrderStatus/.test(commonCode) && /normalizeOrderStatus/.test(statusFn)
+  const poolDegrade =
+    /normalizeOrderStatus/.test(poolCode) &&
+    /ORDER_STATUS_LABELS/.test(poolCode) &&
+    /\?\?\s*'未提供'/.test(poolCode)
+  const hasNormalize = /export const normalizeOrderStatus/.test(commonCode)
   assert(
-    'OD07 静态：状态未知值降级原样显示，不做枚举校验',
-    delayDegrade && statusDegrade && hasNormalize,
-    `riskLabel降级=${delayDegrade} statusLabel降级=${statusDegrade} 归一=${hasNormalize}`
+    'OD07 静态：状态未知值降级原样显示，不做枚举校验（订单页已不渲染状态 ⇒ 降级断言打在 P09 订单池）',
+    delayDegrade && poolDegrade && hasNormalize,
+    `riskLabel降级=${delayDegrade} 订单池降级=${poolDegrade} 归一=${hasNormalize}`
   )
 
   // OD08 三个端点全部传 planVersionId（漏传一律 code=400）
@@ -17990,7 +19298,11 @@ function verifyOrderStatic() {
   // OD09 pageSize 夹到 ≤200（后端 >200 静默回落 50，传 500 用户会以为只有 50 条）
   const hasCap = /PAGE_SIZE_CAP\s*=\s*200/.test(storeCode)
   const capApplied = /Math\.min\(pageSize\.value, PAGE_SIZE_CAP\)/.test(storeCode)
-  assert('OD09 静态：pageSize 自夹 ≤200', hasCap && capApplied, `上限常量=${hasCap} 生效=${capApplied}`)
+  assert(
+    'OD09 静态：pageSize 自夹 ≤200',
+    hasCap && capApplied,
+    `上限常量=${hasCap} 生效=${capApplied}`
+  )
 
   // OD10 风险卡仍下线 / 未排产卡**重新上线**（2026-11-02 口径反转，5号位 r14009 答复函 §二）
   //  - riskCount 查的是另一张表 `OrderScheduleSummary`（dev 实测 0 行、当前无写入方）
@@ -18011,8 +19323,7 @@ function verifyOrderStatic() {
   //   新口径下这个差算出来的其实是「未排产」——标签是错的 ⇒ 不得复活；
   //   正确做法是直接读后端 `unscheduledCount` 那一桶。
   const oldUncalcCard = /label: '未计算'/.test(vueCode) || /label: '未计算'/.test(overviewCode)
-  const newUnschedCard =
-    /label: '未排产'/.test(vueCode) && /label: '未排产'/.test(overviewCode)
+  const newUnschedCard = /label: '未排产'/.test(vueCode) && /label: '未排产'/.test(overviewCode)
   assert(
     'OD17 静态：「未计算」卡已下线，改由「未排产」卡（读 unscheduledCount）',
     !oldUncalcCard && newUnschedCard,
@@ -18057,9 +19368,10 @@ function verifyOrderStatic() {
   const od19SharedCall = /reasonLabelOf\(/.test(vueCode)
   const od19SharedImport =
     /import\s*\{[^}]*reasonLabelOf[^}]*\}\s*from\s*'@\/api\/aps-v1\/types'/.test(vueCode)
-  const od19SharedFn = /export function reasonLabelOf\([^)]*\)\s*:\s*string\s*\{[\s\S]*?REASON_CODE_LABELS[\s\S]*?\}/.test(
-    explTypes
-  )
+  const od19SharedFn =
+    /export function reasonLabelOf\([^)]*\)\s*:\s*string\s*\{[\s\S]*?REASON_CODE_LABELS[\s\S]*?\}/.test(
+      explTypes
+    )
   const od19Degrade = /待核对·/.test(explTypes)
   const od19NoLocalDict = !/REASON_CODE_LABELS\[/.test(vueCode)
   assert(
@@ -18103,7 +19415,11 @@ function verifyOrderStatic() {
   // ⚠️ 开关声明必须**限定在 RequestOptions 接口体里**断言：
   //   同一个名字也出现在内部 `RequestFlags` 类型上，只判「文件里出现过这串字」⇒
   //   把 RequestOptions 那行注释掉仍然绿（自证首轮实测假绿，已加严）。
-  const reqOptsBlock = sliceBetween(httpCode, 'export interface RequestOptions {', 'type RequestFlags')
+  const reqOptsBlock = sliceBetween(
+    httpCode,
+    'export interface RequestOptions {',
+    'type RequestFlags'
+  )
   const od20Opt =
     /noErrorRedirect\?:\s*boolean/.test(reqOptsBlock) &&
     /const noErrorRedirect = original\?\.noErrorRedirect === true/.test(httpCode)
@@ -18143,7 +19459,9 @@ function verifyOrderStatic() {
 
   // 页面确实有页内错误位 + store 确实把错误写进去（不然开关开了也没地方显示）
   const od20InPage =
-    /v-if="listError"/.test(vueCode) && /加载失败/.test(vueCode) && /handleError\(listError, err\)/.test(storeCode)
+    /v-if="listError"/.test(vueCode) &&
+    /加载失败/.test(vueCode) &&
+    /handleError\(listError, err\)/.test(storeCode)
   assert(
     'OD20c 静态：页内有错误位（ElAlert「加载失败：…」）且 store 把错误写进去（开关开了得有地方显示）',
     od20InPage,
@@ -18185,10 +19503,14 @@ function verifyOrderStatic() {
 
   // OD21d 三态渲染：DELAYED 红 / ON_TRACK 绿 / 缺键灰「未排产」
   const riskFns =
-    /function riskLabel/.test(vueCode) && /function riskColor/.test(vueCode) && /function riskTagType/.test(vueCode)
+    /function riskLabel/.test(vueCode) &&
+    /function riskColor/.test(vueCode) &&
+    /function riskTagType/.test(vueCode)
   const riskMissingLabel = /ORDER_RISK_MISSING_LABEL\s*=\s*'未排产'/.test(commonCode)
   const riskColors =
-    /ON_TRACK:\s*'#059669'/.test(vueCode) && /DELAYED:\s*'#ef4444'/.test(vueCode) && /RISK_MISSING_COLOR\s*=\s*'#94a3b8'/.test(vueCode)
+    /ON_TRACK:\s*'#059669'/.test(vueCode) &&
+    /DELAYED:\s*'#ef4444'/.test(vueCode) &&
+    /RISK_MISSING_COLOR\s*=\s*'#94a3b8'/.test(vueCode)
   assert(
     'OD21d 静态：三态渲染齐（DELAYED 红 / ON_TRACK 绿 / 缺键灰「未排产」）',
     riskFns && riskMissingLabel && riskColors,
@@ -18217,7 +19539,9 @@ function verifyOrderStatic() {
   )
 
   const kpiBuckets =
-    /s\.onTimeCount/.test(vueCode) && /s\.delayedCount/.test(vueCode) && /s\.unscheduledCount/.test(vueCode)
+    /s\.onTimeCount/.test(vueCode) &&
+    /s\.delayedCount/.test(vueCode) &&
+    /s\.unscheduledCount/.test(vueCode)
   assert(
     'OD22b 静态：KPI 直接读 summary 的计划派生三桶（不自己做差）',
     kpiBuckets,
@@ -18226,11 +19550,1368 @@ function verifyOrderStatic() {
 
   // 总览页消费同一个 summary ⇒ 同一套桶（否则总览与订单页又各说各话）
   const overviewBuckets =
-    /s\.onTimeCount/.test(overviewCode) && /s\.delayedCount/.test(overviewCode) && /s\.unscheduledCount/.test(overviewCode)
+    /s\.onTimeCount/.test(overviewCode) &&
+    /s\.delayedCount/.test(overviewCode) &&
+    /s\.unscheduledCount/.test(overviewCode)
   assert(
     'OD22c 静态：总览页订单摘要同读三桶（与订单页同源）',
     overviewBuckets,
     `onTime=${/s\.onTimeCount/.test(overviewCode)} delayed=${/s\.delayedCount/.test(overviewCode)} unscheduled=${/s\.unscheduledCount/.test(overviewCode)}`
+  )
+
+  // ===== OD23 候选运行（已有订单提前 / 甘特重排 / 正式纳入）超时与失败提示 =====
+  //  背景（2026-11-27 实测改口径）：候选运行是**同步**执行（后端建壳 → Pegging → 回写都在
+  //  这一次请求里完成）。dev 实测 FAMILY_CYL 域单轮 **9 分 33 秒**（Run 999565）；而
+  //  **客户端断连会取消后端这一轮**（Run 999564 errorMessage 全文「…：The operation was canceled.」）
+  //  ⇒ 前端超时＝掐断连接＝杀掉这一轮 ⇒ 超时值必须容得下单轮实跑时长。
+  const ganttCode = strip(readSrc('views/Aps/Gantt.vue'))
+  const ctpCode = strip(readSrc('views/Aps/Ctp.vue'))
+  const runApiCode = strip(readSrc('api/aps-v1/run.ts'))
+  const scopeCode = strip(readSrc('api/aps-v1/runScope.ts'))
+
+  const triggerBody = runApiCode.match(/async triggerReschedule\([\s\S]*?\n {2}\}/)?.[0] ?? ''
+  const od23Timeout = Number(triggerBody.match(/timeout:\s*(\d+)/)?.[1] ?? 0)
+  const od23NoRedirect = /noErrorRedirect:\s*true/.test(triggerBody)
+  assert(
+    'OD23a 静态：候选运行端点超时 ≥600s（实测单轮 9 分 33 秒，超时断连会取消后端这一轮）且超时不再整页跳 /500',
+    od23Timeout >= 600000 && od23NoRedirect,
+    `timeout=${od23Timeout} noErrorRedirect=${od23NoRedirect}`
+  )
+
+  const od23Helper =
+    /export function businessEntryErrorText/.test(scopeCode) &&
+    /多半已被中止/.test(scopeCode) &&
+    /运行/.test(scopeCode)
+  assert(
+    'OD23b 静态：统一出口有 businessEntryErrorText，超时提示写明「本次多半已被中止」+「到『运行』页核对」',
+    od23Helper,
+    `helper=${od23Helper}`
+  )
+
+  // 三个业务入口的提交失败提示必须走统一出口（不再把 axios 英文原文甩给用户）
+  const fnBody = (code, sig) => {
+    const i = code.indexOf(sig)
+    if (i < 0) return ''
+    const j = code.indexOf('\n}', i)
+    return j < 0 ? '' : code.slice(i, j)
+  }
+  const entryFns = [
+    ['Order.vue', fnBody(vueCode, 'async function submitOrderAdvance(')],
+    ['Gantt.vue', fnBody(ganttCode, 'async function submitBusinessEntry(')],
+    ['Ctp.vue', fnBody(ctpCode, 'async function submitInsert(')]
+  ]
+  const od23NotUsing = entryFns
+    .filter(([, b]) => b && !/businessEntryErrorText\(/.test(b))
+    .map(([f]) => f)
+  const od23RawText = entryFns
+    .filter(([, b]) => /ElMessage\.error\(`[^`]*\$\{\(err as Error\)/.test(b))
+    .map(([f]) => f)
+  const od23NoFn = entryFns.filter(([, b]) => b === '').map(([f]) => f)
+  assert(
+    'OD23c 静态：三个业务入口（订单提前 / 甘特重排 / 正式纳入）的失败提示都走 businessEntryErrorText',
+    od23NotUsing.length === 0 && od23RawText.length === 0 && od23NoFn.length === 0,
+    `未走统一出口=${od23NotUsing.join('/') || '无'} 仍拼axios原文=${od23RawText.join('/') || '无'} 找不到函数=${od23NoFn.join('/') || '无'}`
+  )
+
+  // ===== OD26 OR3 丙：执行部门列 + 服务端部门筛选 + 口径说明（2026-11-27）=====
+  //  依据：3号位《P02订单页业务范围_裁丙行上执行部门列加服务端筛选不裁乙可见性收窄_OR1OR2OR3与边界备位_
+  //        回执_v1.0_20261124.md》§二 OR1（裁丙·辅甲）/ OR3；落码：5号位 r14409～r14414。
+  //  丙 = ①行上 `execDepartmentCodes` 集合列 ②服务端 `departmentCode` 筛参 ③页面一句口径说明；
+  //  **可见性不按本维收窄**（不裁乙）⇒ 列表口径仍是 Factory+Domain 全量。
+  const od26ItemBlock =
+    typesCode.match(/export interface OrderListItemDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const od26HasExec = /\n\s*execDepartmentCodes\?:\s*string\[\]\s*\n/.test(od26ItemBlock)
+  const od26QueryBlock = typesCode.match(/export interface OrderQuery \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const od26HasFilter = /\n\s*departmentCode\?:\s*string\s*\n/.test(od26QueryBlock)
+  assert(
+    'OD26a 静态：OR3 丙两个契约项进类型（行上 execDepartmentCodes 可选数组 + 筛参 departmentCode 可选串）',
+    od26HasExec && od26HasFilter,
+    `execDepartmentCodes=${od26HasExec} departmentCode=${od26HasFilter}`
+  )
+
+  const od26Col = /label="执行部门"/.test(vueCode) || /label: '执行部门'/.test(colsCode)
+  const od26ColRead = /row\.execDepartmentCodes\.join\(/.test(vueCode)
+  assert(
+    'OD26b 静态：订单表有「执行部门」列且读行上 execDepartmentCodes（丙：行上集合列）',
+    od26Col && od26ColRead,
+    `列头=${od26Col} 读行上字段=${od26ColRead}`
+  )
+
+  // 服务端筛参：多选值必须拼成**逗号多值**（后端 ParseCsv）⇒ 不能只传最后一个选中项
+  const od26Join = /\.join\(','\)/.test(vueCode)
+  const od26Send = /departmentCode:\s*codes\.length\s*\?\s*codes\.join\(','\)\s*:\s*undefined/.test(
+    vueCode
+  )
+  assert(
+    'OD26c 静态：执行部门筛选把多选拼成逗号多值传 departmentCode（后端 ParseCsv；漏拼=多选只生效一项）',
+    od26Join && od26Send,
+    `join多值=${od26Join} 传参=${od26Send}`
+  )
+
+  const od26Note = /本列表按工厂\/域授权（未按生产课收窄）/.test(vueCode)
+  assert(
+    'OD26d 静态：页面有口径说明一句（OR1 辅甲原文：本列表按工厂/域授权（未按生产课收窄）…）',
+    od26Note,
+    `口径说明在屏=${od26Note}`
+  )
+
+  // ===== OD27 物料大分类维度撤除 · 改按仓库类型分区（2026-11-29）=====
+  //  依据：5号位-2026-11-29-知会4号位《需求与供给页物料大分类改仓库类型…》§一（落码 r14512）
+  //        ＋用户 11-29 拍板「去掉物料大分类，改成仓库和订单类型方式」。
+  //  正向：①store 固定发 partitionBy=warehouse；②列表 DTO 有仓库四键；
+  //        ③列表列读行级 warehouseCategory；④KPI 分区块按仓库类型出卡。
+  //  负向：⑤页面不再有「物料大分类」分区卡 / FG/WIP 列 key / materialTypeLabel 词典；
+  //        ⑥前端不再下发 materialType 筛参。
+  const od27Partition = /getDeliveryKpi\([\s\S]{0,300}?'warehouse'/.test(storeCode)
+  assert(
+    'OD27a 静态：交付 KPI 固定发 partitionBy=warehouse（分区维度＝仓库类型，非物料大分类）',
+    od27Partition,
+    `store发warehouse分区=${od27Partition}`
+  )
+
+  // ⚠️ 判据**逐条独立**：合在一行里写会「一边绿就整体绿」⇒ 每条只锁一个事实，
+  //    每条在 `scripts/selfverify-order-warehouse-1129.mjs` 里有对应的反向破坏用例。
+  const od27Keys =
+    /\n\s*warehouseCode\?:\s*string\s*\|\s*null\s*\n/.test(itemBlock) &&
+    /\n\s*erpProperty\?:\s*string\s*\|\s*null\s*\n/.test(itemBlock) &&
+    /\n\s*warehouseRole\?:\s*string\s*\|\s*null\s*\n/.test(itemBlock) &&
+    /\n\s*warehouseCategory\?:\s*string\s*\|\s*null\s*\n/.test(itemBlock)
+  assert(
+    'OD27b 静态：列表行有仓库四键（warehouseCode/erpProperty/warehouseRole/warehouseCategory）',
+    od27Keys,
+    `列表四键=${od27Keys}`
+  )
+
+  // ⚠️ 必须**切块**再找：`DeliveryKpiRowDto {[\s\S]*?` 会一路跨到后面的 interface 去，
+  //   命中 `OrderListItemDto` 里的同名键 ⇒ 假绿（已踩过一次，改成切块）。
+  const kpiRowBlock =
+    typesCode.match(/export interface DeliveryKpiRowDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const od27RowKey = /\n\s*warehouseCategory\?:\s*string\s*\|\s*null\s*\n/.test(kpiRowBlock)
+  assert(
+    'OD27b2 静态：交付 KPI 行有 warehouseCategory 键（partitionBy=warehouse 时的分区键）',
+    od27RowKey,
+    `KPI行键=${od27RowKey}`
+  )
+
+  const od27ColLabel = /label: '仓库类型'/.test(colsCode)
+  const od27ColKey = /key: 'warehouse'/.test(colsCode)
+  assert(
+    'OD27c 静态：列注册表有「仓库类型」列（key=warehouse，非旧 fgWip）',
+    od27ColLabel && od27ColKey,
+    `列头=${od27ColLabel} 列key=${od27ColKey}`
+  )
+
+  // ⚠️ 必须锚在**表格单元格的 v-if** 上：`row.warehouseCategory` 在文件里还有一处
+  //   （交叉行点击回筛 `filterByKpi(...)`）⇒ 只搜 `row.warehouseCategory` 会假绿。
+  const od27ColRead = /v-if="row\.warehouseCategory"/.test(vueCode)
+  assert(
+    'OD27c2 静态：订单表「仓库类型」列读行级 warehouseCategory',
+    od27ColRead,
+    `读行上字段=${od27ColRead}`
+  )
+
+  const od27ColFallback = /v-else class="muted">未提供<\/span>/.test(vueCode)
+  assert(
+    'OD27c3 静态：订单表「仓库类型」列缺键时显「未提供」（不显空白、不猜值）',
+    od27ColFallback,
+    `缺键兜底=${od27ColFallback}`
+  )
+
+  const od27KpiTitle = /按仓库类型分区/.test(vueCode)
+  assert(
+    'OD27d 静态：交付 KPI 第二行标题为「按仓库类型分区」（非物料大分类）',
+    od27KpiTitle,
+    `标题=${od27KpiTitle}`
+  )
+
+  const od27KpiCard = /v-if="warehouseCards\.length"/.test(vueCode)
+  assert(
+    'OD27d2 静态：仓库类型分区块按 warehouseCards 渲染（无仓库行 ⇒ 整块不渲染）',
+    od27KpiCard,
+    `仓库卡=${od27KpiCard}`
+  )
+
+  const od27CrossCol = /label="仓库类型"/.test(vueCode)
+  assert(
+    'OD27d3 静态：交叉表列为「仓库类型」（仓库类型 × 订单类型）',
+    od27CrossCol,
+    `交叉表列=${od27CrossCol}`
+  )
+
+  const labelsCode = strip(readSrc('api/aps-v1/codeLabels.ts'))
+  const od27NoMaterial =
+    !/fgWipCards/.test(vueCode) &&
+    !/fgWipCrossRows/.test(vueCode) &&
+    !/materialTypeLabel/.test(vueCode) &&
+    !/materialTypeLabel/.test(labelsCode) &&
+    !/按物料大分类分区/.test(vueCode)
+  const od27NoCol = !/key: 'fgWip'/.test(colsCode) && !/label: 'FG\/WIP'/.test(colsCode)
+  const od27NoFilter = !/materialType\?:\s*string/.test(queryBlock)
+  assert(
+    'OD27e 静态：物料大分类维度在本页彻底撤除（无 FG/WIP 分区卡/列 key/词典，筛参改 warehouseCategory）',
+    od27NoMaterial && od27NoCol && od27NoFilter,
+    `无物料分区=${od27NoMaterial} 无FGWIP列=${od27NoCol} 无materialType筛参=${od27NoFilter}`
+  )
+
+  // ===== OD28 供给/Stage 行级摘要六键定名 + 品名已落码（2026-11-29）=====
+  //  依据：5号位-2026-11-29-复函4号位《P02行级供给与Stage摘要及品名已落码_六键定名_口径逐条明示_
+  //        supplyLate不出键因ETA全空与需用日无源…md》（落码 r14522/r14523）。
+  //  六键＝品名 1（materialName）＋ 供给 2（supplyGapCount / supplyGapQty）
+  //        ＋ Stage 3（stageCount / scheduledStageCount / unscheduledStageCount）。
+  //  ⚠️ 判据**逐条独立**（一条只锁一个事实），对应反向破坏见
+  //    `scripts/selfverify-order-supply-stage-1129.mjs`。
+  // ⚠️ 键名正则**不要**要求尾部 `\n`：`itemBlock` 是切到 interface 收尾的片段，
+  //   **最后一个字段**（unscheduledStageCount）后面没有换行 ⇒ 带尾换行会假红。
+  const od28SupplyKeys =
+    /\n\s*supplyGapCount\?:\s*number\s*\|\s*null/.test(itemBlock) &&
+    /\n\s*supplyGapQty\?:\s*number\s*\|\s*null/.test(itemBlock)
+  assert(
+    'OD28a 静态：列表行 DTO 有供给缺口两键（supplyGapCount 行数 / supplyGapQty 量）',
+    od28SupplyKeys,
+    `供给两键=${od28SupplyKeys}`
+  )
+
+  const od28StageKeys =
+    /\n\s*stageCount\?:\s*number\s*\|\s*null/.test(itemBlock) &&
+    /\n\s*scheduledStageCount\?:\s*number\s*\|\s*null/.test(itemBlock) &&
+    /\n\s*unscheduledStageCount\?:\s*number\s*\|\s*null/.test(itemBlock)
+  assert(
+    'OD28b 静态：列表行 DTO 有 Stage 三键（stageCount / scheduledStageCount / unscheduledStageCount）',
+    od28StageKeys,
+    `Stage三键=${od28StageKeys}`
+  )
+
+  // ⚠️ `supplyLateCount` 后端**恒不出键**（需用日无源）⇒ DTO 里必须**没有**这个键，
+  //   否则会诱导后人去读一个永远不来的键（页面再按它渲染就是错数）。
+  const od28NoLate = !/supplyLateCount/.test(itemBlock) && !/supplyLateCount/.test(vueCode)
+  assert(
+    'OD28c 静态：supplyLateCount 已从 DTO 与页面撤除（后端恒不出键 ⇒ 不留死键）',
+    od28NoLate,
+    `DTO/页面无supplyLateCount=${od28NoLate}`
+  )
+
+  const od28NameKey = /\n\s*materialName\?:\s*string/.test(itemBlock)
+  assert(
+    'OD28d 静态：列表行 DTO 有 materialName（品名，5号位 §四 已落码）',
+    od28NameKey,
+    `品名键=${od28NameKey}`
+  )
+
+  // ⚠️ 必须**切块**到供给列的单元格再找：`row.supplyGapCount` 在「问题标记」徽标里还有一处
+  //   （`v-if="row.supplyGapCount"` ⇒ 只搜字段名会假绿）。
+  const supplyCell =
+    vueCode.match(
+      /col\.key === 'supplyIssue'([\s\S]*?)v-else-if="col\.key === 'stageSummary'"/
+    )?.[1] ?? ''
+  const od28SupplyRead =
+    /row\.supplyGapCount\s*!=\s*null/.test(supplyCell) &&
+    /row\.supplyGapQty\s*!=\s*null/.test(supplyCell)
+  assert(
+    'OD28e 静态：供给问题概要格读行级 supplyGapCount / supplyGapQty（缺键判空，不拿 0 顶替）',
+    od28SupplyRead,
+    `供给格读键=${od28SupplyRead}`
+  )
+
+  const od28LateText = /晚到 未提供（需用日无源）/.test(supplyCell)
+  assert(
+    'OD28f 静态：供给问题概要格显「晚到 未提供（需用日无源）」（晚到数不可算，非空值）',
+    od28LateText,
+    `晚到文案=${od28LateText}`
+  )
+
+  const stageCell =
+    vueCode.match(
+      /col\.key === 'stageSummary'([\s\S]*?)v-else-if="col\.key === 'expandP03'"/
+    )?.[1] ?? ''
+  const od28StageRead =
+    /row\.stageCount\s*!=\s*null/.test(stageCell) &&
+    /row\.scheduledStageCount\s*!=\s*null/.test(stageCell) &&
+    /row\.unscheduledStageCount\s*!=\s*null/.test(stageCell)
+  assert(
+    'OD28g 静态：Stage 概要格读行级 stageCount / scheduledStageCount / unscheduledStageCount',
+    od28StageRead,
+    `Stage格读键=${od28StageRead}`
+  )
+
+  const materialCell =
+    vueCode.match(/col\.key === 'material'([\s\S]*?)v-else-if="col\.key === 'customer'"/)?.[1] ?? ''
+  // ⚠️ 末尾加 `\b`：否则 `row.materialNameXxx`（改名后的键）会被前缀命中 ⇒ 判据假绿。
+  const od28MaterialRead = /row\.materialName\b/.test(materialCell)
+  assert(
+    'OD28h 静态：品番/品名格读行级 materialName（品名键缺显「品名未提供」）',
+    od28MaterialRead,
+    `品名格读键=${od28MaterialRead}`
+  )
+
+  // ⚠️ 内部协调痕迹不进用户可见区（4号位页面纪律）：两摘要列/品名列的悬停提示不得出现
+  //   「后端…待落码 / 致 5号位函」这类字样。
+  const od28NoTrace =
+    !/字段待落码/.test(vueCode) && !/后端尚未投影品名/.test(vueCode) && !/致 5号位函/.test(vueCode)
+  assert(
+    'OD28i 静态：两摘要列与品名列无「待落码 / 致 X号位函」内部协调提示',
+    od28NoTrace,
+    `无内部痕迹=${od28NoTrace}`
+  )
+
+  // ===== OD29 点 KPI 卡回筛后的「已选条件」标签（仓库类型 / 订单类型）=====
+  //
+  // 2026-11-29 用户反馈：「点了现场库之后，怎么再让全部的仓库订单都显示出来？」
+  //   ⇒ 根因：仓库类型 / 订单类型两维**没有本地输入框**（只由点卡写进 store 的 query）
+  //   ⇒ 以前点完卡：① 标签行什么都不显示；② 唯一清除口是「重置」，会把交期区间一起打回。
+  //   ⇒ 改法：标签行补两条可单独 × 的标签（只清自己那一维）。
+  const chipBlock = vueCode.match(/const activeFilterChips[\s\S]*?\n\}\)/)?.[0] ?? ''
+  const od29WarehouseChip =
+    /key:\s*'warehouse'\s*,/.test(chipBlock) &&
+    /仓库类型 \$\{appliedWarehouse\}/.test(chipBlock) &&
+    /appliedQuery\.value\.warehouseCategory/.test(chipBlock)
+  assert(
+    'OD29a 静态：已选条件有「仓库类型」标签（读 store 已下发的 warehouseCategory，非本地输入框）',
+    od29WarehouseChip,
+    `仓库类型标签=${od29WarehouseChip}`
+  )
+  // ⚠️ 判据含**负向**：标签行里**禁**出现 `clearFilter`（那会把全部筛选连交期区间一起清掉）
+  const od29WarehouseClear =
+    /applyFilter\(\{\s*warehouseCategory:\s*undefined\s*\}\)/.test(chipBlock) &&
+    !/clearFilter/.test(chipBlock)
+  assert(
+    'OD29b 静态：清「仓库类型」只清这一维（applyFilter({warehouseCategory: undefined})，不动其它筛选）',
+    od29WarehouseClear,
+    `只清一维=${od29WarehouseClear}`
+  )
+  const od29OrderTypeChip =
+    /key:\s*'orderType'\s*,/.test(chipBlock) &&
+    /appliedQuery\.value\.orderType/.test(chipBlock) &&
+    /applyFilter\(\{\s*orderType:\s*undefined\s*\}\)/.test(chipBlock)
+  assert(
+    'OD29c 静态：已选条件有「订单类型」标签且可单独清除',
+    od29OrderTypeChip,
+    `订单类型标签=${od29OrderTypeChip}`
+  )
+
+  // ===== OD30 「订单类型 / 仓库类型」筛选入列 ＋「销售订单」→「客户订单」改名（2026-11-29）=====
+  //
+  //  依据：用户 11-29 指令「页面中『销售订单』统一改成『客户订单』；查询条件中添加订单类型
+  //        （就是那个 SO/PI，把列表中把这个名称修改成订单类型吧），筛选中放在第一排显示出来，
+  //        客户名称放在高级折叠里，添加仓库类型筛选也放在折叠中吧」。
+  //  ⚠️ 判据**逐条独立**（一条只锁一个事实），对应反向破坏见
+  //    `scripts/selfverify-order-filter-type-1129.mjs`。
+  const templatePart = vueCode.slice(vueCode.indexOf('<template>'))
+  // ⚠️ **HTML 注释也要剥**：模板里的 `<!-- … -->` 不是用户可见文案，
+  //   里面常写着整改说明（如「客户名称」移进高级筛选）⇒ 不剥会把说明当残留。
+  const tpl = templatePart.replace(/<!--[\s\S]*?-->/g, '')
+  const basicRow = tpl.match(/<div class="filter-row">([\s\S]*?)<\/div>/)?.[1] ?? ''
+  const advancedPart = tpl.match(/class="advanced-panel"[\s\S]*$/)?.[0] ?? ''
+  const orderTypeSelectTag = vueCode.match(/<ElSelect[^>]*filter-order-type[^>]*>/)?.[0] ?? ''
+  const warehouseSelectTag = vueCode.match(/<ElSelect[^>]*filter-warehouse[^>]*>/)?.[0] ?? ''
+
+  // ① 列注册表：标题「订单类型」，**key 仍留 soPi**（改 key 会让已存的个人列偏好里该 key
+  //    变僵尸被 normalizeOrderColumnPref 丢弃 ⇒ 用户莫名丢一列）
+  const od30ColumnTitle =
+    /key:\s*'soPi',\s*label:\s*'订单类型'/.test(colsCode) && !/label:\s*'SO\/PI'/.test(colsCode)
+  assert(
+    'OD30a 静态：列表列「SO/PI」已改名「订单类型」（列 key 仍留 soPi，不让已存的个人列偏好变僵尸）',
+    od30ColumnTitle,
+    `列标题=订单类型且保留soPi=${od30ColumnTitle}`
+  )
+
+  // ② 「销售订单」不再作为用户可见文案（注释里的历史说法已被 strip + HTML 注释剥掉，故此处为硬判据）
+  const od30NoSalesOrder =
+    !/销售订单/.test(tpl) && !/销售订单/.test(colsCode) && !/销售订单/.test(labelsCode)
+  assert(
+    'OD30b 静态：「销售订单」已全站改称「客户订单」（页面 / 列注册表 / 词典均无残留）',
+    od30NoSalesOrder,
+    `无「销售订单」残留=${od30NoSalesOrder}`
+  )
+
+  // ③ 「订单类型」下拉在**第一排**（基础搜索行），且直接绑 store 的 query
+  const od30TypeInFirstRow =
+    /filter-order-type/.test(basicRow) &&
+    /:model-value="appliedQuery\.orderType"/.test(basicRow) &&
+    !/filter-warehouse/.test(basicRow)
+  assert(
+    'OD30c 静态：「订单类型」下拉在筛选第一排，且直接绑 store 的 query（点卡回筛时同步显示）',
+    od30TypeInFirstRow,
+    `第一排有订单类型下拉=${od30TypeInFirstRow}`
+  )
+
+  // ④ 「客户名称」输入框从第一排**移进高级折叠**
+  const od30CustomerInAdvanced =
+    !/客户名称/.test(basicRow) && /placeholder="客户名称/.test(advancedPart)
+  assert(
+    'OD30d 静态：「客户名称」输入框已从筛选第一排移进高级折叠区',
+    od30CustomerInAdvanced,
+    `客户名称在高级区=${od30CustomerInAdvanced}`
+  )
+
+  // ⑤ 「仓库类型」下拉在高级折叠区，候选**主路径吃后端 facets.warehouseCategories**（R3，r14533～r14535），
+  //    回落为真实数据累计（运行侧未重建到 ≥r14535 时 facets 无此键 ⇒ 用累计值，不清空下拉）
+  const od30WarehouseInAdvanced =
+    /filter-warehouse/.test(advancedPart) &&
+    /:model-value="appliedQuery\.warehouseCategory"/.test(advancedPart) &&
+    /v-for="c in warehouseCategoryOptions"/.test(advancedPart)
+  assert(
+    'OD30e 静态：「仓库类型」下拉在高级折叠区，候选吃后端 facets.warehouseCategories（R3），回落真实数据累计',
+    od30WarehouseInAdvanced,
+    `仓库类型下拉在高级区=${od30WarehouseInAdvanced}`
+  )
+
+  // ⑥ 仓库类型下拉**禁自由输入**（`warehouseCategory` 筛参只认显示串，错值 0 行且走 13～15 s 慢路径）
+  const od30NoFreeText =
+    warehouseSelectTag.length > 0 &&
+    !/allow-create/.test(warehouseSelectTag) &&
+    /clearable/.test(warehouseSelectTag)
+  assert(
+    'OD30f 静态：「仓库类型」下拉禁自由输入（无 allow-create，只给候选值）',
+    od30NoFreeText,
+    `无allow-create=${od30NoFreeText}`
+  )
+
+  // ⑦ 点卡回筛**只写要设的键**：KPI 的数字是在当前筛选下算的 ⇒ 卡不代表的维度必须保留
+  //    ⚠️ 不能用「到下一个 `\n}` 为止」切函数体：`filterByKpi(opts: { … })` 的**参数类型**里就有 `}`，
+  //      会把函数体切掉一半 ⇒ 按「下一个函数名」切。
+  const filterByKpiBody = (() => {
+    const i = vueCode.indexOf('async function filterByKpi(')
+    if (i < 0) return ''
+    const j = vueCode.indexOf('function orderTypeOfCardKey', i)
+    return vueCode.slice(i, j < 0 ? vueCode.length : j)
+  })()
+  const od30KeepOtherDim =
+    /if \(opts\.orderType !== undefined\) patch\.orderType = opts\.orderType/.test(
+      filterByKpiBody
+    ) &&
+    /if \(opts\.warehouseCategory !== undefined\) patch\.warehouseCategory = opts\.warehouseCategory/.test(
+      filterByKpiBody
+    ) &&
+    !/orderType:\s*opts\.orderType/.test(filterByKpiBody) &&
+    !/warehouseCategory:\s*opts\.warehouseCategory/.test(filterByKpiBody)
+  assert(
+    'OD30g 静态：点 KPI 卡回筛只写「卡代表的那一维」，另一维保留用户当前选择（KPI 数字＝当前筛选下的数）',
+    od30KeepOtherDim,
+    `只设该维=${od30KeepOtherDim}`
+  )
+
+  // ⑧ 三个点击入口各自的维度归属：仓库卡不碰 orderType / 订单类型卡不碰 warehouseCategory /
+  //    交叉行两维都显式设
+  const warehouseClickBody = vueCode.match(/function onWarehouseBucketClick[\s\S]*?\n\}/)?.[0] ?? ''
+  const kpiClickBody = vueCode.match(/function onKpiBucketClick[\s\S]*?\n\}/)?.[0] ?? ''
+  const crossClickBody = vueCode.match(/function onCrossRowClick[\s\S]*?\n\}/)?.[0] ?? ''
+  const od30ClickDims =
+    /warehouseCategory/.test(warehouseClickBody) &&
+    !/orderType/.test(warehouseClickBody) &&
+    /orderType/.test(kpiClickBody) &&
+    !/warehouseCategory/.test(kpiClickBody) &&
+    /orderType/.test(crossClickBody) &&
+    /warehouseCategory/.test(crossClickBody)
+  assert(
+    'OD30h 静态：仓库卡只设仓库类型、订单类型卡只设订单类型、交叉行两维都设',
+    od30ClickDims,
+    `三入口维度归属=${od30ClickDims}`
+  )
+
+  // ⑨ 两个新下拉的变更回调**只改自己那一维**（不得 clearFilter：那会把交期区间一起打回）
+  const orderTypeChangeBody = vueCode.match(/function onOrderTypeChange[\s\S]*?\n\}/)?.[0] ?? ''
+  const warehouseChangeBody =
+    vueCode.match(/function onWarehouseCategoryChange[\s\S]*?\n\}/)?.[0] ?? ''
+  const od30SingleDimChange =
+    /applyFilter\(\{\s*orderType:/.test(orderTypeChangeBody) &&
+    !/warehouseCategory/.test(orderTypeChangeBody) &&
+    !/clearFilter/.test(orderTypeChangeBody) &&
+    /applyFilter\(\{\s*warehouseCategory:/.test(warehouseChangeBody) &&
+    !/orderType/.test(warehouseChangeBody) &&
+    !/clearFilter/.test(warehouseChangeBody)
+  assert(
+    'OD30i 静态：订单类型 / 仓库类型两个下拉各自只改自己那一维（不用 clearFilter，不动交期区间）',
+    od30SingleDimChange,
+    `单维变更=${od30SingleDimChange}`
+  )
+
+  // ===== OD31 「逐列空值排查」回执落地：R1 客户格 / R2 Stage 文案 / R3 facets 两维（2026-11-29）=====
+  //
+  //  依据：5号位-2026-11-29-复函4号位《逐列空值排查回执_R1生产指示源侧本就无客户_R2Stage维持未提供不出0_
+  //        带37单实证_R3facets两维已落码_C1C2口径确认-给4号位抄3号位0号位.md》。
+  //  ⚠️ 判据**逐条独立**（一条只锁一个事实），对应反向破坏见
+  //    `scripts/selfverify-order-empty-cols-1129.mjs`。
+  const facetsBlock = typesCode.match(/export interface OrderFacetsDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const storeLoadFacetsBody = (() => {
+    const i = storeCode.indexOf('async function loadFacets(')
+    if (i < 0) return ''
+    const j = storeCode.indexOf('async function loadDetail(', i)
+    return storeCode.slice(i, j < 0 ? storeCode.length : j)
+  })()
+  const customerCellBody =
+    vueCode.match(/col\.key === 'customer'([\s\S]*?)<\/div>\s*<\/div>/)?.[0] ?? ''
+  const stageSummaryBody =
+    vueCode.match(/col\.key === 'stageSummary'([\s\S]*?)<\/template>\s*<\/div>/)?.[0] ?? ''
+
+  // ① R1：缺客户的**生产指示单**显「生产指示（无客户）」（不是「—」）
+  //    依据 5号位 §一：PI 源侧（ERP staging）就没有客户 ⇒ 显「—」会被读成「数据丢了」
+  const od31PiNoCustomer =
+    /v-else-if="row\.orderType === 'PRODUCTION_INSTRUCTION'"/.test(customerCellBody) &&
+    /生产指示（无客户）/.test(customerCellBody)
+  assert(
+    'OD31a 静态：缺客户的生产指示单显「生产指示（无客户）」（源侧本就无客户，非丢数）',
+    od31PiNoCustomer,
+    `PI无客户文案=${od31PiNoCustomer}`
+  )
+
+  // ② R1：该文案**只**对 PRODUCTION_INSTRUCTION 生效（不硬套到其它订单类型）
+  //    ⇒ 两个位置都要有守卫：列表格（`row.`）与抽屉共用的 `customerTextOf`（`order.`）。
+  // ⚠️ 切函数体**不能**用「到下一个 `\n}` 为止」：本函数的参数是**多行对象类型**
+  //   （`function customerTextOf(order: {` 下一行才是属性），`\n}` 会命中 `})` 的那个 `}` ⇒ 只切到参数。
+  //   ⇒ 按「函数头 → 末尾 `return '—'`」切。
+  const customerTextOfBody = (() => {
+    const i = vueCode.indexOf('function customerTextOf(')
+    if (i < 0) return ''
+    const j = vueCode.indexOf("return '—'", i)
+    return j < 0 ? '' : vueCode.slice(i, j + 12)
+  })()
+  const od31PiOnly =
+    /row\.orderType === 'PRODUCTION_INSTRUCTION'/.test(customerCellBody) &&
+    /order\.orderType === 'PRODUCTION_INSTRUCTION'/.test(customerTextOfBody) &&
+    !/row\.orderType === 'SALES_ORDER'/.test(customerCellBody)
+  assert(
+    'OD31b 静态：「生产指示（无客户）」只对生产指示单生效（其它订单类型缺客户仍显「—」）',
+    od31PiOnly,
+    `只对PI生效=${od31PiOnly}`
+  )
+
+  // ③ R1：详情抽屉同款文案（同一口径，两个位置不许一个说「—」一个说「生产指示（无客户）」）
+  const od31DrawerSame =
+    /customerTextOf\(detailOrder\)/.test(vueCode) &&
+    /function customerTextOf\(/.test(vueCode) &&
+    /return '生产指示（无客户）'/.test(vueCode)
+  assert(
+    'OD31c 静态：详情抽屉客户栏与列表同口径（共用 customerTextOf →「生产指示（无客户）」）',
+    od31DrawerSame,
+    `抽屉同口径=${od31DrawerSame}`
+  )
+
+  // ④ R2：Stage 概要格的缺键文案按 5号位 §二 定为「Stage 未提供（物料无路由主数据）」
+  const od31StageText = /Stage 未提供（物料无路由主数据）/.test(stageSummaryBody)
+  assert(
+    'OD31d 静态：Stage 概要缺键显「Stage 未提供（物料无路由主数据）」（5号位 §二 定稿措辞）',
+    od31StageText,
+    `Stage文案=${od31StageText}`
+  )
+
+  // ⑤ R2：**仍不出 0**（1,237 单无路由行，其中 37 单已排出 1 个阶段 ⇒ 出 0 会与「已排 1」打架）
+  //    ⇒ 判据打在**缺键分支**（`v-else`）上：该分支不得渲染任何 Stage 数字。
+  const stageElseBranch =
+    vueCode.match(
+      /col\.key === 'stageSummary'[\s\S]*?<template v-else>([\s\S]*?)<\/template>/
+    )?.[1] ?? ''
+  const od31NoStageZero =
+    stageElseBranch.length > 0 &&
+    !/Stage\s*\{\{/.test(stageElseBranch) &&
+    !/Stage 0/.test(stageSummaryBody)
+  assert(
+    'OD31e 静态：Stage 缺键分支**不出 0**（不渲染 Stage 数字；有活无路由的行仍显「已排 N」）',
+    od31NoStageZero,
+    `缺键分支不出0=${od31NoStageZero}`
+  )
+
+  // ⑥ R3：订单类型下拉候选吃后端 facets.orderTypes（取不到才回落静态两值）
+  const od31OrderTypeFacet =
+    /const orderTypeFilterOptions = computed/.test(vueCode) &&
+    /facets\.value\?\.orderTypes/.test(vueCode) &&
+    /v-for="o in orderTypeFilterOptions"/.test(tpl)
+  assert(
+    'OD31f 静态：订单类型下拉候选吃后端 facets.orderTypes（回落静态两值，不清空下拉）',
+    od31OrderTypeFacet,
+    `订单类型候选=${od31OrderTypeFacet}`
+  )
+
+  // ⑦ R3：仓库类型下拉候选吃后端 facets.warehouseCategories（回落真实数据累计）
+  const od31WarehouseFacet =
+    /const warehouseCategoryOptions = computed/.test(vueCode) &&
+    /facets\.value\?\.warehouseCategories/.test(vueCode) &&
+    /v-for="c in warehouseCategoryOptions"/.test(tpl)
+  assert(
+    'OD31g 静态：仓库类型下拉候选吃后端 facets.warehouseCategories（回落累计值，不清空下拉）',
+    od31WarehouseFacet,
+    `仓库类型候选=${od31WarehouseFacet}`
+  )
+
+  // ⑧ R3：取 facets 时**剔除三维自身**（facets 随筛选走 ⇒ 带自己那一维取候选会自锁）
+  const od31OmitSelf =
+    /productFamilyCode:/.test(storeLoadFacetsBody) &&
+    /orderType:/.test(storeLoadFacetsBody) &&
+    /warehouseCategory:/.test(storeLoadFacetsBody)
+  assert(
+    'OD31h 静态：取 facets 剔除 productFamilyCode / orderType / warehouseCategory 自身（防选中即塌缩自锁）',
+    od31OmitSelf,
+    `剔自身维=${od31OmitSelf}`
+  )
+
+  // ⑨ R3：facets 两维是**可选键**（运行侧未重建到 ≥r14535 时整键不存在 ⇒ 回落，不崩）
+  const od31FacetKeysOptional =
+    /orderTypes\?:/.test(facetsBlock) && /warehouseCategories\?:/.test(facetsBlock)
+  assert(
+    'OD31i 静态：facets 的 orderTypes / warehouseCategories 是可选键（运行侧未重建时回落而非崩）',
+    od31FacetKeysOptional,
+    `可选键=${od31FacetKeysOptional}`
+  )
+
+  // ===== OD32 「订单展开工作区」六项回执落地（2026-11-29）=====
+  //
+  //  依据：5号位-2026-11-29-复函4号位《订单展开工作区六项回执_R4指令号R6三段总数R3对账count已落码_
+  //        R1R2R5归1-2号位源头_类型与内制判据待0裁_7件候提交-给4号位抄3号位0号位.md》
+  //        §一 R4-①（节点 instructionNo）/R6-①（三段总数）/R3-①（对账 count）。
+  //  ⚠️ 判据逐条独立（一条只锁一个事实），对应反向破坏见 `scripts/selfverify-order-tree-1129.mjs`。
+  const treeTypesCode = strip(readSrc('api/aps-v1/types/orderTree.ts'))
+  const explApiCode = strip(readSrc('api/aps-v1/explanation.ts'))
+  const treeStoreCode = strip(readSrc('store/modules/aps/orderTree.ts'))
+  const treePanelCode = strip(readSrc('views/Aps/components/OrderTreePanel.vue'))
+  const treeResultBlock =
+    treeTypesCode.match(/export interface OrderTreeResultDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const treeNodeBlock =
+    treeTypesCode.match(/export interface OrderTreeNodeDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+
+  // ① R4-①：树节点 DTO 收 `instructionNo`（可选键 —— 空值整键省略）
+  //    ⚠️ 只打**代码**：来源说明（`Task.MTS_InstructionNo`）写在文档注释里，探针会剥掉注释。
+  const od32NodeInstruction = /instructionNo\?:\s*string\s*\|\s*null/.test(treeNodeBlock)
+  assert(
+    'OD32a 静态：树节点 DTO 收 instructionNo（=Task.MTS_InstructionNo 原值，可选键）',
+    od32NodeInstruction,
+    `instructionNo=${od32NodeInstruction}`
+  )
+
+  // ② R4-①（2026-11-30 改写）：单据原号改由 **Stage 表** 承载（`instructionNos` 去重数组），
+  //    任务节点明细表已按稿第 170 行撤除 ⇒ 判据打 Stage 表的「生产依据单据号」列。
+  const od32InstructionColumn =
+    /label="生产依据单据号"/.test(treePanelCode) &&
+    /r\.instructionNos/.test(treePanelCode) &&
+    /join\('、'\)/.test(treePanelCode)
+  assert(
+    'OD32b 静态：Stage 表有「生产依据单据号」列（instructionNos 多值、原号不判类型）',
+    od32InstructionColumn,
+    `单据号列=${od32InstructionColumn}`
+  )
+
+  // ③ R4-②：**不判类型** —— 前端不得由原号/材质前缀反推「PI／出荷／规划」；
+  //    该位缺在哪必须写明（表下一行说明）。
+  const od32NoTypeGuess =
+    !/instructionNo[^\n]{0,40}\.startsWith\(/.test(treePanelCode) &&
+    !/instructionNo[^\n]{0,40}\.(includes|test)\(/.test(treePanelCode) &&
+    /不自行判断类型/.test(treePanelCode)
+  assert(
+    'OD32c 静态：单据类型不由前端反推（无 startsWith/includes 判前缀），缺在哪写明',
+    od32NoTypeGuess,
+    `不反推类型=${od32NoTypeGuess}`
+  )
+
+  // ④ R6-①：三段总数进 DTO，且都是**可选键**（旧运行侧整键缺失 ⇒ 回落，不崩）
+  const od32TotalsOptional =
+    /nodesTotal\?:/.test(treeResultBlock) &&
+    /edgesTotal\?:/.test(treeResultBlock) &&
+    /demandsTotal\?:/.test(treeResultBlock)
+  assert(
+    'OD32d 静态：nodesTotal / edgesTotal / demandsTotal 进树 DTO 且为可选键',
+    od32TotalsOptional,
+    `三段总数可选键=${od32TotalsOptional}`
+  )
+
+  // ⑤ R6-①（2026-11-30 改写）：需求账计数走「已加载 N / 共 M」，且**总数缺键时回落**
+  //    （不拿已加载当全部）。任务节点/承接两段已随 Task 明细表撤除。
+  const od32CountFn = (() => {
+    const i = treePanelCode.indexOf('const demandCountText =')
+    return i < 0 ? '' : treePanelCode.slice(i, i + 520)
+  })()
+  const od32CountText =
+    /已加载 \$\{n\} \/ 共 \$\{d\.demandsTotal\} 行需求/.test(od32CountFn) &&
+    /demandsTotal != null/.test(od32CountFn) &&
+    /已加载 \$\{n\} 行需求/.test(od32CountFn)
+  assert(
+    'OD32e 静态：需求账计数按「已加载 N / 共 M」，总数缺键回落已加载文案（禁把已加载当全部）',
+    od32CountText,
+    `计数文案=${od32CountText}`
+  )
+
+  // ⑥ R3-①：制造净量账接后端两个端点（列表 + **同一 WHERE 单源**的总数）
+  const od32ReconApi =
+    /\/api\/explanation\/demand-reconciliation['"]/.test(explApiCode) &&
+    /\/api\/explanation\/demand-reconciliation\/count['"]/.test(explApiCode) &&
+    /getDemandReconciliationCount/.test(explApiCode)
+  assert(
+    'OD32f 静态：制造净量账接 demand-reconciliation 列表与 /count 总数两个端点',
+    od32ReconApi,
+    `对账两端点=${od32ReconApi}`
+  )
+
+  // ⑦ R3：**两本账禁互加** —— 面板必须写明不相加，且两账各自成节
+  const od32TwoBooks =
+    /<b>不相加<\/b>/.test(treePanelCode) &&
+    /制造净量账（Q \/ S \/ U）/.test(treePanelCode) &&
+    /需求数量账/.test(treePanelCode)
+  assert(
+    'OD32g 静态：制造净量账与需求数量账两本账分开摆，页面写明「不相加」',
+    od32TwoBooks,
+    `两本账不相加=${od32TwoBooks}`
+  )
+
+  // ⑧ R3-②：**只按订单级取**（Q/S/U 与 PSA 的 allocationSequence 不同族 ⇒ 禁按它 join）
+  const od32ReconCall = (() => {
+    const i = treeStoreCode.indexOf('getDemandReconciliation({')
+    return i < 0 ? '' : treeStoreCode.slice(i, i + 260)
+  })()
+  const od32OrderLevel =
+    /planVersionId/.test(od32ReconCall) &&
+    /orderId/.test(od32ReconCall) &&
+    !/logicalDemandKey|allocationSequence/.test(od32ReconCall)
+  assert(
+    'OD32h 静态：制造净量账只按订单级取（不按 allocationSequence/logicalDemandKey join PSA）',
+    od32OrderLevel,
+    `订单级取=${od32OrderLevel}`
+  )
+
+  // ⑨ R3-①：列表与总数**并行**取；总数失败留 null（旧运行侧 404 不阻断列表）
+  const od32Parallel = (() => {
+    const i = treeStoreCode.indexOf('async function loadRecon(')
+    if (i < 0) return ''
+    const j = treeStoreCode.indexOf('return { entries', i)
+    return treeStoreCode.slice(i, j < 0 ? i + 1400 : j)
+  })()
+  const od32CountOptional =
+    /Promise\.allSettled/.test(od32Parallel) &&
+    /countRes\.status === 'fulfilled' \? countRes\.value : null/.test(od32Parallel)
+  assert(
+    'OD32i 静态：对账列表与总数并行取，总数取不到留 null（不阻断列表、不拿已加载当总数）',
+    od32CountOptional,
+    `总数失败留null=${od32CountOptional}`
+  )
+
+  // ===== OD33 按稿收口（2026-11-30）=====
+  //
+  //  依据：稿 v0.2 §P02 第 162～170 行（展开工作区五条 ＋ 绝对边界）
+  //        ＋ 5号位-2026-11-30-复函4号位《结构收口五问回执》§一/§二（落码 r14545～r14549）。
+  //  ⚠️ 判据逐条独立；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD33 组）。
+  //  ⚠️ 2026-11-30 改写：任务节点明细表与承接表已按稿第 170 行撤除 ⇒ 原「节点分页」四条
+  //     判据失去对象，改为锁「越界表已撤 + Stage 表取代」。
+  const orderApiCode2 = strip(readSrc('api/aps-v1/order.ts'))
+  const explApiCode2 = strip(readSrc('api/aps-v1/explanation.ts'))
+
+  // ① **绝对边界**：面板不再渲染任务节点明细表 / 承接关系表（稿第 170 行）
+  const od33NoTaskTables =
+    !/label="设备"/.test(treePanelCode) &&
+    !/label="人工槽"/.test(treePanelCode) &&
+    !/label="本单份额"/.test(treePanelCode) &&
+    !/label="上游任务"/.test(treePanelCode) &&
+    !/nodeRows/.test(treePanelCode) &&
+    !/edgeRows/.test(treePanelCode)
+  assert(
+    'OD33a 静态：面板不渲染 Task 明细表与承接表（稿 §P02:170 绝对边界）',
+    od33NoTaskTables,
+    `越界表已撤=${od33NoTaskTables}`
+  )
+
+  // ② Stage 表**取后端 stage-plan**（前端不把 Task 聚合成 Stage）
+  // ⚠️ 带上结尾反引号：只写 `stage-plan` 会命中 `stage-plans`（超串 ⇒ 假绿，坑 #2）
+  const od33StageApi =
+    /\/api\/order-query\/\$\{orderId\}\/stage-plan`/.test(orderApiCode2) &&
+    /getStagePlan/.test(treeStoreCode) &&
+    /stagePlan/.test(treePanelCode) &&
+    !/\.reduce\(\s*\(\s*\w+\s*,\s*\w+\s*\)\s*=>\s*\(?[\s\S]{0,120}plannedEnd/.test(treePanelCode)
+  assert(
+    'OD33b 静态：Stage 表走后端 stage-plan（前端不聚合 Task 起止）',
+    od33StageApi,
+    `后端stage-plan=${od33StageApi}`
+  )
+
+  // ③ Stage 表列齐（稿第 4 条：大工艺＋部门＋单据原号＋计划起止＋排程情况）
+  const od33StageCols =
+    /label="大工艺"/.test(treePanelCode) &&
+    /label="生产部门"/.test(treePanelCode) &&
+    /label="生产依据单据号"/.test(treePanelCode) &&
+    /label="计划开始"/.test(treePanelCode) &&
+    /label="计划结束"/.test(treePanelCode) &&
+    /label="排程情况"/.test(treePanelCode)
+  assert(
+    'OD33c 静态：Stage 表列齐（大工艺／部门／单据原号／计划起止／排程情况）',
+    od33StageCols,
+    `Stage列齐=${od33StageCols}`
+  )
+
+  // ④ 交付结论四键在面板渲染（含缺键＝未判定的显式说明）
+  //    ⚠️ 「不是按期」是**页面上给用户看的文案** ⇒ 必须读**剥掉 HTML 注释**的模板，
+  //       否则文件头变更日志里同名的整改说明会把它顶掉 ⇒ 假绿（坑 #4）。
+  const od33Tpl = treePanelCode.replace(/<!--[\s\S]*?-->/g, '')
+  const od33Delivery =
+    /ORDER_RISK_MISSING_LABEL/.test(treePanelCode) &&
+    /data\.plannedCompletionTime/.test(treePanelCode) &&
+    /\.delayHours/.test(treePanelCode) &&
+    /primaryReasonCode/.test(treePanelCode) &&
+    /不是按期/.test(od33Tpl)
+  assert(
+    'OD33d 静态：交付结论四键上屏（缺键（未判定）显式说明「不是按期」）',
+    od33Delivery,
+    `交付结论=${od33Delivery}`
+  )
+
+  // ⑤ 异常导航接 `/api/explanation/count`（同一 ExpWhere 单源），并给 P08 带 PV 跳转
+  const od33ExceptionNav =
+    /\/api\/explanation\/count/.test(explApiCode2) &&
+    /getExplanationCount/.test(treeStoreCode) &&
+    /exceptionCount/.test(treePanelCode) &&
+    /#\/aps\/explanation\?planVersionId=/.test(treePanelCode)
+  assert(
+    'OD33e 静态：异常导航读 explanation/count，并给 P08 带计划版本跳转',
+    od33ExceptionNav,
+    `异常导航=${od33ExceptionNav}`
+  )
+
+  // ⑥ BOM/Demand 树缺数据时**如实留空**（不拿 Task 承接图冒充 BOM 层级）
+  const od33NoFakeTree =
+    /BOM \/ Demand 逐层树/.test(treePanelCode) &&
+    /未提供/.test(treePanelCode) &&
+    /不拿任务承接图替代/.test(treePanelCode)
+  assert(
+    'OD33f 静态：BOM/Demand 树未提供时如实留空（不拿任务承接图冒充层级）',
+    od33NoFakeTree,
+    `不画假树=${od33NoFakeTree}`
+  )
+
+  // ===== OD34 P03 独立工作空间收口 + 跨页入参协议（2026-11-30）=====
+  //
+  //  依据：稿 v0.2 §4 **P03**（独立工作空间／深层检索／分享稳定链接／返回上一个 P02 筛选位置／
+  //        带 Demand 节点定位，找不到标明原因、不静默跳到另一个订单）
+  //        ＋ §P02 第 162 行（左侧树／选中 Demand 的供需数量账）
+  //        ＋ §P08「导航：传入对象身份、版本及异常筛选」。
+  //  ⚠️ 判据逐条独立；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD34 组）。
+  const od34OrderDetailCode = strip(readSrc('views/Aps/OrderDetail.vue'))
+  const od34OrderPageCode = strip(readSrc('views/Aps/Order.vue'))
+  const od34PeggingCode = strip(readSrc('views/Aps/PeggingTrace.vue'))
+  const od34ExplViewCode = strip(readSrc('views/Aps/Explanation.vue'))
+  const od34ExplStoreCode = strip(readSrc('store/modules/aps/explanation.ts'))
+  const od34GanttCode = strip(readSrc('views/Aps/Gantt.vue'))
+
+  // ① **两栏工作空间**：P03 开 `wide` ⇒ 面板左右两栏；P02 行展开仍单列
+  const od34Wide =
+    /wide\?: boolean/.test(treePanelCode) &&
+    /'otp-wide': wide/.test(treePanelCode) &&
+    /\.otp-wide \.otp-main/.test(treePanelCode) &&
+    /wide/.test(od34OrderDetailCode) &&
+    /<OrderTreePanel/.test(od34OrderDetailCode)
+  assert(
+    'OD34a 静态：P03 开 wide 两栏工作空间（P02 行展开仍单列）',
+    od34Wide,
+    `两栏骨架=${od34Wide}`
+  )
+
+  // ② **选中联动**：点需求行 ⇒ 账的查看范围收到那一行（稿第 162 行「选中 Demand 的供需数量账」）
+  const od34Selection =
+    /const selectedDemandId = ref<number \| null>\(null\)/.test(treePanelCode) &&
+    /function selectDemand\(/.test(treePanelCode) &&
+    /:data="shownDemandRows"/.test(treePanelCode) &&
+    /@row-click="onDemandRowClick"/.test(treePanelCode)
+  assert(
+    'OD34b 静态：需求行可点选、账的查看范围随选中行收窄（选中联动）',
+    od34Selection,
+    `选中联动=${od34Selection}`
+  )
+
+  // ③ **定位失败四类原因**（稿 §P03：找不到要标明原因，不静默跳到另一个订单）
+  //    四类：域外 / 本 PV 无此单 / 需求行被截断 / 本单没有这个需求行；每条都写「不会跳到别的订单」
+  const od34FocusReasons = (() => {
+    const i = treePanelCode.indexOf('const focusNotice = computed(')
+    if (i < 0) return ''
+    return treePanelCode.slice(i, i + 1600)
+  })()
+  const od34Focus =
+    /scopeDenied/.test(od34FocusReasons) &&
+    /found === false/.test(od34FocusReasons) &&
+    /demandsTotal/.test(od34FocusReasons) &&
+    /不会跳到别的订单/.test(od34FocusReasons)
+  assert(
+    'OD34c 静态：带参定位未命中时按四类原因说明，并写明不会跳到别的订单',
+    od34Focus,
+    `四类原因=${od34Focus}`
+  )
+
+  // ④ **分享稳定链接**：按本页已知身份**重拼**规范链接（不照抄地址栏）
+  //    ⇒ 判据看「最终那条 return 是重拼出来的深链」，而不是全文有没有 window.location
+  //       （缺身份时回退地址栏是允许的兜底，不能因此判红）。
+  const od34Share = (() => {
+    const i = od34OrderDetailCode.indexOf('const shareLink = computed(')
+    if (i < 0) return ''
+    return od34OrderDetailCode.slice(i, i + 700)
+  })()
+  const od34ShareOk =
+    /planVersionId=\$\{pv\}/.test(od34Share) &&
+    /orderId=\$\{oid\}/.test(od34Share) &&
+    /window\.location\.origin/.test(od34Share) &&
+    /#\/aps\/order-detail\?/.test(od34Share) &&
+    /q\.join\('&'\)/.test(od34Share)
+  assert(
+    'OD34d 静态：P03 分享链接按已知身份重拼（订单＋版本＋来源＋定位），不照抄地址栏',
+    od34ShareOk,
+    `规范链接=${od34ShareOk}`
+  )
+
+  // ⑤ **返回上一个 P02 筛选位置**：P02 被 keep-alive ⇒ 快照要在 **onActivated** 也消费一次
+  const od34BackToP02 =
+    /function takeP02Snapshot\(/.test(od34OrderPageCode) &&
+    /clearP02FilterPosition\(\)/.test(od34OrderPageCode) &&
+    /onActivated\(\(\) => \{/.test(od34OrderPageCode) &&
+    /takeP02Snapshot\(\)/.test(od34OrderPageCode)
+  assert(
+    'OD34e 静态：返回 P02 时在 onActivated 也消费筛选快照（keep-alive 下不丢位置）',
+    od34BackToP02,
+    `onActivated还原=${od34BackToP02}`
+  )
+
+  // ⑥ **P07 收参**：带参跳转要真被目标页消费（版本＋物料／单据号／来源工厂）
+  //    ⚠️ 页面里是 `const q = route.query` 后取 `q.xxx` ⇒ 判据按实际写法取，别写成 `route.query.xxx`。
+  const od34P07 =
+    /useRoute/.test(od34PeggingCode) &&
+    /route\.query\.planVersionId/.test(od34PeggingCode) &&
+    /q\.materialCode/.test(od34PeggingCode) &&
+    /q\.supplyDocumentNo/.test(od34PeggingCode) &&
+    /q\.supplyFactoryCode/.test(od34PeggingCode) &&
+    /filter\.value\.materialCode = materialCode/.test(od34PeggingCode)
+  assert(
+    'OD34f 静态：P07 收 URL 入参（物料／单据号／来源工厂）并落到筛选',
+    od34P07,
+    `P07收参=${od34P07}`
+  )
+
+  // ⑦ **P08 按订单收窄**：服务端过滤（列表端点带 orderId），且 KPI 仍整版口径要写明
+  const od34P08 =
+    /params\.orderId = orderId/.test(explApiCode2) &&
+    /setOrderScope/.test(od34ExplStoreCode) &&
+    /orderScopeId/.test(od34ExplViewCode) &&
+    /整版口径/.test(od34ExplViewCode)
+  assert(
+    'OD34g 静态：P08 按订单服务端收窄，且页面写明 KPI 仍是整版口径',
+    od34P08,
+    `P08收窄=${od34P08}`
+  )
+
+  // ⑧ **P04 收参**：版本切到深链那一版；大工艺预置 P05 阶段筛选
+  const od34P04 =
+    /route\.query\.planVersionId/.test(ganttCode) &&
+    /route\.query\.stageCode/.test(ganttCode) &&
+    /taskPaneStages\.value = \[urlStage\]/.test(ganttCode) &&
+    /selectVersion\(urlVersionId/.test(ganttCode)
+  assert('OD34h 静态：P04 收 URL 入参（切到那一版＋预置大工艺筛选）', od34P04, `P04收参=${od34P04}`)
+
+  // ===== OD35 P02/P03 工作区版面按稿重排：三本账归右栏（2026-11-30）=====
+  //
+  //  依据：稿 v0.2 §P02 第 162～167 行
+  //        2. **左侧**本次正式采用的完整合法 BOM/Demand 树
+  //        3. 选中 Demand 的**供需数量账**：…；若是内制需求，**再分开列 Q/S/U，不混加**
+  //        4. **Stage 表**只到大工艺＋生产部门＋真实生产依据单据类型/原号＋计划起止＋真实排程情况
+  //  ⚠️ 原版面把「制造净量账」「Stage 表」满宽单独排在两栏区**下面** ⇒ 与稿不符，本组锁死新版面。
+  //  ⚠️ 判据逐条独立；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD35 组）。
+  //
+  //  ⚠️ 探针读源码会剥注释 ⇒ 这里**额外剥掉 HTML 注释**（模板里的 `<!-- -->`），
+  //     免得「说明文字写在注释里」被当成「页面真写了这句话」⇒ 假绿。
+  const od35Tpl = treePanelCode.replace(/<!--[\s\S]*?-->/g, '')
+
+  /**
+   * 从模板里按 class 取某个 div 块的**内容**（按 `<div>`/`</div>` 配对截取）
+   *
+   * 用来判「这一块在左栏还是右栏」——单看全文出现顺序判不出来
+   *（稿要求的是**版面归属**，不是「页面上有没有这块」）。
+   */
+  const od35DivBlock = (cls) => {
+    const re = new RegExp('<div[^>]*class="[^"]*\\b' + cls + '\\b[^"]*"')
+    const m = re.exec(od35Tpl)
+    if (!m) return null
+    let depth = 0
+    const tagRe = /<div\b|<\/div>/g
+    tagRe.lastIndex = m.index
+    let t
+    while ((t = tagRe.exec(od35Tpl))) {
+      if (t[0] === '</div>') {
+        depth--
+        if (depth === 0) return od35Tpl.slice(m.index, t.index + 6)
+      } else {
+        depth++
+      }
+    }
+    return null
+  }
+
+  const od35Left = od35DivBlock('otp-col-left')
+  const od35Right = od35DivBlock('otp-col-right')
+
+  // ① 两栏骨架：左栏（树位＋检索）／右栏（三本账）都在，且 `wide` 下是并排两列
+  const od35Columns =
+    !!od35Left &&
+    !!od35Right &&
+    /\.otp-wide \.otp-main/.test(treePanelCode) &&
+    /grid-template-columns/.test(treePanelCode)
+  assert(
+    'OD35a 静态：工作区是左栏（树位＋检索）＋右栏（三本账）两栏结构',
+    od35Columns,
+    `两栏=${od35Columns} 左栏=${!!od35Left} 右栏=${!!od35Right}`
+  )
+
+  // ② **制造净量账归右栏**（不再满宽单独排在下面）
+  //    ⚠️ 必须锚在**节标题**上（`<span class="otp-title">…</span>`）：
+  //     光判「右栏里出现过『制造净量账』这几个字」会被需求数量账那句
+  //     「……看下面的<b>制造净量账</b>」顶替 ⇒ 那一节挪到左栏也照样绿（假绿，坑 #4）。
+  const od35ReconTitle = /<span class="otp-title">制造净量账（Q \/ S \/ U）<\/span>/
+  const od35ReconRight =
+    !!od35Right && od35ReconTitle.test(od35Right) && !!od35Left && !od35ReconTitle.test(od35Left)
+  assert(
+    'OD35b 静态：制造净量账在右栏（与需求数量账、Stage 表同侧），不在左栏',
+    od35ReconRight,
+    `制造净量账在右栏=${od35ReconRight}`
+  )
+
+  // ③ **Stage 表归右栏**（同样锚在节标题上，避免被正文里的同名引用顶替）
+  const od35StageTitle = /<span class="otp-title">Stage 表（只到大工艺）<\/span>/
+  const od35StageRight =
+    !!od35Right && od35StageTitle.test(od35Right) && !!od35Left && !od35StageTitle.test(od35Left)
+  assert(
+    'OD35c 静态：Stage 表在右栏（与需求数量账、制造净量账同侧），不在左栏',
+    od35StageRight,
+    `Stage表在右栏=${od35StageRight}`
+  )
+
+  // ④ **树态提示只挂左栏** ⇒ 树这条读面失败时，右栏两条独立读面照常出
+  //    （左栏用 `data.scopeDenied`／`data.found === false`；右栏 Stage 自己的
+  //     `stagePlan?.scopeDenied` 是**另一条读面**的状态，不算串味）
+  //    ⚠️ 用 `\b` 收尾：否则 `data.scopeDeniedFlag` 这类改名也照样命中 ⇒ 反向破坏打不红。
+  const od35TreeStateLeft =
+    !!od35Left &&
+    /data\.scopeDenied\b/.test(od35Left) &&
+    /data\.found === false\b/.test(od35Left) &&
+    !!od35Right &&
+    !/data\.scopeDenied\b/.test(od35Right) &&
+    !/data\.found === false\b/.test(od35Right)
+  assert(
+    'OD35d 静态：树的分态提示只挂左栏（右栏两条独立读面不被树失败挡住）',
+    od35TreeStateLeft,
+    `树态只挂左栏=${od35TreeStateLeft}`
+  )
+
+  // ⑤ **两本账的口径写进页面**：两本账记的**不是同一批需求**、没有公共需求键、不能相加；
+  //    且都是订单级、不随选中行变化
+  //    ⚠️ 措辞按 5号位 2026-11-30 复函 §二.2/§二.3 勘正：原「层级不同、不可对应、不能相加」
+  //       说的是「同一需求的供给侧/需求侧两列」，而现数据上两本账的需求总体基本不相交
+  //       （PSA＝组件/原料的供给分配；对账＝本单生产对象的净产出 Q/S/U）⇒ 改写口径。
+  const od35TwoBooks =
+    !!od35Right &&
+    /记的不是同一批需求、不能相加/.test(od35Right) &&
+    /没有公共需求键/.test(od35Right) &&
+    /不随上面选中的组件行变化/.test(od35Right)
+  assert(
+    'OD35e 静态：页面写明两本账记的不是同一批需求、没有公共需求键不能相加，且都是订单级不随选中行变化',
+    od35TwoBooks,
+    `两本账口径=${od35TwoBooks}`
+  )
+
+  // ⑥ **禁按序号对行**：对账分配序号与需求分配序号不是同一套编号
+  //    ⚠️ 原注释「实测两族逐条错开一位」已被 5号位 复函证伪（错位不恒定：999679 首端错 57、
+  //       尾端错 1；999640 对账序号上界还超过 PSA 上界 ⇒ 不是整体平移、不存在双射）
+  //       ⇒ 页面不再写那句话（另见 OD36m）。
+  const od35SeqFamily =
+    !!od35Right && /对账分配序号/.test(od35Right) && /不是同一套编号/.test(od35Right)
+  assert(
+    'OD35f 静态：页面写明对账分配序号与需求分配序号不是同一套编号（禁按序号对行）',
+    od35SeqFamily,
+    `序号族说明=${od35SeqFamily}`
+  )
+
+  // ===== OD36 P02/P03 三本账：Stage 三键 ＋ 制造净量账物料列 ＋ 选中联动 ＋ R1/R7 勘误（2026-11-30）=====
+  //
+  //  依据：5号位-2026-11-30-复函4号位《P02P03 三本账版面按稿重排回执》§二.4（对账行物料码/名）、
+  //        §三.2（`stageSource` / `departmentSource`）、§四 R3（`demandKeys[]`）
+  //        ＋《P02P03 v1.1 追加回执》§二.2/§二.3（R1/R7 口径勘正：不是「差一位」，是**两本账
+  //        记的不是同一批需求**）。
+  //  ⚠️ 判据逐条独立（一条只锁一个事实）；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD36 组）。
+  //  ⚠️ 页面级判据一律读 `od35Tpl`（**已剥 HTML 注释**）—— 文件头的变更日志里也写着这些词，
+  //     读全文会假绿。
+  const od36StageBlock =
+    treeTypesCode.match(/export interface OrderStagePlanRowDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+  const od36ExplTypes = strip(readSrc('api/aps-v1/types/explanation.ts'))
+  const od36ReconBlock =
+    od36ExplTypes.match(/export interface DemandReconciliationRowDto \{([\s\S]*?)\n\}/)?.[1] ?? ''
+
+  // ① Stage 行 DTO 收 `stageSource`（工艺链来源：已排聚合 ／ 链上未排）
+  const od36aStageSource = /stageSource\?:\s*string\s*\|\s*null/.test(od36StageBlock)
+  assert(
+    'OD36a 静态：Stage 行 DTO 有 stageSource 键（工艺链来源）',
+    od36aStageSource,
+    `stageSource=${od36aStageSource}`
+  )
+
+  // ② Stage 行 DTO 收 `departmentSource`（部门依据：任务行原值 ／ 默认部门＝维护口径）
+  const od36bDeptSource = /departmentSource\?:\s*string\s*\|\s*null/.test(od36StageBlock)
+  assert(
+    'OD36b 静态：Stage 行 DTO 有 departmentSource 键（部门依据）',
+    od36bDeptSource,
+    `departmentSource=${od36bDeptSource}`
+  )
+
+  // ③ Stage 行 DTO 收 `demandKeys[]`（**多值**数组，不是单值键）
+  const od36cDemandKeys = /demandKeys\?:\s*string\[\]\s*\|\s*null/.test(od36StageBlock)
+  assert(
+    'OD36c 静态：Stage 行 DTO 有 demandKeys[] 键（多值数组）',
+    od36cDemandKeys,
+    `demandKeys[]=${od36cDemandKeys}`
+  )
+
+  // ④ 页面 Stage 表出「工艺链来源」列，且该列读的是 `stageSource`
+  const od36dChainCol =
+    !!od35Right &&
+    /label="工艺链来源"/.test(od35Right) &&
+    /chainText:\s*orderStageSourceLabelOf\(r\.stageSource\)/.test(od35Tpl)
+  assert(
+    'OD36d 静态：Stage 表有「工艺链来源」列且读 stageSource',
+    od36dChainCol,
+    `工艺链来源列=${od36dChainCol}`
+  )
+
+  // ⑤ 页面 Stage 表出「部门依据」列，且该列读的是 `departmentSource`
+  const od36eDeptCol =
+    !!od35Right &&
+    /label="部门依据"/.test(od35Right) &&
+    /deptSourceText:\s*orderDepartmentSourceLabelOf\(r\.departmentSource\)/.test(od35Tpl)
+  assert(
+    'OD36e 静态：Stage 表有「部门依据」列且读 departmentSource',
+    od36eDeptCol,
+    `部门依据列=${od36eDeptCol}`
+  )
+
+  // ⑥ 页面 Stage 表出「关联需求条目」列，且该列读的是 `demandKeys`
+  //    ⚠️ 2026-11-30 第八轮：列标题从「关联需求键」改成工厂口径的「关联需求条目」
+  //       （后端键名 `demandKeys[]` 不变 ⇒ 契约不变，只是页面说法改成人话）
+  const od36fKeysCol =
+    !!od35Right &&
+    /label="关联需求条目"/.test(od35Right) &&
+    /demandKeysText:/.test(od35Tpl) &&
+    /r\.demandKeys/.test(od35Tpl)
+  assert(
+    'OD36f 静态：Stage 表有「关联需求条目」列且读 demandKeys',
+    od36fKeysCol,
+    `关联需求条目列=${od36fKeysCol}`
+  )
+
+  // ⑦ Stage 表口径写明**未排的大工艺也出行**（起止留空 ＝ 事实，不是缺数）
+  const od36gUnschedRow = !!od35Right && /未排的大工艺也会出行/.test(od35Right)
+  assert(
+    'OD36g 静态：Stage 表写明未排的大工艺也会出行（未排 Stage 是事实不是缺数）',
+    od36gUnschedRow,
+    `未排也出行=${od36gUnschedRow}`
+  )
+
+  // ⑧ Stage 表口径写明**行序不是工艺先后**（后端无 Stage 级序数）
+  const od36hNoSeq = !!od35Right && /行序不是工艺先后/.test(od35Right)
+  assert('OD36h 静态：Stage 表写明行序不是工艺先后', od36hNoSeq, `行序说明=${od36hNoSeq}`)
+
+  // ⑨ 制造净量账有「物料」列，且该列由后端补的 `materialCode`/`materialName` 拼出
+  const od36iMaterialCol =
+    !!od35Right &&
+    /prop="materialText"/.test(od35Right) &&
+    /label="物料"/.test(od35Right) &&
+    /materialText:/.test(od35Tpl) &&
+    /r\.materialCode/.test(od35Tpl) &&
+    /r\.materialName/.test(od35Tpl)
+  assert(
+    'OD36i 静态：制造净量账有「物料」列且读 materialCode/materialName',
+    od36iMaterialCol,
+    `物料列=${od36iMaterialCol}`
+  )
+
+  // ⑩ 制造净量账行**可点选**（R3：demandKeys 与本账 logicalDemandKey 同一命名空间 ⇒ 这一半能连）
+  const od36jReconClick =
+    !!od35Right && /@row-click="onReconRowClick"/.test(od35Right) && /onReconRowClick/.test(od35Tpl)
+  assert(
+    'OD36j 静态：制造净量账行可点选（onReconRowClick）',
+    od36jReconClick,
+    `行可点选=${od36jReconClick}`
+  )
+
+  // ⑪ Stage 行按 `demandKeys` 打「本需求」标记（从对账行出发的联动）
+  //    ⚠️ 角标判据锚在 **ElTag 外壳**上：「本需求」这四个字在选中提示条里也出现，
+  //     裸词判据改一处角标仍会绿（假绿，坑 #4）。
+  const od36kCurrentTag =
+    !!od35Right &&
+    /isCurrentDemand/.test(od35Tpl) &&
+    /keys\.includes\(sel\)/.test(od35Tpl) &&
+    /<ElTag[^>]*>本需求<\/ElTag>/.test(od35Tpl)
+  assert(
+    'OD36k 静态：Stage 行按 demandKeys 标「本需求」（选中制造净量账行联动）',
+    od36kCurrentTag,
+    `本需求标记=${od36kCurrentTag}`
+  )
+
+  // ⑫ 对账行 DTO 收 `materialCode` / `materialName`（后端 LEFT JOIN 只读富化）
+  const od36lReconDto =
+    /materialCode\?:\s*string\s*\|\s*null/.test(od36ReconBlock) &&
+    /materialName\?:\s*string\s*\|\s*null/.test(od36ReconBlock)
+  assert(
+    'OD36l 静态：对账行 DTO 有 materialCode / materialName 两键',
+    od36lReconDto,
+    `对账物料两键=${od36lReconDto}`
+  )
+
+  // ⑬ 被证伪的措辞「逐条错开一位」**不得再出现在页面上**（错位不恒定、不是整体平移）
+  const od36mNoFalsified = !od35Tpl.includes('逐条错开一位')
+  assert(
+    'OD36m 静态：页面不再出现被证伪的「逐条错开一位」措辞',
+    od36mNoFalsified,
+    `残留=${od35Tpl.includes('逐条错开一位')}`
+  )
+
+  // ⑭ 工厂口径：内部编号「需求键」不得再作为**列标题/表格字段**出现在页面上
+  //    ⚠️ 口径说明里「没有公共需求键」是 5号位 R7 勘正的**合同措辞**（OD35e 锁着），
+  //       允许保留；这里只禁「列标题层面的需求键」。
+  const od36nPlainLabel =
+    !!od35Right &&
+    /label="本单需求条目"/.test(od35Right) &&
+    /seqLabel/.test(od35Tpl) &&
+    /allocationSequence/.test(od35Tpl) &&
+    !/label="需求键"/.test(od35Right)
+  assert(
+    'OD36n 静态：制造净量账首列用工厂口径「本单需求条目 / 第 N 条」，不再叫「需求键」',
+    od36nPlainLabel,
+    `工厂口径=${od36nPlainLabel}`
+  )
+
+  // ===== OD37 工厂视角十项清单：需求数量账按物料合并 + 瓶颈可见 + P03 订单概要（2026-11-30）=====
+  //
+  //  依据：用户 2026-11-30 提出的「工厂视角」十项清单（落在前端的第 2/4/5/6/7/8 项 + 第 10 项）
+  //  ⚠️ 逐条独立；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD37 组）。
+  //  ⚠️ 判据打**代码**（`strip` 已剥 JS 注释）与**剥掉 HTML 注释的模板**两处：
+  //     免得「说明写在注释里」被当成「页面真这么做」⇒ 假绿。
+  const od37Tpl = treePanelCode.replace(/<!--[\s\S]*?-->/g, '')
+  // ⚠️ OrderDetail.vue 的文件头是 **HTML 注释**（`<!-- -->`）⇒ `strip` 剥不掉
+  //    ⇒ 头里那句「补 生产指令号（`mtS_InstructionNo`）」会被判据命中 ⇒ 假绿 ⇒ 额外剥一次。
+  const od37Detail = strip(readSrc('views/Aps/OrderDetail.vue')).replace(/<!--[\s\S]*?-->/g, '')
+  const od37Labels = strip(readSrc('api/aps-v1/codeLabels.ts'))
+
+  // ① **按物料合并**（用户第 8 项：同一物料不要拆成多条）
+  //    合并键＝物料编码；表以合并键作 row-key；数据源是**合并后**的行。
+  const od37Merge =
+    /function mergeKeyOf\(/.test(treePanelCode) &&
+    /const code = \(r\.materialCode \?\? ''\)\.trim\(\)/.test(treePanelCode) &&
+    /const mergedDemandRows = computed/.test(treePanelCode) &&
+    /row-key="key"/.test(od37Tpl) &&
+    /:data="shownDemandRows"/.test(od37Tpl)
+  assert(
+    'OD37a 静态：需求数量账按物料合并（一物料一行，合并键＝物料编码）',
+    od37Merge,
+    `按物料合并=${od37Merge}`
+  )
+
+  // ② **缺口口径**＝需求量 − Σ已分配（**不是逐行缺口相加**）
+  //    后端 PSA 的 DemandQty ＝ 需求节点应需量（同一节点的多行重复同一值）⇒ 逐行相加会虚高。
+  const od37Gap =
+    /const allocatedQty = round4\(rows\.reduce\(/.test(treePanelCode) &&
+    /const gapQty = round4\(demandQty - allocatedQty\)/.test(treePanelCode)
+  assert(
+    'OD37b 静态：需求数量账缺口＝需求量 − Σ已分配（不逐行相加）',
+    od37Gap,
+    `缺口口径=${od37Gap}`
+  )
+
+  // ③ **瓶颈一眼可见**（用户第 7 项）：行内状态标签 + 表头速览行
+  const od37Bottleneck =
+    /statusText = `还差 /.test(treePanelCode) &&
+    /'库存可覆盖'/.test(treePanelCode) &&
+    /const bottleneckText = computed/.test(treePanelCode) &&
+    /class="otp-bottleneck"/.test(od37Tpl)
+  assert(
+    'OD37c 静态：需求数量账有瓶颈状态标签与速览行（还差／库存可覆盖／晚于交期）',
+    od37Bottleneck,
+    `瓶颈可见=${od37Bottleneck}`
+  )
+
+  // ④ **可供给时间**（用户第 4 项：不要只给单号）——默认列；取 ETA，缺则回落可用时间；多笔给区间
+  const od37SupplyTime =
+    /label="可供给时间"/.test(od37Tpl) &&
+    /r\.eta \?\? r\.knownAvailableTime \?\? null/.test(treePanelCode) &&
+    /supplyTimeText/.test(treePanelCode)
+  assert(
+    'OD37d 静态：需求数量账默认出「可供给时间」列（ETA 缺则回落可用时间，多笔给区间）',
+    od37SupplyTime,
+    `可供给时间=${od37SupplyTime}`
+  )
+
+  // ⑤ **来源仓库**（用户第 5 项）——只在宽模式（P03）出这一列；数据走**供给事实行**，
+  //    **不用** PSA 的 `supplyWarehouseCode`（实库全 0 填充）。
+  const od37Warehouse =
+    /v-if="wide" label="来源仓库"/.test(od37Tpl) &&
+    /useSupplyWarehouse/.test(treePanelCode) &&
+    !/row\.supplyWarehouseCode/.test(treePanelCode)
+  assert(
+    'OD37e 静态：需求数量账出「来源仓库」列（P03 宽模式），数据走供给事实行而非 PSA 仓码',
+    od37Warehouse,
+    `来源仓库=${od37Warehouse}`
+  )
+
+  // ⑥ **物料信息**（用户第 6 项）：品名 + 计量单位（物料主数据富化，精确匹配）
+  const od37Material =
+    /useMaterialMaster/.test(treePanelCode) &&
+    /function materialNameOf\(/.test(treePanelCode) &&
+    /function materialUomOf\(/.test(treePanelCode)
+  assert(
+    'OD37f 静态：需求数量账补物料品名与计量单位（走物料主数据富化）',
+    od37Material,
+    `物料富化=${od37Material}`
+  )
+
+  // ⑦ **P03 订单概要**（用户第 2 项「订单数量」＋ 第 10 项「生产指令号＋物料一起显示」）
+  const od37Summary =
+    /orderApi\.getDetail\(/.test(od37Detail) &&
+    /const instructionNoText = computed/.test(od37Detail) &&
+    /orderInfo\.value\?\.mtS_InstructionNo(?![A-Za-z0-9_])/.test(od37Detail) &&
+    /const orderQtyText = computed/.test(od37Detail) &&
+    /const materialText = computed/.test(od37Detail) &&
+    /materialMaster\.resolve/.test(od37Detail)
+  assert(
+    'OD37g 静态：P03 订单概要出订单数量（含单位）与生产指令号＋物料（品名）',
+    od37Summary,
+    `订单概要=${od37Summary}`
+  )
+
+  // ⑧ **供给类型词表补 PIPELINE**（dev 实测树端点 supplyType 就是这个值 ⇒ 不能裸显后端码）
+  //    ⚠️ 必须**只切 `SUPPLY_TYPE_LABELS` 那一块**：`SUPPLY_DOCUMENT_TYPE_LABELS` 里也有
+  //       `PIPELINE: '在途'`（在途是同一个词，两处共用）⇒ 整文件判会命中另一个词典 ⇒ 假绿。
+  const od37SupplyDict = (od37Labels.match(/export const SUPPLY_TYPE_LABELS[\s\S]*?\n\}/) ?? [''])[0]
+  const od37Pipeline = /PIPELINE: '在途'/.test(od37SupplyDict)
+  assert(
+    'OD37h 静态：供给类型词表含 PIPELINE → 在途（不裸显后端码）',
+    od37Pipeline,
+    `PIPELINE=${od37Pipeline}`
+  )
+
+  // ⑨ **物料主数据富化必须串行 + 模块级共享**（dev 实测：lookup 端点并发会排队并超时）
+  //    ⚠️ 事实：单次 `GET /api/governance/lookups/materials?search=<码>` 约 2.5～5.5 s；
+  //       并发发 9～10 个时后端排队 ⇒ dev 实测第 9 个 60 s 仍未返回（客户端超时）
+  //       ⇒ 前端拿不到品名（页面永远只有编码）⇒ 必须**一次只发一个**。
+  //    ⚠️ 缓存必须是**模块级**（P03 页头与面板共用一份 ⇒ 同一物料只查一次）。
+  const od37Master = strip(readSrc('views/Aps/composables/useMaterialMaster.ts'))
+  const od37MasterHead = od37Master.split('export function useMaterialMaster')[0] ?? ''
+  const od37Serial =
+    /const cache = ref<Record<string, MaterialMasterInfo>>\({}\)/.test(od37MasterHead) &&
+    /let chain: Promise<unknown> = Promise\.resolve\(\)/.test(od37Master) &&
+    /function enqueue<T>\(/.test(od37Master) &&
+    /const task = enqueue\(async/.test(od37Master) &&
+    /const inflight = new Map<string, Promise<MaterialMasterInfo>>\(\)/.test(od37Master)
+  assert(
+    'OD37i 静态：物料主数据富化串行取数（后端并发会排队超时）＋模块级共享缓存',
+    od37Serial,
+    `串行共享=${od37Serial}`
+  )
+
+  // ⑩ **「品名还在查」标志必须取成顶层 ref**
+  //    ⚠️ `materialMaster` 是普通对象 ⇒ 模板里写 `materialMaster.loading` 拿到 ref 本体（恒真）
+  //       ⇒ 「查询中」永远显示；脚本里 `if (materialMaster.loading)` 同样恒真
+  //       ⇒ 页面会渲染成 "[object Object]"。
+  const od37LoadingFlag =
+    /const materialLoading = materialMaster\.loading(?![A-Za-z0-9_])/.test(treePanelCode) &&
+    /v-if="materialLoading"/.test(od37Tpl) &&
+    /const materialLoading = materialMaster\.loading(?![A-Za-z0-9_])/.test(od37Detail) &&
+    /if \(materialLoading\.value\)/.test(od37Detail)
+  assert(
+    'OD37j 静态：「品名还在查」标志取成顶层 ref（模板不漏出 ref 本体）',
+    od37LoadingFlag,
+    `标志取法=${od37LoadingFlag}`
   )
 }
 
@@ -18262,10 +20943,13 @@ function verifyOrderPageRedesign() {
 
   // ===== ODP01 默认计划版本：已生效优先（不再取「最新一条」= FAILED 测试版）=====
   const pickFn = storeCode.match(/export function pickDefaultVersion[\s\S]*?\n\}/)?.[0] ?? ''
-  const pickOrder = /byStatus\('ACTIVE'\)[\s\S]*?byStatus\('CANDIDATE'\)[\s\S]*?status !== 'FAILED'/.test(
-    pickFn
+  const pickOrder =
+    /byStatus\('ACTIVE'\)[\s\S]*?byStatus\('CANDIDATE'\)[\s\S]*?status !== 'FAILED'/.test(pickFn)
+  const loadVersionsBody = sliceBetween(
+    storeCode,
+    'async function loadVersions(',
+    'async function loadList('
   )
-  const loadVersionsBody = sliceBetween(storeCode, 'async function loadVersions(', 'async function loadList(')
   const usesPick = /pickDefaultVersion\(versions\.value\)\?\.id/.test(loadVersionsBody)
   const notFirst = !/versions\.value\[0\]/.test(loadVersionsBody)
   assert(
@@ -18291,7 +20975,11 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP03 区间真的落后端参数 dueDateFrom / dueDateTo（不是页面内过滤）=====
-  const setRangeBody = sliceBetween(vueCode, 'function setRangeFilter(', 'async function applyRange(')
+  const setRangeBody = sliceBetween(
+    vueCode,
+    'function setRangeFilter(',
+    'async function applyRange('
+  )
   const mapsParams = /setFilter\(\{ dueDateFrom: from, dueDateTo: to \}\)/.test(setRangeBody)
   const boundsBody = sliceBetween(vueCode, 'function rangeBounds(', 'const activeRange')
   const boundsCases = ['work', 'overdue', 'w4', 'w13', 'all'].every((k) =>
@@ -18315,10 +21003,12 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP05 工厂 / 产品族走主数据下拉（显示中文名、传编码）=====
+  //  ⚠️ 产品族候选用的是 `visibleFamilies`（按当前版本的 facets 收窄：一版一域 ⇒ 域内恒 1 族，
+  //    列主数据全量 53 项会让用户选到必然查出 0 条的族）；工厂用 `visibleFactories`（按授权范围收窄）。
   const useFactoryDict = /domainApi\.listFactories\(\)/.test(vueCode)
   const useFamilyDict = /domainApi\.listProductFamilies\(\)/.test(vueCode)
   const optFactory = /v-for="f in visibleFactories"/.test(vueCode)
-  const optFamily = /v-for="f in familyOptions"/.test(vueCode)
+  const optFamily = /v-for="f in visibleFamilies"/.test(vueCode)
   const optShowsName = /:label="`\$\{f\.name\}（\$\{f\.code\}）`"/.test(vueCode)
   assert(
     'ODP05 静态：工厂/产品族下拉走主数据字典（中文名+编码，不再是让人手输编码的精确匹配文本框）',
@@ -18337,12 +21027,13 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP07 文本筛选 400ms 防抖（不再每敲一个字打一次后端）=====
+  //  ⚠️ 落筛选走 store 的 `applyFilter`（落参数 + 重查列表 + 刷 KPI/facets），不再直接 `loadList(true)`
   const debounceConst = /const TEXT_FILTER_DEBOUNCE_MS = 400/.test(vueCode)
   const watchBody = sliceBetween(vueCode, 'watch([orderNoInput', 'onUnmounted(')
   const timerOk =
     /clearTimeout\(textTimer\)/.test(watchBody) &&
     /setTimeout\(/.test(watchBody) &&
-    /loadList\(true\)/.test(watchBody)
+    /applyFilter\(/.test(watchBody)
   assert(
     'ODP07 静态：文本筛选 400ms 防抖（每敲一个字打一次后端的旧写法已废）',
     debounceConst && timerOk,
@@ -18350,7 +21041,9 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP08 KPI 口径说明 + 表头两个口径的计数 =====
-  const caption = /class="kpi-caption"/.test(vueCode) && /不随下面的筛选变化/.test(vueCode)
+  //  ⚠️ 2026-11-17 起交付 KPI 走 delivery-kpi 端点（**随筛选走**）⇒ 口径不再写「不随筛选变化」，
+  //    改由区块标题「交付预测（按当前筛选）」+ 悬停问号承载（见 Order.vue 头部 ⑥ 条）。
+  const caption = /交付预测（按当前筛选）/.test(vueCode) && /class="kpi-title-q"/.test(vueCode)
   const dualCount =
     /当前筛选/.test(vueCode) &&
     /该版本共/.test(vueCode) &&
@@ -18373,17 +21066,21 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP10 表格瘦身（延期原因并入交付状态、生产指示号并进订单号）=====
-  // ⚠️ 必须只看**主订单表**：抽屉里另有 Pegging / 任务 / 资源三张表，
-  //    以及一个合法的 ElDescriptionsItem「延期原因」（抽屉详情，不是列表列）
+  // ⚠️ 2026-11-29：列表列的**元数据单一真相源**已改为 `src/constants/apsOrderColumns.ts`
+  //   （主表改 v-for 动态渲染 ⇒ 主表里不再有逐列 <ElTableColumn>，列标题不在 Order.vue 里）
+  //   ⇒ 列位断言改打注册表；「主表瘦身」＝ 注册表里无独立「延期原因」列 + 交付状态仍是独立列
+  //      + 生产指示号并进根订单号列 + 主表仍是动态列渲染（列单一真相源没被绕过）。
+  const colsCode = strip(readSrc('constants/apsOrderColumns.ts'))
   const mainTable = sliceBetween(vueCode, 'ref="tableRef"', '</ElTable>')
-  const noReasonCol = !/label="延期原因"/.test(mainTable)
-  const hasStatusCol = /label="交付状态"/.test(mainTable)
-  const mtsInOrderNo = /label="订单号"[\s\S]{0,400}?row\.mtS_InstructionNo/.test(mainTable)
-  const colCount = (mainTable.match(/<ElTableColumn/g) ?? []).length
+  const noReasonCol = !/label: '延期原因'/.test(colsCode)
+  const hasStatusCol = /label: '交付状态'/.test(colsCode)
+  const mtsInOrderNo = /label: '根订单号'/.test(colsCode) && /row\.mtS_InstructionNo/.test(vueCode)
+  const dynamicCols = /v-for="col in visibleColumns"/.test(mainTable)
+  const draftColCount = (colsCode.match(/inDraft: true/g) ?? []).length
   assert(
-    'ODP10 静态：主订单表瘦身（无独立「延期原因」列、生产指示号并进订单号、列数 ≤13）',
-    noReasonCol && hasStatusCol && mtsInOrderNo && colCount <= 13,
-    `无延期原因列=${noReasonCol} 有交付状态=${hasStatusCol} 指示号并进订单号=${mtsInOrderNo} 列数=${colCount}`
+    'ODP10 静态：主订单表瘦身（无独立「延期原因」列、交付状态独立列、生产指示号并进根订单号、列元数据在注册表且主表动态渲染）',
+    noReasonCol && hasStatusCol && mtsInOrderNo && dynamicCols && draftColCount > 0,
+    `无延期原因列=${noReasonCol} 有交付状态=${hasStatusCol} 指示号并进订单号=${mtsInOrderNo} 动态列=${dynamicCols} 稿内列数=${draftColCount}`
   )
 
   // ===== ODP11 本页自己加载排程域字典（此前只有异常解释页加载过 ⇒ 直接进本页域下拉是空的）=====
@@ -18399,7 +21096,11 @@ function verifyOrderPageRedesign() {
   assert('ODP12 静态：空态区分「这版没订单」与「筛选太窄」', emptyTwo, `两态=${emptyTwo}`)
 
   // ===== ODP13 切版本后交期区间跟着版本走（store 切版本会清空筛选）=====
-  const verBody = sliceBetween(vueCode, 'async function onVersionChange(', 'async function onResetSearch(')
+  const verBody = sliceBetween(
+    vueCode,
+    'async function onVersionChange(',
+    'async function onResetSearch('
+  )
   const keepsRange = /applyRange\(activeRange\.value\)/.test(verBody)
   assert(
     'ODP13 静态：切计划版本后交期区间重新落上（store 切版本会清空全部筛选）',
@@ -18408,14 +21109,19 @@ function verifyOrderPageRedesign() {
   )
 
   // ===== ODP14 重置回默认工作窗口 =====
-  const resetBody = sliceBetween(vueCode, 'async function onResetSearch(', '// ===== 版本下拉标签 =====')
+  const resetBody = sliceBetween(
+    vueCode,
+    'async function onResetSearch(',
+    '// ===== 版本下拉标签 ====='
+  )
   const backToWork = /applyRange\('work'\)/.test(resetBody)
   assert('ODP14 静态：重置回到默认「工作窗口」', backToWork, `回默认=${backToWork}`)
 
   // ===== ODP15 区间按钮是真入口（渲染出来 + 点击即落库重查）=====
+  //  ⚠️ 落筛选走 store 的 `applyFilter`（落参数 + 重查列表 + 刷 KPI），不再直接 `loadList(true)`
   const rendersChips = /v-for="r in RANGE_PRESETS"/.test(vueCode)
   const chipsClickable = /@click="applyRange\(r\.key\)"/.test(vueCode)
-  const applyReloads = /async function applyRange[\s\S]{0,200}?loadList\(true\)/.test(vueCode)
+  const applyReloads = /async function applyRange[\s\S]{0,200}?applyFilter\(/.test(vueCode)
   assert(
     'ODP15 静态：交期区间按钮是真入口（渲染 + 点击即落参数并重查列表）',
     rendersChips && chipsClickable && applyReloads,
@@ -18438,7 +21144,9 @@ function verifyOrderPageRedesign() {
     'const versionNotice = computed'
   )
   const odp16DomainStillShown = /v\.domainKey/.test(odp16VerLabelBody)
-  const odp16AdvanceDomainFromRow = /const advanceDefaultDomain[\s\S]{0,300}?selectedOrders/.test(vueCode)
+  const odp16AdvanceDomainFromRow = /const advanceDefaultDomain[\s\S]{0,300}?selectedOrders/.test(
+    vueCode
+  )
   assert(
     'ODP16 静态：撤「排程域」筛选（一版一域 ⇒ 该筛选只能空转或把列表清空；域信息改在版本摘要里看）',
     odp16NoDomainSelect &&
@@ -18458,11 +21166,18 @@ async function verifyOrder(token) {
   // `customerName` / `promisedDate` 这类按 `WhenWritingNull` 时有时无的键根本碰不到
   const vres = await call('GET', '/api/schedule/versions', { token, query: { take: 60 } })
   const vlist = Array.isArray(vres.json?.data) ? vres.json.data : []
-  assert('OD11 动态：GET /api/schedule/versions 可取版本列表', vres.ok && vlist.length > 0, `版本数=${vlist.length}`)
+  assert(
+    'OD11 动态：GET /api/schedule/versions 可取版本列表',
+    vres.ok && vlist.length > 0,
+    `版本数=${vlist.length}`
+  )
 
   let picked = null
   for (const v of vlist) {
-    const s = await call('GET', '/api/order-query/summary', { token, query: { planVersionId: v.id } })
+    const s = await call('GET', '/api/order-query/summary', {
+      token,
+      query: { planVersionId: v.id }
+    })
     const total = s.json?.data?.totalCount ?? 0
     if (total > (picked?.sum?.totalCount ?? 0)) picked = { id: v.id, sum: s.json.data }
   }
@@ -18490,14 +21205,35 @@ async function verifyOrder(token) {
   // OD13 列表行键全部落在真实 OrderListItemDto 26 字段内（出现旧前端字段 = 契约漂移）
   const rows = Array.isArray(ld?.items) ? ld.items : []
   const realKeys = new Set([
-    'id', 'planVersionId', 'orderCanonicalId', 'orderNo', 'orderType', 'materialCode', 'materialId',
-    'customerName', 'customerSegment', 'factoryCode', 'factoryId', 'productFamilyCode', 'domainKey',
-    'quantity', 'uom', 'customerDueDate', 'promisedDate', 'priority', 'status', 'delayStatus',
-    'demandMaturityStatus', 'mtS_InstructionNo', 'bomno',
+    'id',
+    'planVersionId',
+    'orderCanonicalId',
+    'orderNo',
+    'orderType',
+    'materialCode',
+    'materialId',
+    'customerName',
+    'customerSegment',
+    'factoryCode',
+    'factoryId',
+    'productFamilyCode',
+    'domainKey',
+    'quantity',
+    'uom',
+    'customerDueDate',
+    'promisedDate',
+    'priority',
+    'status',
+    'delayStatus',
+    'demandMaturityStatus',
+    'mtS_InstructionNo',
+    'bomno',
     // 2026-10-19 5号位 新落码（冻结 01:1908 第 2 项「后端算、前端不得自算」+ 07:4966 列定义）。
     // 三者皆可空：WhenWritingNull 下未排程 / 无原因时**整个键不出现**（实测 v2 前 200 行
     // primaryReasonCode 命中 79/200，plannedCompletionTime / delayHours 0/200）。
-    'plannedCompletionTime', 'delayHours', 'primaryReasonCode',
+    'plannedCompletionTime',
+    'delayHours',
+    'primaryReasonCode',
     // 2026-11-02 5号位 r14009 新落码：计划派生交付判定（缺键 = 未排产 / 无交期 ⇒ 键不出现）。
     'riskLevel'
   ])
@@ -18516,7 +21252,8 @@ async function verifyOrder(token) {
   const noPvDet = rows.length
     ? await call('GET', `/api/order-query/${rows[0].id}`, { token })
     : { json: { code: 0 } }
-  const all400 = noPvList.json?.code === 400 && noPvSum.json?.code === 400 && noPvDet.json?.code === 400
+  const all400 =
+    noPvList.json?.code === 400 && noPvSum.json?.code === 400 && noPvDet.json?.code === 400
   assert(
     'OD14 动态：list / summary / detail 漏传 planVersionId 全部 400',
     all400,
@@ -18542,7 +21279,9 @@ async function verifyOrder(token) {
     assert(
       'OD15 动态：详情三块 {order,pegging,tasks} 且无 reasons 键',
       shape,
-      shape ? `pegging=${dd.pegging.length} tasks=${dd.tasks.length}` : `keys=${dd ? Object.keys(dd).join(',') : 'null'}`
+      shape
+        ? `pegging=${dd.pegging.length} tasks=${dd.tasks.length}`
+        : `keys=${dd ? Object.keys(dd).join(',') : 'null'}`
     )
   }
 
@@ -18576,7 +21315,10 @@ async function verifyOrder(token) {
   //  dev 实测（2026-11-02）：13 个版本中 10 个有订单，恒等式全成立。
   const sumRows = []
   for (const v of vlist) {
-    const s = await call('GET', '/api/order-query/summary', { token, query: { planVersionId: v.id } })
+    const s = await call('GET', '/api/order-query/summary', {
+      token,
+      query: { planVersionId: v.id }
+    })
     const d = s.json?.data
     if (!d || !d.totalCount) continue
     const sum = (d.onTimeCount ?? 0) + (d.delayedCount ?? 0) + (d.unscheduledCount ?? 0)
@@ -18641,7 +21383,10 @@ async function verifyOrder(token) {
  *  纯静态，不登录、不打后端。 */
 function verifyRulesSplit() {
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
   /** 取某个函数的完整花括号体（用于只在该函数内做断言，避免全文 includes 假绿） */
   function fnBody(src, name) {
     const start = src.indexOf(`function ${name}(`)
@@ -18676,106 +21421,151 @@ function verifyRulesSplit() {
   const bufferSrc = stripComments(readSrc('api/aps-v1/draftBuffer.ts'))
   const routerSrc = stripComments(readSrc('router/modules/aps.ts'))
 
-  assert('R01 静态：Rules.vue 无参数集缓冲/双轨发布残留',
+  assert(
+    'R01 静态：Rules.vue 无参数集缓冲/双轨发布残留',
     rulesViewRaw.length > 0 &&
       !['parameterSetBuffer', 'publishDualTrack', 'anyBufferDirty', 'ruleSetBuffer'].some((k) =>
         rulesView.includes(k)
       ),
-    '文件命中=0 才是真无残留')
+    '文件命中=0 才是真无残留'
+  )
 
-  assert('R02 静态：Rules.vue 优先级段位按后端真字段渲染（命中条件/段内排序/稳定键/竞争轮次）',
-    ['row.matchConditions', 'row.sortFields', 'row.stableTieBreakFields', 'competitionRoundLabel('].every(
-      (k) => rulesView.includes(k)
-    ),
-    '四个绑定缺一即是段位表塌回自造列')
+  assert(
+    'R02 静态：Rules.vue 优先级段位按后端真字段渲染（命中条件/段内排序/稳定键/竞争轮次）',
+    [
+      'row.matchConditions',
+      'row.sortFields',
+      'row.stableTieBreakFields',
+      'competitionRoundLabel('
+    ].every((k) => rulesView.includes(k)),
+    '四个绑定缺一即是段位表塌回自造列'
+  )
 
-  assert('R03 静态：Rules.vue 不渲染 segmentCode / description（后端无此字段）',
+  assert(
+    'R03 静态：Rules.vue 不渲染 segmentCode / description（后端无此字段）',
     rulesViewRaw.length > 0 &&
       !rulesView.includes('prop="segmentCode"') &&
       !rulesView.includes('prop="description"'),
-    'PrioritySegment 只有 6 键，段码/说明是前端自造')
+    'PrioritySegment 只有 6 键，段码/说明是前端自造'
+  )
 
-  assert('R04 静态：Rules.vue 不自造 lastPublish / lastDisable 结果对象（后端只返一句文本）',
+  assert(
+    'R04 静态：Rules.vue 不自造 lastPublish / lastDisable 结果对象（后端只返一句文本）',
     rulesViewRaw.length > 0 &&
       !rulesView.includes('lastPublish') &&
       !rulesView.includes('lastDisable'),
-    '发布后应重取列表读真状态')
+    '发布后应重取列表读真状态'
+  )
 
-  const rsVerBody = (/interface RuleSetVersion extends[^{]*\{([\s\S]*?)\n\}/.exec(ruleTypes) || [])[1] || ''
-  assert('R05 静态：RuleSetVersion 不含参数集五主题 JSON 字段',
+  const rsVerBody =
+    (/interface RuleSetVersion extends[^{]*\{([\s\S]*?)\n\}/.exec(ruleTypes) || [])[1] || ''
+  assert(
+    'R05 静态：RuleSetVersion 不含参数集五主题 JSON 字段',
     rsVerBody.length > 0 &&
-      !/lockJson|supplyJson|procurementJson|solverStrategyJson|candidateGuardrailJson/.test(rsVerBody),
-    rsVerBody.length > 0 ? '五主题属 ParameterSetVersion，不是规则集内容' : '未解析到接口体')
+      !/lockJson|supplyJson|procurementJson|solverStrategyJson|candidateGuardrailJson/.test(
+        rsVerBody
+      ),
+    rsVerBody.length > 0 ? '五主题属 ParameterSetVersion，不是规则集内容' : '未解析到接口体'
+  )
 
-  const rsDetailBody = (/interface RuleSetDetailDto \{([\s\S]*?)\n\}/.exec(ruleTypes) || [])[1] || ''
-  assert('R06 静态：RuleSetDetailDto 不含 parameterSet / strategyProfile 占位块',
+  const rsDetailBody =
+    (/interface RuleSetDetailDto \{([\s\S]*?)\n\}/.exec(ruleTypes) || [])[1] || ''
+  assert(
+    'R06 静态：RuleSetDetailDto 不含 parameterSet / strategyProfile 占位块',
     rsDetailBody.length > 0 &&
       !rsDetailBody.includes('parameterSet') &&
       !rsDetailBody.includes('strategyProfile'),
-    rsDetailBody.length > 0 ? '详情只含 summary/domainKey/prioritySegments/contentVersionCode/history' : '未解析到接口体')
+    rsDetailBody.length > 0
+      ? '详情只含 summary/domainKey/prioritySegments/contentVersionCode/history'
+      : '未解析到接口体'
+  )
 
-  assert('R07 静态：api/rule.ts 不读 parameterSetVersionId，fork 走 buildForkContentSnapshot 带走换型子块',
-    !ruleApiSrc.includes('parameterSetVersionId') && ruleApiSrc.includes('buildForkContentSnapshot'),
-    `parameterSetVersionId 命中=${ruleApiSrc.includes('parameterSetVersionId')} buildForkContentSnapshot=${ruleApiSrc.includes('buildForkContentSnapshot')}`)
+  assert(
+    'R07 静态：api/rule.ts 不读 parameterSetVersionId，fork 走 buildForkContentSnapshot 带走换型子块',
+    !ruleApiSrc.includes('parameterSetVersionId') &&
+      ruleApiSrc.includes('buildForkContentSnapshot'),
+    `parameterSetVersionId 命中=${ruleApiSrc.includes('parameterSetVersionId')} buildForkContentSnapshot=${ruleApiSrc.includes('buildForkContentSnapshot')}`
+  )
 
-  assert('R08 静态：参数集三件套独立成文件（api / store / view）',
-    ['api/aps-v1/parameterSet.ts', 'store/modules/aps/parameterSets.ts', 'views/Aps/ParameterSets.vue'].every(
-      (p) => staticFileExists(p)
-    ),
-    '缺一即参数集又被打回规则集页')
+  assert(
+    'R08 静态：参数集三件套独立成文件（api / store / view）',
+    [
+      'api/aps-v1/parameterSet.ts',
+      'store/modules/aps/parameterSets.ts',
+      'views/Aps/ParameterSets.vue'
+    ].every((p) => staticFileExists(p)),
+    '缺一即参数集又被打回规则集页'
+  )
 
-  assert('R09 静态：参数集页按 5 个主题块渲染，store 提供增删改存校验发布停用 fork',
+  assert(
+    'R09 静态：参数集页按 5 个主题块渲染，store 提供增删改存校验发布停用 fork',
     psView.includes('v-for="blockKey in BLOCK_KEYS"') &&
       ['onCellEdit', 'onSaveDraft', 'validateDraft', 'publish', 'disable', 'forkDraft'].every((f) =>
         psStore.includes(f)
       ),
-    '主题块遍历 + 六个动作缺一即不完整')
+    '主题块遍历 + 六个动作缺一即不完整'
+  )
 
-  assert('R10 静态：两页校验结果读 isValid，不读自造的 PASSED/FAILED',
+  assert(
+    'R10 静态：两页校验结果读 isValid，不读自造的 PASSED/FAILED',
     rulesViewRaw.length > 0 &&
       psViewRaw.length > 0 &&
       !rulesView.includes("'PASSED'") &&
       !psView.includes("'PASSED'") &&
       rulesView.includes('lastValidation.isValid') &&
       psView.includes('lastValidation.isValid'),
-    '后端返回 PublishValidationResult{isValid,errors,warnings,validatedAt}')
+    '后端返回 PublishValidationResult{isValid,errors,warnings,validatedAt}'
+  )
 
   // ⚠️ 2026-11-11（列表改一版一行）：规则集侧的内容取版改成了
   //   `指定 versionId ?? 草稿 ?? 已发布 ?? 第一条` ⇒ 「草稿优先」的**默认**仍在，
   //   但不再是一行字面量，故判据改成「顺序表达式」而不是整行字面量。
   const draftFirst = /draft\s*\?\?\s*published\s*\?\?\s*versions\[0\]/
-  assert('R11 静态：两族详情内容默认仍按「草稿优先」取版（发布前看到的就是要发布的）；规则集侧另支持按 versionId 精确取版（RP28c）',
+  assert(
+    'R11 静态：两族详情内容默认仍按「草稿优先」取版（发布前看到的就是要发布的）；规则集侧另支持按 versionId 精确取版（RP28c）',
     draftFirst.test(ruleApiSrc) && draftFirst.test(psApiSrc),
-    `规则集=${draftFirst.test(ruleApiSrc)} 参数集=${draftFirst.test(psApiSrc)}`)
+    `规则集=${draftFirst.test(ruleApiSrc)} 参数集=${draftFirst.test(psApiSrc)}`
+  )
 
-  assert('R12 静态：draftBuffer 不再按参数键名猜只读/百分比（会改写 0.1 这类真实值）',
+  assert(
+    'R12 静态：draftBuffer 不再按参数键名猜只读/百分比（会改写 0.1 这类真实值）',
     bufferSrc.length > 0 &&
       !bufferSrc.includes("includes('threshold')") &&
       !bufferSrc.includes("startsWith('default')"),
-    '类型/可编辑性只认注册绑定')
+    '类型/可编辑性只认注册绑定'
+  )
 
-  assert('R13 静态：路由有独立 /aps/parameter-set 页，挂 aps.parameter.{view,edit,publish}',
+  assert(
+    'R13 静态：路由有独立 /aps/parameter-set 页，挂 aps.parameter.{view,edit,publish}',
     routerSrc.includes("path: '/aps/parameter-set'") &&
       routerSrc.includes("name: 'ApsParameterSets'") &&
       ['aps.parameter.view', 'aps.parameter.edit', 'aps.parameter.publish'].every((c) =>
         routerSrc.includes(c)
       ),
-    '参数集发布是独立授权（仅 aps.admin.aps 持有）')
+    '参数集发布是独立授权（仅 aps.admin.aps 持有）'
+  )
 
-  const rulesRouteTitle = (/path: '\/aps\/rules'[\s\S]{0,400}?title: '([^']+)'/.exec(routerSrc) || [])[1] || ''
-  assert('R14 静态：/aps/rules 标题为「规则集维护」，全仓不再有「规则与参数维护」路由标题',
+  const rulesRouteTitle =
+    (/path: '\/aps\/rules'[\s\S]{0,400}?title: '([^']+)'/.exec(routerSrc) || [])[1] || ''
+  assert(
+    'R14 静态：/aps/rules 标题为「规则集维护」，全仓不再有「规则与参数维护」路由标题',
     rulesRouteTitle === '规则集维护' && !routerSrc.includes("title: '规则与参数维护'"),
-    `实际标题=${rulesRouteTitle || '未解析到'}`)
+    `实际标题=${rulesRouteTitle || '未解析到'}`
+  )
 
   const pubIdx = psStore.indexOf('publishParameterSet(')
-  assert('R15 静态：参数集发布后重取列表（后端只返文本，不造结果对象）',
+  assert(
+    'R15 静态：参数集发布后重取列表（后端只返文本，不造结果对象）',
     pubIdx >= 0 && psStore.slice(pubIdx, pubIdx + 300).includes('await loadList()'),
-    pubIdx >= 0 ? '发布会话内紧跟 loadList' : '未找到 publishParameterSet 调用')
+    pubIdx >= 0 ? '发布会话内紧跟 loadList' : '未找到 publishParameterSet 调用'
+  )
 
   const findFirst = /\.find\(\(v\) => normalizeRuleStatus\(v\.status\) === 'PUBLISHED'\)/
-  assert('R16 静态：两族都按「最新已发布」挑当前已发布版（多条 PUBLISHED 并存时 find 会命中已到期旧版）',
+  assert(
+    'R16 静态：两族都按「最新已发布」挑当前已发布版（多条 PUBLISHED 并存时 find 会命中已到期旧版）',
     validPick(ruleApiSrc) && validPick(psApiSrc),
-    `规则集=${validPick(ruleApiSrc)} 参数集=${validPick(psApiSrc)}`)
+    `规则集=${validPick(ruleApiSrc)} 参数集=${validPick(psApiSrc)}`
+  )
 
   /* ===== R17-R21：参数集内容层枚举下拉（2026-10-22 3号位 枚举字典交付） =====
    * 后端块 JSON 用 System.Text.Json 默认枚举处理（GovernanceVersionService.cs:1319-1322
@@ -18784,7 +21574,8 @@ function verifyRulesSplit() {
   const enumSrc = stripComments(readSrc('api/aps-v1/parameterSetEnums.ts'))
 
   function constValues(name) {
-    const body = (new RegExp(`const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\n\\]`).exec(enumSrc) || [])[1] || ''
+    const body =
+      (new RegExp(`const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\n\\]`).exec(enumSrc) || [])[1] || ''
     return [...body.matchAll(/value:\s*(\d+)/g)].map((m) => Number(m[1]))
   }
   const piSortVals = constValues('PI_SORT_BY_OPTIONS')
@@ -18792,33 +21583,42 @@ function verifyRulesSplit() {
   const bneckVals = constValues('BOTTLENECK_MODE_OPTIONS')
   const sameSeq = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected)
 
-  assert('R17 静态：三枚内容层枚举与 FrozenStrategySnapshot 声明顺序一致（0 起连续序号）',
+  assert(
+    'R17 静态：三枚内容层枚举与 FrozenStrategySnapshot 声明顺序一致（0 起连续序号）',
     sameSeq(piSortVals, [0, 1, 2]) &&
       sameSeq(modeVals, [0, 1, 2, 3]) &&
       sameSeq(bneckVals, [0, 1, 2, 3]),
-    `PiSortBy=${JSON.stringify(piSortVals)} Mode=${JSON.stringify(modeVals)} BottleneckMode=${JSON.stringify(bneckVals)}`)
+    `PiSortBy=${JSON.stringify(piSortVals)} Mode=${JSON.stringify(modeVals)} BottleneckMode=${JSON.stringify(bneckVals)}`
+  )
 
-  assert('R18 静态：枚举按「块 + 点分路径」挂载（PiSort.SortBy / Mode / BottleneckMode）',
+  assert(
+    'R18 静态：枚举按「块 + 点分路径」挂载（PiSort.SortBy / Mode / BottleneckMode）',
     ["'PiSort.SortBy'", 'Mode:', 'BottleneckMode:'].every((k) => enumSrc.includes(k)),
-    '键错位 ⇒ 下拉挂到别的参数上')
+    '键错位 ⇒ 下拉挂到别的参数上'
+  )
 
-  assert('R19 静态：flattenBlocks 给行带 options/min/max（renderer 才有据可依）',
+  assert(
+    'R19 静态：flattenBlocks 给行带 options/min/max（renderer 才有据可依）',
     bufferSrc.includes('lookupParameterEnum(block, path)') &&
       /min:\s*limits\??\.min/.test(bufferSrc) &&
       /max:\s*limits\??\.max/.test(bufferSrc),
-    `enum=${bufferSrc.includes('lookupParameterEnum(block, path)')} limits=${/min:\s*limits\??\.min/.test(bufferSrc)}`)
+    `enum=${bufferSrc.includes('lookupParameterEnum(block, path)')} limits=${/min:\s*limits\??\.min/.test(bufferSrc)}`
+  )
 
-  assert('R20 静态：参数集页枚举行渲染 ElSelect（不是自由文本 ElInput）',
-    /<ElSelect\s*\n\s*v-else-if="row\.options"/.test(psView) &&
-      /:value="opt\.value"/.test(psView),
-    `ElSelect 分支=${/<ElSelect\s*\n\s*v-else-if="row\.options"/.test(psView)} 数字 value=${/:value="opt\.value"/.test(psView)}`)
+  assert(
+    'R20 静态：参数集页枚举行渲染 ElSelect（不是自由文本 ElInput）',
+    /<ElSelect\s*\n\s*v-else-if="row\.options"/.test(psView) && /:value="opt\.value"/.test(psView),
+    `ElSelect 分支=${/<ElSelect\s*\n\s*v-else-if="row\.options"/.test(psView)} 数字 value=${/:value="opt\.value"/.test(psView)}`
+  )
 
   const limitsBlock = (/const NUMBER_LIMITS[^=]*=\s*\{([\s\S]*?)\n\}/.exec(enumSrc) || [])[1] || ''
-  assert('R21 静态：三个数值区间与 SolverStrategyValidator 发布校验一致（0-100 / 100-5000 / 10-500）',
+  assert(
+    'R21 静态：三个数值区间与 SolverStrategyValidator 发布校验一致（0-100 / 100-5000 / 10-500）',
     /'OnTimeTarget\.TargetPercent':\s*\{\s*min:\s*0,\s*max:\s*100\s*\}/.test(limitsBlock) &&
       /'Setup\.SetupSearchBudget':\s*\{\s*min:\s*100,\s*max:\s*5000\s*\}/.test(limitsBlock) &&
       /'Setup\.SetupMaxNeighborhoodTries':\s*\{\s*min:\s*10,\s*max:\s*500\s*\}/.test(limitsBlock),
-    limitsBlock ? '区间漂移 ⇒ 前端放行后端必拦的数' : '未解析到 NUMBER_LIMITS')
+    limitsBlock ? '区间漂移 ⇒ 前端放行后端必拦的数' : '未解析到 NUMBER_LIMITS'
+  )
 
   /* -------- R22-R26：规则集主表写路径（2026-10-22 3号位 补端点后落的入口） -------- */
   // 背景：此前规则集**没有任何主表写端点**，页面上建不出规则集。3号位 补了
@@ -18827,30 +21627,38 @@ function verifyRulesSplit() {
 
   const hasCreateMain = /url:\s*'\/api\/governance\/rule-set'/.test(ruleApiSrc)
   const hasUpdateMain = /rule-set\/\$\{input\.ruleSetId\}`/.test(ruleApiSrc)
-  assert('R22 静态：api/rule.ts 接 POST /api/governance/rule-set 与 PUT /api/governance/rule-set/{id}',
+  assert(
+    'R22 静态：api/rule.ts 接 POST /api/governance/rule-set 与 PUT /api/governance/rule-set/{id}',
     hasCreateMain && hasUpdateMain && ruleApiSrc.includes('apsHttp.put<RuleSetMainDto>('),
-    `POST=${hasCreateMain} PUT=${hasUpdateMain}`)
+    `POST=${hasCreateMain} PUT=${hasUpdateMain}`
+  )
 
-  assert('R23 静态：store.createRuleSet 两步（先建壳、再跟建 ${code}-V1 空白 DRAFT）',
+  assert(
+    'R23 静态：store.createRuleSet 两步（先建壳、再跟建 ${code}-V1 空白 DRAFT）',
     rulesStore.includes('ruleApi.createRuleSet({') &&
       rulesStore.includes('ruleApi.createRuleSetDraft({') &&
       /\$\{(created\.ruleSetCode|ruleSetCode)\}-V1/.test(rulesStore),
-    `createRuleSet=${rulesStore.includes('ruleApi.createRuleSet({')} draft=${rulesStore.includes('ruleApi.createRuleSetDraft({')} 版本码=${/\$\{(created\.ruleSetCode|ruleSetCode)\}-V1/.test(rulesStore)}`)
+    `createRuleSet=${rulesStore.includes('ruleApi.createRuleSet({')} draft=${rulesStore.includes('ruleApi.createRuleSetDraft({')} 版本码=${/\$\{(created\.ruleSetCode|ruleSetCode)\}-V1/.test(rulesStore)}`
+  )
 
-  assert('R24 静态：第二步失败不谎报成功（如实说主表已建、版本没建上）',
+  assert(
+    'R24 静态：第二步失败不谎报成功（如实说主表已建、版本没建上）',
     rulesStore.includes('规则集已创建，但空白草稿版本创建失败') &&
       rulesStore.includes('return null'),
-    '半成功必须暴露给用户，不能让列表看起来一切正常')
+    '半成功必须暴露给用户，不能让列表看起来一切正常'
+  )
 
-  assert('R25 静态：列表映射带主表启停 isActive（Q4：只关主表、不级联版本）',
-    /isActive:\s*r\.isActive\s*!==\s*false/.test(ruleApiSrc) &&
-      rulesView.includes('!r.isActive'),
-    `api 映射=${/isActive:\s*r\.isActive\s*!==\s*false/.test(ruleApiSrc)} 列表标记=${rulesView.includes('!r.isActive')}`)
+  assert(
+    'R25 静态：列表映射带主表启停 isActive（Q4：只关主表、不级联版本）',
+    /isActive:\s*r\.isActive\s*!==\s*false/.test(ruleApiSrc) && rulesView.includes('!r.isActive'),
+    `api 映射=${/isActive:\s*r\.isActive\s*!==\s*false/.test(ruleApiSrc)} 列表标记=${rulesView.includes('!r.isActive')}`
+  )
 
-  assert('R26 静态：页面有「新建规则集」与「编辑资料」入口',
-    rulesView.includes('openCreateRuleSetDialog') &&
-      rulesView.includes('openEditRuleSetDialog'),
-    `入口=${rulesView.includes('openCreateRuleSetDialog')}/${rulesView.includes('openEditRuleSetDialog')}`)
+  assert(
+    'R26 静态：页面有「新建规则集」与「编辑资料」入口',
+    rulesView.includes('openCreateRuleSetDialog') && rulesView.includes('openEditRuleSetDialog'),
+    `入口=${rulesView.includes('openCreateRuleSetDialog')}/${rulesView.includes('openEditRuleSetDialog')}`
+  )
 
   /* -------- R33-R34：写失败后的「回查真值」兜底（2026-10-25 dev 实测 500 后行已落库） --------
    * 背景：`POST /api/governance/rule-set` 在 dev 上**已落库却返回 500**
@@ -18860,46 +21668,58 @@ function verifyRulesSplit() {
    * 这两条锁死该兜底不被后人「简化」掉（删掉就退回到卡死用户的实现）。 */
   const createRuleSetBody = fnBody(rulesStore, 'createRuleSet')
   const csLoadIdx = createRuleSetBody.indexOf('await loadList()')
-  const csFindIdx = createRuleSetBody.indexOf("ruleSetCode?.trim().toLowerCase() === code.toLowerCase()")
+  const csFindIdx = createRuleSetBody.indexOf(
+    'ruleSetCode?.trim().toLowerCase() === code.toLowerCase()'
+  )
   const csAttachIdx = createRuleSetBody.indexOf('attachBlankDraft(hit.ruleSetId')
-  assert('R33 静态：createRuleSet 失败后回列表核对同编码行，命中即按「已建成」补建草稿（不把错误直接抛给用户）',
+  assert(
+    'R33 静态：createRuleSet 失败后回列表核对同编码行，命中即按「已建成」补建草稿（不把错误直接抛给用户）',
     createRuleSetBody.length > 0 &&
       csLoadIdx >= 0 &&
       csFindIdx > csLoadIdx &&
       csAttachIdx > csFindIdx &&
       createRuleSetBody.includes('console.warn'),
-    `函数体=${createRuleSetBody.length > 0} loadList=${csLoadIdx >= 0} 核对同编码=${csFindIdx > csLoadIdx} 补建草稿=${csAttachIdx > csFindIdx} 留痕=${createRuleSetBody.includes('console.warn')}`)
+    `函数体=${createRuleSetBody.length > 0} loadList=${csLoadIdx >= 0} 核对同编码=${csFindIdx > csLoadIdx} 补建草稿=${csAttachIdx > csFindIdx} 留痕=${createRuleSetBody.includes('console.warn')}`
+  )
 
   const attachBody = fnBody(rulesStore, 'attachBlankDraft')
   const hasListVersions = /ruleApi\s*\.\s*listRuleSetVersions\(/.test(attachBody)
   const hasDraftCheck = /normalizeRuleStatus\(\s*v\.status\s*\)\s*===\s*'DRAFT'/.test(attachBody)
-  assert('R34 静态：补建空白草稿失败时先查是否已有 DRAFT（幂等恢复），无草稿才如实报错',
+  assert(
+    'R34 静态：补建空白草稿失败时先查是否已有 DRAFT（幂等恢复），无草稿才如实报错',
     attachBody.length > 0 &&
       hasListVersions &&
       hasDraftCheck &&
       attachBody.includes('规则集已创建，但空白草稿版本创建失败'),
-    `函数体=${attachBody.length > 0} 查版本=${hasListVersions} 判DRAFT=${hasDraftCheck} 如实报错=${attachBody.includes('规则集已创建，但空白草稿版本创建失败')}`)
+    `函数体=${attachBody.length > 0} 查版本=${hasListVersions} 判DRAFT=${hasDraftCheck} 如实报错=${attachBody.includes('规则集已创建，但空白草稿版本创建失败')}`
+  )
 
   /* -------- R35-R37：提示要说人话（10-25 用户实测 500 后页面只显示 "[undefined] Request failed…"） -------- */
   const csMsgOk =
     createRuleSetBody.includes('新建没成功') &&
     createRuleSetBody.includes('刷新') &&
     !createRuleSetBody.includes('[undefined]')
-  assert('R35 静态：新建失败提示是大白话 + 可操作指引（不留 "[undefined]"/原始 axios 文案）',
+  assert(
+    'R35 静态：新建失败提示是大白话 + 可操作指引（不留 "[undefined]"/原始 axios 文案）',
     csMsgOk,
-    `大白话=${createRuleSetBody.includes('新建没成功')} 可操作=${createRuleSetBody.includes('刷新')} 无[undefined]=${!createRuleSetBody.includes('[undefined]')}`)
+    `大白话=${createRuleSetBody.includes('新建没成功')} 可操作=${createRuleSetBody.includes('刷新')} 无[undefined]=${!createRuleSetBody.includes('[undefined]')}`
+  )
 
   const handleErrBody = fnBody(rulesStore, 'handleError')
-  assert('R36 静态：handleError 业务码缺失时不拼出 "[undefined] …"',
+  assert(
+    'R36 静态：handleError 业务码缺失时不拼出 "[undefined] …"',
     handleErrBody.length > 0 &&
       handleErrBody.includes('Number.isFinite(err.code)') &&
       !handleErrBody.includes('`[${err.code}] ${err.message}`'),
-    `有限性守卫=${handleErrBody.includes('Number.isFinite(err.code)')} 无裸拼=${!handleErrBody.includes('`[${err.code}] ${err.message}`')}`)
+    `有限性守卫=${handleErrBody.includes('Number.isFinite(err.code)')} 无裸拼=${!handleErrBody.includes('`[${err.code}] ${err.message}`')}`
+  )
 
   const apsHttpSrc = stripComments(readSrc('api/aps-v1/http.ts'))
-  assert('R37 静态：http 层业务码缺失时退回 HTTP 状态码（否则 5xx 变 "[undefined]"）',
+  assert(
+    'R37 静态：http 层业务码缺失时退回 HTTP 状态码（否则 5xx 变 "[undefined]"）',
     /payload\.code\s*\?\?\s*status/.test(apsHttpSrc),
-    `退回HTTP码=${/payload\.code\s*\?\?\s*status/.test(apsHttpSrc)}`)
+    `退回HTTP码=${/payload\.code\s*\?\?\s*status/.test(apsHttpSrc)}`
+  )
 
   /* -------- R38-R41：治理三族「删除」入口（2026-10-30 路 A 恢复：必须存在）--------
    * 口径沿革（第 4 次翻转，按时间读）：
@@ -18916,11 +21736,13 @@ function verifyRulesSplit() {
    * 反向自证：删掉任一 api 方法 / store 动作 / 页面按钮 ⇒ 对应探针必须转红。 */
   const apiDeleteOk = (src, name) =>
     new RegExp(`async\\s+${name}\\s*\\(`).test(src) && /apsHttp\.delete/.test(src)
-  assert('R38 静态：三族 api 都有 deleteRuleSet / deleteParameterSet / deleteProfile（路 A 已恢复 DELETE 路由）',
+  assert(
+    'R38 静态：三族 api 都有 deleteRuleSet / deleteParameterSet / deleteProfile（路 A 已恢复 DELETE 路由）',
     apiDeleteOk(ruleApiSrc, 'deleteRuleSet') &&
       apiDeleteOk(psApiSrc, 'deleteParameterSet') &&
       apiDeleteOk(spApiSrc, 'deleteProfile'),
-    `规则集=${apiDeleteOk(ruleApiSrc, 'deleteRuleSet')} 参数集=${apiDeleteOk(psApiSrc, 'deleteParameterSet')} 策略包=${apiDeleteOk(spApiSrc, 'deleteProfile')}`)
+    `规则集=${apiDeleteOk(ruleApiSrc, 'deleteRuleSet')} 参数集=${apiDeleteOk(psApiSrc, 'deleteParameterSet')} 策略包=${apiDeleteOk(spApiSrc, 'deleteProfile')}`
+  )
 
   // 必须切片函数体再判：loadList()/loadProfiles() 在 store 内另有多处调用，整文件判会假绿
   // 三参：函数体里必须真的 `some(<列表>.value…)` 回查 —— 只写 `const stillThere = true`
@@ -18934,13 +21756,16 @@ function verifyRulesSplit() {
       /if \(stillThere\) /.test(body)
     )
   }
-  assert('R39 静态：三族 store 都有 removeXxx 且失败后回列表核对真值（loadList/loadProfiles）',
+  assert(
+    'R39 静态：三族 store 都有 removeXxx 且失败后回列表核对真值（loadList/loadProfiles）',
     storeDeleteOk(rulesStore, 'removeRuleSet', 'ruleSets') &&
       storeDeleteOk(psStore, 'removeParameterSet', 'parameterSets') &&
       storeDeleteOk(spStore, 'removeProfile', 'profiles'),
-    `规则集=${storeDeleteOk(rulesStore, 'removeRuleSet', 'ruleSets')} 参数集=${storeDeleteOk(psStore, 'removeParameterSet', 'parameterSets')} 策略包=${storeDeleteOk(spStore, 'removeProfile', 'profiles')}`)
+    `规则集=${storeDeleteOk(rulesStore, 'removeRuleSet', 'ruleSets')} 参数集=${storeDeleteOk(psStore, 'removeParameterSet', 'parameterSets')} 策略包=${storeDeleteOk(spStore, 'removeProfile', 'profiles')}`
+  )
 
-  assert('R40 静态：三个页面都有删除入口 + 二次确认 + 调用 store.removeXxx（含无版本空状态入口）',
+  assert(
+    'R40 静态：三个页面都有删除入口 + 二次确认 + 调用 store.removeXxx（含无版本空状态入口）',
     /onDeleteRuleSet/.test(rulesView) &&
       /removeRuleSet/.test(rulesView) &&
       /onDeleteParameterSet/.test(psView) &&
@@ -18948,14 +21773,17 @@ function verifyRulesSplit() {
       /onDeleteProfile/.test(spView) &&
       /removeProfile/.test(spView) &&
       [rulesView, psView, spView].every((s) => s.includes('ElMessageBox.confirm')),
-    `规则集=${/onDeleteRuleSet/.test(rulesView)}/${/removeRuleSet/.test(rulesView)} 参数集=${/onDeleteParameterSet/.test(psView)}/${/removeParameterSet/.test(psView)} 策略包=${/onDeleteProfile/.test(spView)}/${/removeProfile/.test(spView)}`)
+    `规则集=${/onDeleteRuleSet/.test(rulesView)}/${/removeRuleSet/.test(rulesView)} 参数集=${/onDeleteParameterSet/.test(psView)}/${/removeParameterSet/.test(psView)} 策略包=${/onDeleteProfile/.test(spView)}/${/removeProfile/.test(spView)}`
+  )
 
-  assert('R41 静态：删除之外「停用」出口仍必须在（参数集 / 策略包主表 IsActive 开关 + 规则集停用按钮）',
+  assert(
+    'R41 静态：删除之外「停用」出口仍必须在（参数集 / 策略包主表 IsActive 开关 + 规则集停用按钮）',
     /editParameterSetForm\.isActive\b/.test(psView) &&
       /editProfileForm\.isActive\b/.test(spView) &&
       /openDisableDialog/.test(rulesView) &&
       /actions\.canDisable/.test(rulesView),
-    `参数集停用开关=${/editParameterSetForm\.isActive\b/.test(psView)} 策略包停用开关=${/editProfileForm\.isActive\b/.test(spView)} 规则集停用=${/openDisableDialog/.test(rulesView)}/${/actions\.canDisable/.test(rulesView)}`)
+    `参数集停用开关=${/editParameterSetForm\.isActive\b/.test(psView)} 策略包停用开关=${/editProfileForm\.isActive\b/.test(spView)} 规则集停用=${/openDisableDialog/.test(rulesView)}/${/actions\.canDisable/.test(rulesView)}`
+  )
 
   /* -------- R45-R47：治理三族「停用行」的可见性口径（2026-10-30 起，2026-11-11 规则集页 + 参数集页改口径）
    * 背景：建错的主表常常只能停用（已发布过的不可删），停用行是唯一的「重新启用」入口。
@@ -18966,11 +21794,13 @@ function verifyRulesSplit() {
    *   · 2026-11-11（用户拍板，本轮扩围）：**参数集页**同样跟齐规则集页口径 ——
    *     撤开关、撤 KPI 横条、计数落页签、补「关键词 / 主表状态 / 排序」；
    *     策略包页**维持原口径**（开关保留、默认折叠）。 */
-  assert('R45 静态：规则集页/参数集页已撤 showInactive 开关（停用行默认可见）；策略包页仍保留开关且默认 false',
+  assert(
+    'R45 静态：规则集页/参数集页已撤 showInactive 开关（停用行默认可见）；策略包页仍保留开关且默认 false',
     !/showInactive/.test(rulesStore) &&
       !/showInactive/.test(psStore) &&
       /const showInactive = ref\(false\)/.test(spStore),
-    `规则集残留showInactive=${/showInactive/.test(rulesStore)} 参数集残留=${/showInactive/.test(psStore)} 策略包=${/const showInactive = ref\(false\)/.test(spStore)}`)
+    `规则集残留showInactive=${/showInactive/.test(rulesStore)} 参数集残留=${/showInactive/.test(psStore)} 策略包=${/const showInactive = ref\(false\)/.test(spStore)}`
+  )
 
   // 规则集侧 + 参数集侧：停用行只在用户显式选「主表状态：停用」时才收窄，默认（含停用）全部可见
   const rulesInactiveFilter =
@@ -18983,23 +21813,33 @@ function verifyRulesSplit() {
     /listActiveFilter\.value === 'ACTIVE'/.test(psStore) &&
     /listActiveFilter\.value === 'INACTIVE'/.test(psStore) &&
     /arr = arr\.filter\(\(r\) => r\.isActive === false\)/.test(psStore)
-  const spInactiveFilter = /showInactive\.value \? profileRows\.value : profileRows\.value\.filter\(\(r\) => r\.isActive !== false\)/.test(spStore)
-  assert('R46 静态：规则集/参数集侧改为「主表状态」显式筛选、默认不折叠停用行；策略包侧仍是开关折叠',
+  const spInactiveFilter =
+    /showInactive\.value \? profileRows\.value : profileRows\.value\.filter\(\(r\) => r\.isActive !== false\)/.test(
+      spStore
+    )
+  assert(
+    'R46 静态：规则集/参数集侧改为「主表状态」显式筛选、默认不折叠停用行；策略包侧仍是开关折叠',
     rulesInactiveFilter && psInactiveFilter && spInactiveFilter,
-    `规则集=${rulesInactiveFilter} 参数集=${psInactiveFilter} 策略包=${spInactiveFilter}`)
+    `规则集=${rulesInactiveFilter} 参数集=${psInactiveFilter} 策略包=${spInactiveFilter}`
+  )
 
   const switchIn = (src) => /v-model="showInactive"/.test(src) && src.includes('显示已停用')
-  assert('R47 静态：规则集页/参数集页已无「显示已停用」开关（改「全部」页签含停用 + 筛选条件）；策略包页仍保留；策略包页列表用 visibleProfileRows（一版一行）',
-    !switchIn(rulesView) && !switchIn(psView) && switchIn(spView) &&
+  assert(
+    'R47 静态：规则集页/参数集页已无「显示已停用」开关（改「全部」页签含停用 + 筛选条件）；策略包页仍保留；策略包页列表用 visibleProfileRows（一版一行）',
+    !switchIn(rulesView) &&
+      !switchIn(psView) &&
+      switchIn(spView) &&
       /v-for="p in visibleProfileRows"/.test(spView) &&
       !/v-for="p in profiles"/.test(spView),
-    `规则集残留开关=${switchIn(rulesView)} 参数集残留开关=${switchIn(psView)} 策略包=${switchIn(spView)} 用visibleProfileRows=${/v-for="p in visibleProfileRows"/.test(spView)} 残留全量=${/v-for="p in profiles"/.test(spView)}`)
+    `规则集残留开关=${switchIn(rulesView)} 参数集残留开关=${switchIn(psView)} 策略包=${switchIn(spView)} 用visibleProfileRows=${/v-for="p in visibleProfileRows"/.test(spView)} 残留全量=${/v-for="p in profiles"/.test(spView)}`
+  )
 
   /* -------- R27-R31：段位编辑器（2026-10-22 新增；发布白名单要窄于展示字典） -------- */
   const editorSrc = stripComments(readSrc('api/aps-v1/prioritySegmentEditor.ts'))
 
   function arrayValuesFrom(src, name) {
-    const body = (new RegExp(`const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\n\\]`).exec(src) || [])[1] || ''
+    const body =
+      (new RegExp(`const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\n\\]`).exec(src) || [])[1] || ''
     return [...body.matchAll(/value:\s*(\d+)/g)].map((m) => Number(m[1]))
   }
   const arrayValues = (name) => arrayValuesFrom(editorSrc, name)
@@ -19007,53 +21847,79 @@ function verifyRulesSplit() {
   const editorOpVals = arrayValues('EDITOR_CONDITION_OPERATORS')
   const sameEditorSeq = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-  assert('R27 静态：编辑器字段白名单 = 发布白名单内运行侧已接线的 12 个；不含 0/4/5（执行器无实现）与 1（延期状态）/12（需求成熟度）（0号位 2026-11-07 裁决归参数集）',
+  assert(
+    'R27 静态：编辑器字段白名单 = 发布白名单内运行侧已接线的 12 个；不含 0/4/5（执行器无实现）与 1（延期状态）/12（需求成熟度）（0号位 2026-11-07 裁决归参数集）',
     sameEditorSeq(editorFieldVals, [2, 3, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16]) &&
       ![0, 1, 4, 5, 12].some((v) => editorFieldVals.includes(v)),
-    `实际=${JSON.stringify(editorFieldVals)}（0/1/4/5/12 选了必然发布失败或口径归参数集）`)
+    `实际=${JSON.stringify(editorFieldVals)}（0/1/4/5/12 选了必然发布失败或口径归参数集）`
+  )
 
-  assert('R28 静态：编辑器操作符白名单 = 执行器支持的 7 个（含 Contains/7），且不含 NotEquals(1)',
+  assert(
+    'R28 静态：编辑器操作符白名单 = 执行器支持的 7 个（含 Contains/7），且不含 NotEquals(1)',
     sameEditorSeq(editorOpVals, [0, 6, 7, 2, 3, 4, 5]) && !editorOpVals.includes(1),
-    `实际=${JSON.stringify(editorOpVals)}（执行器无 NE 分支）`)
+    `实际=${JSON.stringify(editorOpVals)}（执行器无 NE 分支）`
+  )
 
   const saveDraftBody =
-    (/async function saveDraftSegments[\s\S]*?await ruleApi\.updateRuleSetDraft\(\{([\s\S]*?)\n      \}\)/
-      .exec(rulesStore) || [])[1] || ''
-  assert('R29 静态：保存只写 demandPriorityJson，绝不带 contentSnapshotJson（会被服务端回填覆盖）',
+    (/async function saveDraftSegments[\s\S]*?await ruleApi\.updateRuleSetDraft\(\{([\s\S]*?)\n      \}\)/.exec(
+      rulesStore
+    ) || [])[1] || ''
+  assert(
+    'R29 静态：保存只写 demandPriorityJson，绝不带 contentSnapshotJson（会被服务端回填覆盖）',
     saveDraftBody.includes('demandPriorityJson: serializePrioritySegments(segments)') &&
       !saveDraftBody.includes('contentSnapshotJson') &&
       rulesStore.includes("detail.summary.status !== 'DRAFT'"),
-    `body 片段命中=${saveDraftBody.length > 0} 快照键=${saveDraftBody.includes('contentSnapshotJson')}`)
+    `body 片段命中=${saveDraftBody.length > 0} 快照键=${saveDraftBody.includes('contentSnapshotJson')}`
+  )
 
-  assert('R30 静态：序列化按后端契约写 PascalCase 键（PrioritySegment 带 Disallow，键名错即整块失败）',
+  assert(
+    'R30 静态：序列化按后端契约写 PascalCase 键（PrioritySegment 带 Disallow，键名错即整块失败）',
     /Segments:\s*rows\.map/.test(editorSrc) &&
       /SegmentOrder:\s*s\.orderInSegment/.test(editorSrc) &&
       /SegmentName:/.test(editorSrc) &&
       /MatchConditions:/.test(editorSrc) &&
       /SortFields:/.test(editorSrc) &&
       /StableTieBreakFields:/.test(editorSrc),
-    '键名写错会被后端 Disallow 判整块反序列化失败')
+    '键名写错会被后端 Disallow 判整块反序列化失败'
+  )
 
-  assert('R30b 静态：竞争轮次「全声明才写」——部分声明会被投影层显式抛错',
+  assert(
+    'R30b 静态：竞争轮次「全声明才写」——部分声明会被投影层显式抛错',
     /allDeclared\s*=\s*rows\.length\s*>\s*0\s*&&\s*rows\.every\(/.test(editorSrc) &&
       /allDeclared\s*\?\s*\{\s*CompetitionRound:/.test(editorSrc),
-    '改成「逐段有就写」⇒ 半声明 JSON 存得进去，发布时投影层抛错')
+    '改成「逐段有就写」⇒ 半声明 JSON 存得进去，发布时投影层抛错'
+  )
 
-  assert('R31 静态：九条发布前拦截齐全（至少一段/名称/字段操作符组合/值/日期/数值/值域/兜底段/轮次）',
-    ['至少要配一个段位', '名称不能为空', '不能使用该操作符', '条件值不能为空',
-      '日期格式应为', '数值格式不正确', '不在合法值域', '无条件的段最多只能有 1 个', '必须放在最后',
-      '竞争轮次要每段都选'].every((k) => editorSrc.includes(k)),
-    '缺一条 ⇒ 用户存完去发布才被打回')
+  assert(
+    'R31 静态：九条发布前拦截齐全（至少一段/名称/字段操作符组合/值/日期/数值/值域/兜底段/轮次）',
+    [
+      '至少要配一个段位',
+      '名称不能为空',
+      '不能使用该操作符',
+      '条件值不能为空',
+      '日期格式应为',
+      '数值格式不正确',
+      '不在合法值域',
+      '无条件的段最多只能有 1 个',
+      '必须放在最后',
+      '竞争轮次要每段都选'
+    ].every((k) => editorSrc.includes(k)),
+    '缺一条 ⇒ 用户存完去发布才被打回'
+  )
 
   // ⚠️ 必须锚到组件块本身：v-if="segmentsEditable" 在工具条 div 上也有一次，
   //    只断言 includes 的话把组件上的 v-if 删掉仍会绿（假强）。
   const editorGuarded = /<PrioritySegmentEditor\b[^>]*v-if="segmentsEditable"/.test(rulesView)
-  assert('R32 静态：页面只在「DRAFT + 有写权限」时渲染编辑器，保存按钮跟脏状态走',
+  assert(
+    'R32 静态：页面只在「DRAFT + 有写权限」时渲染编辑器，保存按钮跟脏状态走',
     editorGuarded &&
-      /const segmentsEditable = computed\([\s\S]{0,200}DRAFT[\s\S]{0,120}canWrite/.test(rulesView) &&
+      /const segmentsEditable = computed\([\s\S]{0,200}DRAFT[\s\S]{0,120}canWrite/.test(
+        rulesView
+      ) &&
       rulesView.includes(':disabled="!segmentsDirty"') &&
       rulesView.includes('onSaveDraft'),
-    `编辑器守卫=${editorGuarded} 脏禁用=${rulesView.includes(':disabled="!segmentsDirty"')}`)
+    `编辑器守卫=${editorGuarded} 脏禁用=${rulesView.includes(':disabled="!segmentsDirty"')}`
+  )
 
   /* -------- R48：稳定排序键是 D 类 V1 固定（2026-11-07；0号位工作台第 56 条）--------
    * 工作簿第 56 条 `DemandPriority.Segments[].StableTieBreakFields[]` 判为 **D V1固定**：
@@ -19061,10 +21927,9 @@ function verifyRulesSplit() {
    * （`FrozenStrategySnapshot.cs:236-240`）。
    * ⇒ 原先的开关能写出**空数组**（＝关掉稳定排序），与 D 类相抵触 ⇒ 撤开关，恒写 DEMANDKEY。
    * 反向破坏自证：把 FIXED_TIE_BREAK_FIELD 改成别的值 / 恢复开关 ⇒ R48 转红。 */
-  const segViewSrc = stripComments(readSrc('views/Aps/components/PrioritySegmentEditor.vue')).replace(
-    /<!--[\s\S]*?-->/g,
-    ''
-  )
+  const segViewSrc = stripComments(
+    readSrc('views/Aps/components/PrioritySegmentEditor.vue')
+  ).replace(/<!--[\s\S]*?-->/g, '')
   const r48Const =
     /export const FIXED_TIE_BREAK_FIELD = 'DEMANDKEY'/.test(editorSrc) &&
     /export const FIXED_TIE_BREAK_FIELD = 'DEMANDKEY'/.test(
@@ -19124,7 +21989,11 @@ function verifyRulesSplit() {
    *   ② 不再调 listRuleSets（旧依赖已清）
    *   ③ 三页都改用它（不再有 composable 的 load() 调用） */
   const labelFormatter = stripComments(readSrc('views/Aps/composables/ruleSetVersionLabels.ts'))
-  const labelPages = ['views/Aps/SetupExact.vue', 'views/Aps/SetupDefault.vue', 'views/Aps/SetupDiff.vue']
+  const labelPages = [
+    'views/Aps/SetupExact.vue',
+    'views/Aps/SetupDefault.vue',
+    'views/Aps/SetupDiff.vue'
+  ]
   const rp02Formatter =
     /export function formatRuleSetVersionLabel/.test(labelFormatter) &&
     /v\.ruleSetCode/.test(labelFormatter) &&
@@ -19339,9 +22208,10 @@ function verifyRulesSplit() {
     const j = routerSrcRP15.indexOf("path: '/", i + 10)
     return routerSrcRP15.slice(i, j > 0 ? j : i + 900)
   })()
-  const rp15Route = /apsRequiredPermissions:\s*\[\s*'aps\.rule\.view',\s*'aps\.rule\.edit',\s*'aps\.rule\.publish'\s*\]/.test(
-    rulesRouteBlock
-  )
+  const rp15Route =
+    /apsRequiredPermissions:\s*\[\s*'aps\.rule\.view',\s*'aps\.rule\.edit',\s*'aps\.rule\.publish'\s*\]/.test(
+      rulesRouteBlock
+    )
   const rp15CanWrite =
     /:disabled="!canWrite"/.test(rulesViewNoHtml) &&
     /v-if="canWrite"/.test(rulesViewNoHtml) &&
@@ -19368,10 +22238,13 @@ function verifyRulesSplit() {
       rulesViewNoHtml
     ) &&
     /canValidate:\s*s === 'DRAFT' && pub/.test(rulesStore) &&
-    /const canPublishAction = computed\(\(\) => apsAuth\.has\('aps\.rule\.publish'\)\)/.test(rulesStore)
-  const rp15SetupEdit = /const canEditSetup = computed<boolean>\(\(\) => apsAuth\.has\('aps\.setup\.edit'\)\)/.test(
-    rulesViewNoHtml
-  )
+    /const canPublishAction = computed\(\(\) => apsAuth\.has\('aps\.rule\.publish'\)\)/.test(
+      rulesStore
+    )
+  const rp15SetupEdit =
+    /const canEditSetup = computed<boolean>\(\(\) => apsAuth\.has\('aps\.setup\.edit'\)\)/.test(
+      rulesViewNoHtml
+    )
   const rp15 = rp15Route && rp15CanWrite && rp15CanPublish && rp15SetupEdit
   assert(
     'RP15 静态：/aps/rules 放开 aps.rule.view 只读入口，但页内写动作仍按 aps.rule.edit / aps.rule.publish / aps.setup.edit 逐个显隐（view 进来天然只读）',
@@ -19453,7 +22326,9 @@ function verifyRulesSplit() {
    *   延期状态 / 客户等级的旧提示值（Delayed/OnTrack、VIP/A/B/C）与冻结词表一个都对不上。
    * 2026-11-07：CustomerTier 收敛 {VIP, GENERAL}（2号位 来文核准），新增 8/10/11/14 四组值域。 */
   const psegSrcRP19 = stripComments(readSrc('api/aps-v1/prioritySegmentEditor.ts'))
-  const psegViewRP19 = noHtml(stripComments(readSrc('views/Aps/components/PrioritySegmentEditor.vue')))
+  const psegViewRP19 = noHtml(
+    stripComments(readSrc('views/Aps/components/PrioritySegmentEditor.vue'))
+  )
   // 切出候选字典的函数体再判（防止同名符号 / 注释里的字面量顶住 ⇒ 假绿）
   const sugStartRP19 = psegSrcRP19.indexOf('const FIELD_VALUE_SUGGESTIONS')
   const sugEndRP19 = psegSrcRP19.indexOf('export function isEditorField', sugStartRP19)
@@ -19470,8 +22345,12 @@ function verifyRulesSplit() {
     !/'KEY_ACCOUNT'/.test(sug19) &&
     !/'STANDARD'/.test(sug19) &&
     /3:\s*\[[\s\S]{0,200}?'SALES_ORDER'[\s\S]{0,200}?'PRODUCTION_INSTRUCTION'/.test(sug19) &&
-    /8:\s*\[[\s\S]{0,700}?'JAPAN'[\s\S]{0,700}?'DOMESTIC'[\s\S]{0,700}?'OVERSEAS'[\s\S]{0,700}?'VIETNAM'[\s\S]{0,700}?'INTER_FACTORY'[\s\S]{0,700}?'OTHER'/.test(sug19) &&
-    /10:\s*\[[\s\S]{0,500}?'LAND'[\s\S]{0,500}?'SEA'[\s\S]{0,500}?'AIR'[\s\S]{0,500}?'COURIER'/.test(sug19) &&
+    /8:\s*\[[\s\S]{0,700}?'JAPAN'[\s\S]{0,700}?'DOMESTIC'[\s\S]{0,700}?'OVERSEAS'[\s\S]{0,700}?'VIETNAM'[\s\S]{0,700}?'INTER_FACTORY'[\s\S]{0,700}?'OTHER'/.test(
+      sug19
+    ) &&
+    /10:\s*\[[\s\S]{0,500}?'LAND'[\s\S]{0,500}?'SEA'[\s\S]{0,500}?'AIR'[\s\S]{0,500}?'COURIER'/.test(
+      sug19
+    ) &&
     /11:\s*\[[\s\S]{0,400}?'DIRECT_SALES'[\s\S]{0,400}?'SALES_REPLENISHMENT'/.test(sug19) &&
     /14:\s*\[[\s\S]{0,400}?'FULL_PURPLE_SLIP'[\s\S]{0,400}?'DIFF_PURPLE_SLIP'/.test(sug19) &&
     !/'Delayed'/.test(sug19) &&
@@ -19491,17 +22370,21 @@ function verifyRulesSplit() {
   const displaySrcRP20 = stripComments(readSrc('api/aps-v1/prioritySegment.ts'))
   const displayFieldVals = arrayValuesFrom(displaySrcRP20, 'DEMAND_FIELDS')
   const displayOpVals = arrayValuesFrom(displaySrcRP20, 'CONDITION_OPERATORS')
-  assert('RP20 静态：展示字典 DemandField 0~16 与后端枚举顺序一致，ConditionOperator 0~7 含「包含（前缀匹配）」',
+  assert(
+    'RP20 静态：展示字典 DemandField 0~16 与后端枚举顺序一致，ConditionOperator 0~7 含「包含（前缀匹配）」',
     sameEditorSeq(displayFieldVals, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) &&
       sameEditorSeq(displayOpVals, [0, 1, 2, 3, 4, 5, 6, 7]) &&
       displaySrcRP20.includes("label: '库存消耗日'") &&
       displaySrcRP20.includes("label: '包含（前缀匹配）'"),
-    `字段=${JSON.stringify(displayFieldVals)} 算子=${JSON.stringify(displayOpVals)}`)
+    `字段=${JSON.stringify(displayFieldVals)} 算子=${JSON.stringify(displayOpVals)}`
+  )
 
-  assert('RP21 静态：编辑器开放 12 个已接线字段（2/3/6/7/8/9/10/11/13/14/15/16），延期状态(1)/需求成熟度(12) 与 0/4/5 保持关闭',
+  assert(
+    'RP21 静态：编辑器开放 12 个已接线字段（2/3/6/7/8/9/10/11/13/14/15/16），延期状态(1)/需求成熟度(12) 与 0/4/5 保持关闭',
     sameEditorSeq(editorFieldVals, [2, 3, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16]) &&
       ![0, 1, 4, 5, 12].some((v) => editorFieldVals.includes(v)),
-    `实际=${JSON.stringify(editorFieldVals)}`)
+    `实际=${JSON.stringify(editorFieldVals)}`
+  )
 
   const rp22 =
     (editorSrc.match(/allowContains:\s*true/g) || []).length === 1 &&
@@ -19515,16 +22398,22 @@ function verifyRulesSplit() {
     /ElInputNumber/.test(psegViewRP19) &&
     /fieldKindOf\(c\.field\) === 'NUMBER'/.test(psegViewRP19) &&
     /c\.operator === 7 \? '前缀匹配，如 FINAL\*'/.test(psegViewRP19)
-  assert('RP22 静态：「包含」只给物料编码且写明前缀匹配；库存消耗日/数量用数字框（出荷指示入物流日的双模式另见 RP24）',
+  assert(
+    'RP22 静态：「包含」只给物料编码且写明前缀匹配；库存消耗日/数量用数字框（出荷指示入物流日的双模式另见 RP24）',
     rp22,
-    `allowContains=${(editorSrc.match(/allowContains:\s*true/g) || []).length} 数字框=${/ElInputNumber/.test(psegViewRP19)} 前缀提示=${/前缀匹配/.test(psegViewRP19)}`)
+    `allowContains=${(editorSrc.match(/allowContains:\s*true/g) || []).length} 数字框=${/ElInputNumber/.test(psegViewRP19)} 前缀提示=${/前缀匹配/.test(psegViewRP19)}`
+  )
 
   /* RP24（2026-11-07 3号位 Q4 回执）：出荷指示入物流日（9，后端 CUSTOMERDUEDATE）的范围条件，
    *   值可写「相对冻结日整数天数」（后端投影层 `ConvertRelativeDateThreshold` 换算成 FrozenAt.Date + N），
    *   也可继续写具体日期（原样比较）。编辑器必须双模式且整数/日期都能通过本地拦截。 */
   const rp24 =
-    /{ value: 9, label: '出荷指示入物流日', kind: 'DATE', allowRelativeOffset: true }/.test(editorSrc) &&
-    /export function supportsRelativeOffset\(field: number, operator: number\): boolean/.test(editorSrc) &&
+    /{ value: 9, label: '出荷指示入物流日', kind: 'DATE', allowRelativeOffset: true }/.test(
+      editorSrc
+    ) &&
+    /export function supportsRelativeOffset\(field: number, operator: number\): boolean/.test(
+      editorSrc
+    ) &&
     /isRelativeOffsetField\(field\) && \[2, 3, 4, 5\]\.includes\(operator\)/.test(editorSrc) &&
     /export function isOffsetDaysText\(text: string\): boolean/.test(editorSrc) &&
     editorSrc.includes('的比较值应为整数天数（如 20 = 冻结日 +20 天）或具体日期 YYYY-MM-DD') &&
@@ -19537,9 +22426,11 @@ function verifyRulesSplit() {
     /距冻结日天数，如 20/.test(psegViewRP19) &&
     /20 = 冻结日 \+20 天（可填负数）/.test(psegViewRP19) &&
     /conditionMode\(c\) === 'offset'/.test(psegViewRP19)
-  assert('RP24 静态：出荷指示入物流日范围条件支持相对天数（整数偏移）+ 具体日期双模式，值域与后端投影换算口径一致',
+  assert(
+    'RP24 静态：出荷指示入物流日范围条件支持相对天数（整数偏移）+ 具体日期双模式，值域与后端投影换算口径一致',
     rp24,
-    `字段标记=${/allowRelativeOffset: true/.test(editorSrc)} 算子限制=${/isRelativeOffsetField\(field\) && \[2, 3, 4, 5\]/.test(editorSrc)} 整数判据=${/isOffsetDaysText/.test(editorSrc)} 双模式=${/按天数偏移/.test(psegViewRP19) && /具体日期/.test(psegViewRP19)} 天数框=${/offsetValueOf\(c\.value\)/.test(psegViewRP19)} 提示=${/20 = 冻结日 \+20 天/.test(psegViewRP19)}`)
+    `字段标记=${/allowRelativeOffset: true/.test(editorSrc)} 算子限制=${/isRelativeOffsetField\(field\) && \[2, 3, 4, 5\]/.test(editorSrc)} 整数判据=${/isOffsetDaysText/.test(editorSrc)} 双模式=${/按天数偏移/.test(psegViewRP19) && /具体日期/.test(psegViewRP19)} 天数框=${/offsetValueOf\(c\.value\)/.test(psegViewRP19)} 提示=${/20 = 冻结日 \+20 天/.test(psegViewRP19)}`
+  )
 
   const blockFieldsSrcRP23 = stripComments(readSrc('api/aps-v1/parameterBlockFields.ts'))
   const lockStartRP23 = blockFieldsSrcRP23.indexOf('const LOCK_FIELDS')
@@ -19549,7 +22440,10 @@ function verifyRulesSplit() {
       ? blockFieldsSrcRP23.slice(lockStartRP23, lockEndRP23)
       : ''
   const inertStartRP23 = blockFieldsSrcRP23.indexOf('export const INERT_FIELD_PATHS')
-  const inertEndRP23 = blockFieldsSrcRP23.indexOf('export function isInertBlockField', inertStartRP23)
+  const inertEndRP23 = blockFieldsSrcRP23.indexOf(
+    'export function isInertBlockField',
+    inertStartRP23
+  )
   const inertSrcRP23 =
     inertStartRP23 >= 0 && inertEndRP23 > inertStartRP23
       ? blockFieldsSrcRP23.slice(inertStartRP23, inertEndRP23)
@@ -19567,9 +22461,11 @@ function verifyRulesSplit() {
     !inertSrcRP23.includes("'Trigger.ProtectMaturityStatus'") &&
     !inertSrcRP23.includes("'Trigger.MaturityStatusValues'") &&
     !/TriggerConditionGroups/.test(blockFieldsSrcRP23 + editorSrc + psegViewRP19)
-  assert('RP23 静态：参数集锁定块含成熟度两项且已撤「暂未生效」标（已接线）；参数集侧 DNF 条件组仍不落地（负断言）',
+  assert(
+    'RP23 静态：参数集锁定块含成熟度两项且已撤「暂未生效」标（已接线）；参数集侧 DNF 条件组仍不落地（负断言）',
     rp23,
-    `目录两项=${lockSrcRP23.includes("path: 'Trigger.ProtectMaturityStatus'") && lockSrcRP23.includes("path: 'Trigger.MaturityStatusValues'")} 已撤标=${!inertSrcRP23.includes("'Trigger.ProtectMaturityStatus'") && !inertSrcRP23.includes("'Trigger.MaturityStatusValues'")} 含 TriggerConditionGroups=${/TriggerConditionGroups/.test(blockFieldsSrcRP23 + editorSrc + psegViewRP19)}`)
+    `目录两项=${lockSrcRP23.includes("path: 'Trigger.ProtectMaturityStatus'") && lockSrcRP23.includes("path: 'Trigger.MaturityStatusValues'")} 已撤标=${!inertSrcRP23.includes("'Trigger.ProtectMaturityStatus'") && !inertSrcRP23.includes("'Trigger.MaturityStatusValues'")} 含 TriggerConditionGroups=${/TriggerConditionGroups/.test(blockFieldsSrcRP23 + editorSrc + psegViewRP19)}`
+  )
 
   const rp05 =
     rulesViewNoHtml.includes('发布规则集版本（整版）') &&
@@ -19691,7 +22587,9 @@ function verifyRulesSplit() {
    * 六条独立判据，逐条可反向破坏自证（见 scripts/selfverify-dnf-priority.mjs）。 */
   const psegApiRP27 = stripComments(readSrc('api/aps-v1/prioritySegment.ts'))
   const psegEditorApiRP27 = stripComments(readSrc('api/aps-v1/prioritySegmentEditor.ts'))
-  const psegEditorViewRP27 = noHtml(stripComments(readSrc('views/Aps/components/PrioritySegmentEditor.vue')))
+  const psegEditorViewRP27 = noHtml(
+    stripComments(readSrc('views/Aps/components/PrioritySegmentEditor.vue'))
+  )
   const rulesViewRP27 = noHtml(stripComments(readSrc('views/Aps/Rules.vue')))
 
   // 切片：serializePrioritySegments 函数体（同名调用多处，必须切片函数体）
@@ -19703,7 +22601,10 @@ function verifyRulesSplit() {
       : ''
   // 切片：validatePrioritySegments 函数体
   const valStartRP27 = psegEditorApiRP27.indexOf('export function validatePrioritySegments(')
-  const valEndRP27 = psegEditorApiRP27.indexOf('export function createEmptySortField(', valStartRP27)
+  const valEndRP27 = psegEditorApiRP27.indexOf(
+    'export function createEmptySortField(',
+    valStartRP27
+  )
   const valSrcRP27 =
     valStartRP27 >= 0 && valEndRP27 > valStartRP27
       ? psegEditorApiRP27.slice(valStartRP27, valEndRP27)
@@ -19727,7 +22628,9 @@ function verifyRulesSplit() {
   // RP27-b 只读解析认 MatchConditionGroups（不解析就会把「带组」读成「无条件段」，再保存就把组抹掉）
   const rp27bParse =
     /MatchConditionGroups\?: RawConditionGroup\[\]/.test(psegApiRP27) &&
-    /interface RawConditionGroup\s*\{[\s\S]{0,200}?Conditions\?: RawMatchCondition\[\]/.test(psegApiRP27) &&
+    /interface RawConditionGroup\s*\{[\s\S]{0,200}?Conditions\?: RawMatchCondition\[\]/.test(
+      psegApiRP27
+    ) &&
     /matchConditionGroups: Array\.isArray\(s\?\.MatchConditionGroups\)/.test(psegApiRP27)
   assert(
     'RP27b 静态：只读解析认 MatchConditionGroups（条件组不得在解析环节被静默丢弃）',
@@ -19798,9 +22701,7 @@ function verifyRulesSplit() {
   assert(
     'RP27f 静态：兜底段判定与后端同口径（平铺空且组空才算兜底段，组非空的段不得被当兜底）',
     rp27fFallback,
-    rp27fFallback
-      ? '平铺空 && 组空'
-      : `未匹配到同口径判据（切片=${valSrcRP27.length}字符）`
+    rp27fFallback ? '平铺空 && 组空' : `未匹配到同口径判据（切片=${valSrcRP27.length}字符）`
   )
 
   /* -------- RP28 规则集列表改「主子表联查·一版一行」（2026-11-11 3号位 契约变更协调件 v1.0）--------
@@ -19824,9 +22725,7 @@ function verifyRulesSplit() {
   const gsStartRP28 = ruleApiSrcRP28.indexOf('async getRuleSet(')
   const gsEndRP28 = ruleApiSrcRP28.indexOf('async diffVersions(', gsStartRP28)
   const gsSrcRP28 =
-    gsStartRP28 >= 0 && gsEndRP28 > gsStartRP28
-      ? ruleApiSrcRP28.slice(gsStartRP28, gsEndRP28)
-      : ''
+    gsStartRP28 >= 0 && gsEndRP28 > gsStartRP28 ? ruleApiSrcRP28.slice(gsStartRP28, gsEndRP28) : ''
   // 切片：loadList 函数体（判「列表源已切」必须看这个函数，不能全文件 includes）
   const llStartRP28 = rulesStoreSrcRP28.indexOf('async function loadList(')
   const llEndRP28 = rulesStoreSrcRP28.indexOf('function clearDiff(', llStartRP28)
@@ -19941,9 +22840,7 @@ function verifyRulesSplit() {
   const dvStartRP29 = ruleApiSrcRP29.indexOf('async diffVersions(')
   const dvEndRP29 = ruleApiSrcRP29.indexOf('async validateDraft(', dvStartRP29)
   const dvSrcRP29 =
-    dvStartRP29 >= 0 && dvEndRP29 > dvStartRP29
-      ? ruleApiSrcRP29.slice(dvStartRP29, dvEndRP29)
-      : ''
+    dvStartRP29 >= 0 && dvEndRP29 > dvStartRP29 ? ruleApiSrcRP29.slice(dvStartRP29, dvEndRP29) : ''
   // 切片：store 的 loadDiff 函数体
   const ldStartRP29 = rulesStoreSrcRP29.indexOf('async function loadDiff(')
   const ldEndRP29 = rulesStoreSrcRP29.indexOf('async function validateDraft(', ldStartRP29)
@@ -19970,8 +22867,7 @@ function verifyRulesSplit() {
     `loadDiff切片=${ldSrcRP29 !== ''} 不写全局error=${!/handleError\(/.test(ldSrcRP29)} 有页签提示=${/diffError\.value\s*=/.test(ldSrcRP29)} 中文文案=${/差异算不出来/.test(ldSrcRP29)}`
   )
 
-  const rp29cView =
-    rulesViewRP29.includes('diffError') && /:title="diffError"/.test(rulesViewRP29)
+  const rp29cView = rulesViewRP29.includes('diffError') && /:title="diffError"/.test(rulesViewRP29)
   assert(
     'RP29c 静态：「版本对比」页签内渲染该提示（用户看得到发生了什么，而不是一片空白）',
     rp29cView,
@@ -20028,7 +22924,9 @@ function verifyRulesSplit() {
     rulesViewRP30.includes('RULE_LIST_SORT_LABELS')
   const rp30cStore =
     /const listKeyword = ref\(''\)/.test(rulesStoreSrcRP30) &&
-    /const listActiveFilter = ref<'ALL' \| 'ACTIVE' \| 'INACTIVE'>\('ALL'\)/.test(rulesStoreSrcRP30) &&
+    /const listActiveFilter = ref<'ALL' \| 'ACTIVE' \| 'INACTIVE'>\('ALL'\)/.test(
+      rulesStoreSrcRP30
+    ) &&
     /const listSort = ref<RuleListSort>\('DEFAULT'\)/.test(rulesStoreSrcRP30) &&
     /listKeyword\.value\.trim\(\)\.toLowerCase\(\)/.test(rulesStoreSrcRP30) &&
     /r\.ruleSetCode\.toLowerCase\(\)\.includes\(kw\)/.test(rulesStoreSrcRP30) &&
@@ -20045,8 +22943,10 @@ function verifyRulesSplit() {
   /* ---------- RP31a：保存段位不再拦「值没填」，缺值改到「校验草稿」时提示（11-11 用户口径） ---------- */
   // ⚠️ 切片函数体：`validatePrioritySegments` 在本文件出现多次（保存侧 / 校验侧），
   //    直接 includes 会互相命中 ⇒ 必须按函数名切片。
-  const saveBodyRP31 = (/async function saveDraftSegments[\s\S]*?\n {2}\}/.exec(rulesStoreSrcRP30) || [])[0] || ''
-  const validateBodyRP31 = (/async function validateDraft[\s\S]*?\n {2}\}/.exec(rulesStoreSrcRP30) || [])[0] || ''
+  const saveBodyRP31 =
+    (/async function saveDraftSegments[\s\S]*?\n {2}\}/.exec(rulesStoreSrcRP30) || [])[0] || ''
+  const validateBodyRP31 =
+    (/async function validateDraft[\s\S]*?\n {2}\}/.exec(rulesStoreSrcRP30) || [])[0] || ''
   const rp31aSaveNotBlocked =
     saveBodyRP31.length > 0 && !saveBodyRP31.includes('validatePrioritySegments')
   const rp31aValidateTells =
@@ -20083,7 +22983,10 @@ function verifyRulesSplit() {
  */
 function verifyGovernanceVersionRows() {
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
   const noHtml = (s) => s.replace(/<!--[\s\S]*?-->/g, '')
   /** 取两个标记之间的切片（同名调用多处时必须切片，不能全文 includes） */
   const sliceBetween = (src, from, to) => {
@@ -20139,7 +23042,9 @@ function verifyGovernanceVersionRows() {
   /* ---------- VR03 参数集族：详情按点击的版本取内容、状态取该版真实状态 ---------- */
   const psGet = sliceBetween(psApi, 'async getParameterSet(', 'async diffVersions(')
   const vr03 =
-    /async getParameterSet\(\s*parameterSetId:\s*number,\s*versionId\?:\s*number\s*\)/.test(psApi) &&
+    /async getParameterSet\(\s*parameterSetId:\s*number,\s*versionId\?:\s*number\s*\)/.test(
+      psApi
+    ) &&
     /versions\.find\(\(v\) => v\.id === versionId\)/.test(psGet) &&
     psGet.includes('status: normalizeRuleStatus(contentSource.status)') &&
     !/status:\s*draft\s*\?\s*'DRAFT'/.test(psGet)
@@ -20372,7 +23277,10 @@ async function verifyGovernanceDelete(token) {
  */
 function verifyMainTableCreateStatic() {
   const stripComments = (s) =>
-    s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/[^\n]*/g, '')
+    s
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+      .replace(/\s\/\/[^\n]*/g, '')
 
   log('\n[SC] 参数集 / 策略包 建壳入口（strategy-config-static — 2026-10-25）')
 
@@ -20432,9 +23340,7 @@ function verifyMainTableCreateStatic() {
     'SIMULATION',
     'INSERT_ORDER_WHATIF'
   ]
-  const missingRunTypes = runTypeCodes.filter(
-    (c) => !new RegExp(`\\b${c}\\s*:`).test(spView)
-  )
+  const missingRunTypes = runTypeCodes.filter((c) => !new RegExp(`\\b${c}\\s*:`).test(spView))
   assert(
     'SC06 静态：策略包新建 Dialog 的 RunType 五值齐全，且留空提交为 null',
     missingRunTypes.length === 0 &&
@@ -20485,7 +23391,9 @@ function verifyMainTableCreateStatic() {
   // M11（2026-10-26）：设为默认版本链接通 —— 发布≠默认，运行侧只认 PUBLISHED+IsDefault
   const sc11Api =
     /async setDefaultVersion\s*\(/.test(spApi) &&
-    /url:\s*`\/api\/governance\/strategy-profile\/version\/\$\{versionId\}\/set-default`/.test(spApi)
+    /url:\s*`\/api\/governance\/strategy-profile\/version\/\$\{versionId\}\/set-default`/.test(
+      spApi
+    )
   const sc11Store =
     /async function setDefault\s*\(/.test(spStore) &&
     /target\.status !== 'PUBLISHED'/.test(spStore) &&
@@ -20511,7 +23419,8 @@ function verifyMainTableCreateStatic() {
     /<!--[\s\S]*?-->/g,
     ''
   )
-  const draftInputBlock = spTypes.match(/interface StrategyVersionDraftInput\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+  const draftInputBlock =
+    spTypes.match(/interface StrategyVersionDraftInput\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
   const sc12NoDeadControl =
     !/ElCheckbox/.test(spDraft) &&
     !/isDefault/.test(spDraft) &&
@@ -20644,8 +23553,7 @@ function verifyIcons() {
     }
   }
   const ic05 = iconifyBlocks.some(
-    (b) =>
-      /display:\s*inline-block/.test(b) && /width:\s*1em/.test(b) && /height:\s*1em/.test(b)
+    (b) => /display:\s*inline-block/.test(b) && /width:\s*1em/.test(b) && /height:\s*1em/.test(b)
   )
   assert(
     'IC05 静态：Icon.vue 的 .iconify 有 display:inline-block + width/height:1em（否则 mask 0×0 看不见）',
@@ -20653,7 +23561,9 @@ function verifyIcons() {
     ic05
       ? `尺寸齐（共 ${iconifyBlocks.length} 个 .iconify 块）`
       : `块数=${iconifyBlocks.length} 各块=${iconifyBlocks
-          .map((b) => `display:${/display:\s*inline-block/.test(b)} width:${/width:\s*1em/.test(b)}`)
+          .map(
+            (b) => `display:${/display:\s*inline-block/.test(b)} width:${/width:\s*1em/.test(b)}`
+          )
           .join(' | ')}`
   )
 
@@ -20741,7 +23651,10 @@ function verifyIcons() {
   // IC09 产物 CSS（存在构建产物才校验，否则跳过）
   const distCssDir = join(repoRoot, 'dist-pro', 'assets')
   if (!existsSync(distCssDir)) {
-    skip('IC09 产物：构建产物 CSS 的图标规则集合 == 源码 token 集合', 'dist-pro/assets 不存在（未构建）')
+    skip(
+      'IC09 产物：构建产物 CSS 的图标规则集合 == 源码 token 集合',
+      'dist-pro/assets 不存在（未构建）'
+    )
   } else {
     let css = ''
     for (const f of readdirSync(distCssDir)) {
@@ -20749,7 +23662,9 @@ function verifyIcons() {
     }
     // 产物类名形如 `.vi-mdi\:account-circle` → 去掉 `vi-` 前缀并还原转义冒号，与源码 token 同形
     const built = new Set(
-      [...css.matchAll(/\.vi-([a-z0-9-]+\\:[a-zA-Z0-9_-]+)\{/g)].map((m) => m[1].replace('\\:', ':'))
+      [...css.matchAll(/\.vi-([a-z0-9-]+\\:[a-zA-Z0-9_-]+)\{/g)].map((m) =>
+        m[1].replace('\\:', ':')
+      )
     )
     const srcSet = new Set(tokens.keys())
     const missingInCss = [...srcSet].filter((t) => !built.has(t))
@@ -20889,11 +23804,9 @@ function verifyPublishConcept() {
       ? '两页列头已改'
       : `参数集表头=${psView.includes(
           '<span class="th-hint">最新已发布</span>'
-        )} 规则集表头=${rsView.includes(
-          '<span class="th-hint">最新已发布</span>'
-        )} 参数集旧=${psView.includes('label="当前生效"') || psView.includes(
-          '>当前生效<'
-        )} 规则集旧=${rsView.includes('label="当前生效"') || rsView.includes('>当前生效<')}`
+        )} 规则集表头=${rsView.includes('<span class="th-hint">最新已发布</span>')} 参数集旧=${
+          psView.includes('label="当前生效"') || psView.includes('>当前生效<')
+        } 规则集旧=${rsView.includes('label="当前生效"') || rsView.includes('>当前生效<')}`
   )
 
   // PC05 「当前版本」文案已改为「最新已发布版本」
@@ -21165,7 +24078,9 @@ function verifyAuditUi() {
   const au01Start = ganttSrc.indexOf('class="task-list-head"')
   const au01End = ganttSrc.indexOf('class="task-list-pager"', au01Start)
   const au01Pane =
-    au01Start >= 0 && au01End > au01Start ? stripHtmlComments(ganttSrc.slice(au01Start, au01End)) : ''
+    au01Start >= 0 && au01End > au01Start
+      ? stripHtmlComments(ganttSrc.slice(au01Start, au01End))
+      : ''
   const au01Labels = [...au01Pane.matchAll(/label="([^"]+)"/g)].map((m) => m[1])
   const au01Order = [
     '物料',
@@ -21204,7 +24119,8 @@ function verifyAuditUi() {
     /label="计划数量"[\s\S]{0,240}row\.netQty[\s\S]{0,160}row\.uom/.test(au01Pane) &&
     /label="计划加工量"[\s\S]{0,300}row\.plannedProcessQty != null/.test(au01Pane)
   const au02Header = ganttCode.match(/const EXPORT_COLUMNS = \[([\s\S]*?)\] as const/)?.[1] ?? ''
-  const au02Payload = ganttCode.match(/lines\.push\(\s*\[([\s\S]*?)\]\s*\.map\(csvCell\)/)?.[1] ?? ''
+  const au02Payload =
+    ganttCode.match(/lines\.push\(\s*\[([\s\S]*?)\]\s*\.map\(csvCell\)/)?.[1] ?? ''
   /** 顶层逗号计数 = 数组元素个数（跟踪括号深度与字符串态，防元素内逗号/引号骗过） */
   const countTopLevel = (s) => {
     if (!s.trim()) return 0
@@ -21238,7 +24154,8 @@ function verifyAuditUi() {
   const au02HeadN = countTopLevel(au02Header)
   const au02PayN = countTopLevel(au02Payload)
   const au02Align = au02HeadN > 0 && au02HeadN === au02PayN
-  const au02CsvHead = /'计划数量'/.test(au02Header) && /'单位'/.test(au02Header) && /'计划加工量'/.test(au02Header)
+  const au02CsvHead =
+    /'计划数量'/.test(au02Header) && /'单位'/.test(au02Header) && /'计划加工量'/.test(au02Header)
   const au02CsvVals =
     /t\.netQty/.test(au02Payload) &&
     /t\.uom/.test(au02Payload) &&
@@ -21257,7 +24174,8 @@ function verifyAuditUi() {
     /const taskShareTitle = computed/.test(ganttCode) &&
     /本任务由 1 个订单承接/.test(ganttCode) &&
     /一个任务承接 \$\{n\} 个订单/.test(ganttCode)
-  const au03Empty = /未提供订单份额数据（TaskShare）/.test(ganttSrc) && !/单 Order 任务/.test(ganttSrc)
+  const au03Empty =
+    /未提供订单份额数据（TaskShare）/.test(ganttSrc) && !/单 Order 任务/.test(ganttSrc)
   assert(
     'AU03 静态：TaskShare 三态（1 条＝本任务由 1 个订单承接 / 多条＝共担 / 0 条＝未提供），不再把 1 条误判成缺数据',
     au03Guard && au03Titles && au03Empty,
@@ -21272,19 +24190,24 @@ function verifyAuditUi() {
     au04Gone ? '已清零' : '仍写死默认良率'
   )
 
-  /* ===== AU05：订单列表补「APS 预计完成时间」主列（紧邻客户交期） ===== */
+  /* ===== AU05：订单列表补「APS 预计生产完成日期」主列（紧邻要求完成日期） =====
+   * 2026-11-29：列表列的**元数据单一真相源**改为 `src/constants/apsOrderColumns.ts`
+   *   （主表改 v-for 动态渲染 ⇒ 列标题不再写在 Order.vue 里）⇒ 列位断言改打注册表。
+   *   同日用户拍板撤除「订单状态」「优先级」两列 ⇒ 追加断言：注册表里不得再有这两项。
+   */
+  const colsCode = stripComments(readSrc('constants/apsOrderColumns.ts'))
   const au05Col =
-    /label="APS 预计完成时间"[\s\S]{0,400}row\.plannedCompletionTime/.test(orderCode) &&
+    /label: 'APS 预计生产完成日期'/.test(colsCode) &&
+    /row\.plannedCompletionTime/.test(orderCode) &&
     /v-if="row\.plannedCompletionTime"[\s\S]{0,320}未排产/.test(orderCode)
-  const au05DueAt = orderCode.indexOf('label="客户交期"')
-  const au05PlanAt = orderCode.indexOf('label="APS 预计完成时间"')
-  const au05PrioAt = orderCode.indexOf('label="优先级"')
-  const au05Adjacent =
-    au05DueAt >= 0 && au05PlanAt > au05DueAt && au05PrioAt > au05PlanAt
+  const au05DueAt = colsCode.indexOf("label: '要求完成（入成品仓）日期'")
+  const au05PlanAt = colsCode.indexOf("label: 'APS 预计生产完成日期'")
+  const au05Adjacent = au05DueAt >= 0 && au05PlanAt > au05DueAt
+  const au05NoWithdrawn = !/label: '优先级'/.test(colsCode) && !/label: '订单状态'/.test(colsCode)
   assert(
-    'AU05 静态：订单列表有「APS 预计完成时间」列（取后端 plannedCompletionTime、缺键显示「未排产」）且紧邻客户交期',
-    au05Col && au05Adjacent,
-    `列位=${au05Col} 相邻(交期=${au05DueAt}/预计=${au05PlanAt}/优先级=${au05PrioAt})=${au05Adjacent}`
+    'AU05 静态：订单列表有「APS 预计生产完成日期」列（取后端 plannedCompletionTime、缺键显示「未排产」）且紧邻要求完成日期；「订单状态」「优先级」已不在列注册表',
+    au05Col && au05Adjacent && au05NoWithdrawn,
+    `列位=${au05Col} 相邻(要求完成=${au05DueAt}/预计=${au05PlanAt})=${au05Adjacent} 两列已撤=${au05NoWithdrawn}`
   )
 
   /* ===== AU06：候选影响摘要「新增延期」→「新增延期任务」（计数单位＝任务） ===== */
@@ -21396,8 +24319,7 @@ function verifyPrioritySegmentGroups() {
   )
 
   /* ===== PSEG07：改归属轮次后段落到目标轮末尾 ===== */
-  const pseg07 =
-    /function moveToRound/.test(comp) && /list\.splice\(last \+ 1, 0, seg\)/.test(comp)
+  const pseg07 = /function moveToRound/.test(comp) && /list\.splice\(last \+ 1, 0, seg\)/.test(comp)
   assert(
     'PSEG07 静态：段改归属轮次时从原轮摘出、插到目标轮末尾（不留在原位造成跨轮交错）',
     pseg07,
@@ -21406,8 +24328,7 @@ function verifyPrioritySegmentGroups() {
 
   /* ===== PSEG08：三轮各有一条归属对象说明（冻结 §16） ===== */
   const scopeStart = api.indexOf('export const COMPETITION_ROUND_SCOPE')
-  const scopeBlock =
-    scopeStart < 0 ? '' : api.slice(scopeStart, api.indexOf('}', scopeStart) + 1)
+  const scopeBlock = scopeStart < 0 ? '' : api.slice(scopeStart, api.indexOf('}', scopeStart) + 1)
   const scopeEntries = (scopeBlock.match(/^\s*[123]:\s*'/gm) || []).length
   const pseg08 =
     scopeStart >= 0 &&
@@ -21525,6 +24446,208 @@ function verifyDegradeActionColumn() {
   )
 }
 
+/**
+ * GROUP=ctp-pool-scope：P09 选单池「老单档隐藏」静态断言（2026-11-27）
+ *
+ * 依据：用户 2026-11-27 口径「不用给这些老订单做评估，这页为啥要显示出来呢？」
+ *   ⇒ P09（插单评估）**只评新订单**：步骤条第 1 步即写「未参与正式排产的新订单」，
+ *     老单在**本页没有任何合法后续动作**（「已有订单提前」的正式入口在**订单页**，
+ *     走 EXISTING_ORDER_ADVANCE）⇒ 老单在本页是纯噪音。
+ *
+ * 三条判据：
+ *   CP01 下拉**只留** `fresh` 一档（`scheduled` 老单档与 `all` 并集档均不下发；
+ *        `all` 的标签是「全部（新单 + 已参加正式排产的订单）」⇒ 含老单，留着等于留后门）
+ *   CP02 默认参与口径 = `fresh`（此前默认 `all`，与步骤条第 1 步文案自相矛盾）
+ *   CP03 取数**始终显式**带 `participation`（不依赖后端缺省 `all` ⇒ 缺省回落会重新冒出老单）
+ *
+ * ⚠️ 后端三档能力不变（`GET /api/order-query/pool` 的 all/scheduled/fresh 仍可用），
+ *    本组只锁**前端在本页不提供**这两个档位；已致函 5号位知会。
+ * 纯静态断言，不登录、不打后端（dev 后端当前不可用也能跑）。
+ * 反向自证：scripts/selfverify-ctp-pool-scope-1127.mjs
+ */
+function verifyCtpPoolScope() {
+  log('\n[CP] P09 选单池「老单档隐藏」静态断言（ctp-pool-scope — 2026-11-27）')
+
+  const panel = readSrc('views/Aps/components/OrderPoolPanel.vue')
+  // 先剥注释再判定：文件头注释里写着三档口径原文（scheduled / all 都会命中）
+  const code = panel.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+
+  /* ===== CP01：下拉只留 fresh 一档 ===== */
+  const optsMatch = code.match(/const PARTICIPATION_OPTIONS[\s\S]*?\n\]/)
+  const optsBody = optsMatch ? optsMatch[0] : ''
+  const optValues = [...optsBody.matchAll(/value:\s*'([a-z]+)'/g)].map((m) => m[1])
+  const cp01 = optsBody.length > 0 && optValues.length === 1 && optValues[0] === 'fresh'
+  assert(
+    'CP01 静态：P09 选单池下拉只留「未进入当前正式排产（新订单）」一档（老单档 scheduled 与并集档 all 均不下发）',
+    cp01,
+    cp01
+      ? '下拉仅 fresh 一档'
+      : optsBody.length === 0
+        ? '未定位 PARTICIPATION_OPTIONS'
+        : `实际档位=${optValues.join('/') || '空'}`
+  )
+
+  /* ===== CP02：默认参与口径 = fresh ===== */
+  const defaultMatch = code.match(/const participation = ref<OrderPoolParticipation>\('([a-z]+)'\)/)
+  const defaultValue = defaultMatch ? defaultMatch[1] : ''
+  const cp02 = defaultValue === 'fresh'
+  assert(
+    'CP02 静态：选单池默认参与口径 = fresh（不再默认 all ⇒ 一进页面就列老订单）',
+    cp02,
+    cp02 ? '默认 fresh' : `默认=${defaultValue || '未定位'}`
+  )
+
+  /* ===== CP03：取数显式带 participation ===== */
+  const loadMatch = code.match(/async function load\(\)[\s\S]*?\n\}/)
+  const loadBody = loadMatch ? loadMatch[0] : ''
+  const cp03 = /participation:\s*participation\.value/.test(loadBody)
+  assert(
+    'CP03 静态：取数始终显式带 participation（不靠后端缺省 all ⇒ 缺省回落会重新冒出老订单）',
+    cp03,
+    cp03 ? '请求显式带参与口径' : 'load() 未显式带 participation（后端缺省 all ⇒ 老单会回来）'
+  )
+}
+
+/**
+ * GROUP=candidate-failed-empty：候选版本页「显式空态 + 可读原因」静态断言（2026-11-27）
+ *
+ * 依据《3号位致4号位·局部插单候选BOM批次身份按需求侧来源解析_BL1裁甲_BL2裁乙_BL3收执_回执_v1.0_20261126.md》
+ *   §三 BL2 裁乙：「批次身份不可用等真实失败场景仍落 FAILED 候选 PlanVersion，
+ *   前端按『本次候选未生成，原因：…』显式空态展示」。
+ *
+ * 为什么原因不来自候选列表端点（前端实读后端代码后的结论）：
+ *   5号位 `OverviewQueryRepository.cs:274` 的 SQL 是 `WHERE pv.Status = 'CANDIDATE'`
+ *   ⇒ 失败的候选版本（Status=FAILED）**不进列表**、`CandidateBriefDto` 也无 `errorMessage` 字段
+ *   ⇒ 原因只能取自 3号位 Run 行（`ScheduleRun.ErrorMessage`，随 Run 可读）。
+ *
+ * 三重过滤是「不显示别人的失败」的关键：
+ *   ① 候选类运行（排除夜批全量 FULL_SCHEDULE / 仿真 SIMULATION）
+ *   ② status = FAILED
+ *   ③ TriggeredBy = 当前登录人工号（后端写登录人工号，不是请求体 ⇒ 可作身份依据）
+ *
+ * 纯静态断言，不登录、不打后端（dev 后端不可用也能跑）。
+ * 反向自证：scripts/selfverify-candidate-failed-empty-1127.mjs
+ */
+function verifyCandidateFailedEmpty() {
+  log('\n[CF] 候选版本页 显式空态 + 可读原因（candidate-failed-empty — 2026-11-27）')
+
+  const storeSrc = readSrc('store/modules/aps/candidate.ts')
+  const viewSrc = readSrc('views/Aps/Candidate.vue')
+  const apiSrc = readSrc('api/aps-v1/run.ts')
+  const storeCode = stripComments(storeSrc)
+  const viewCode = stripComments(viewSrc)
+  const apiCode = stripComments(apiSrc)
+
+  /* ===== CF01：原因取自 Run 列表端点（分页端点优先 + 数组端点降级） ===== */
+  const cf01 = /listRunsPaged\(/.test(storeCode) && /runApi\.listRuns\(/.test(storeCode)
+  assert(
+    'CF01 静态：失败原因取自 3号位 Run 列表端点（分页端点优先，失败降级数组端点）',
+    cf01,
+    cf01
+      ? '走 governance/runs 取 errorMessage'
+      : '候选列表端点不列 FAILED 候选版本 ⇒ 原因必须走 Run 列表端点'
+  )
+
+  /* ===== CF02：只取本人发起的运行（不显示他人失败） ===== */
+  const cf02 = /me\.has\(r\.triggeredBy\)/.test(storeCode) && /userInfo\?\.userCode/.test(storeCode)
+  assert(
+    'CF02 静态：只取「本人发起」的候选运行（TriggeredBy = 当前登录人工号）',
+    cf02,
+    cf02
+      ? '按 triggeredBy 过滤，不会显示他人/夜批的失败'
+      : '未按 triggeredBy 过滤 ⇒ 会把别人的失败原因显示给我方用户'
+  )
+
+  /* ===== CF03：排除非候选类运行（夜批全量 / 仿真） ===== */
+  const cf03 =
+    /NON_CANDIDATE_RUN_TYPES\.has\(r\.runType\)/.test(storeCode) &&
+    /'FULL_SCHEDULE'/.test(storeCode) &&
+    /'SIMULATION'/.test(storeCode)
+  assert(
+    'CF03 静态：夜批全量 / 仿真不是「本次候选」，不进候选页失败提示',
+    cf03,
+    cf03
+      ? 'FULL_SCHEDULE / SIMULATION 已排除'
+      : '未排除非候选类运行 ⇒ 用户会看到与自己无关的夜批失败'
+  )
+
+  /* ===== CF04：空态给出可读原因（BL2 措辞） ===== */
+  const cf04 = /本次候选未生成，原因：/.test(viewCode)
+  assert(
+    'CF04 静态：候选列表空态按 BL2 措辞给出「本次候选未生成，原因：…」',
+    cf04,
+    cf04 ? '空态含可读原因' : '空态仍是「当前无候选版本」一句 ⇒ 用户看不到自己的失败原因'
+  )
+
+  /* ===== CF05：没有失败记录时保留普通空态（不制造失败假象） ===== */
+  const cf05 = /description="当前无候选版本"/.test(viewCode)
+  assert(
+    'CF05 静态：没有失败记录时仍是「当前无候选版本」（不得凭空显示失败原因）',
+    cf05,
+    cf05 ? '普通空态保留' : '普通空态被删 ⇒ 无失败也显示失败'
+  )
+
+  /* ===== CF06：原因原文取自后端 errorMessage（前端不写死原因句） ===== */
+  const cf06 =
+    /errorMessage/.test(storeCode) &&
+    /errorMessage/.test(viewCode) &&
+    /failureReasonText/.test(viewCode)
+  assert(
+    'CF06 静态：原因文案取自后端 errorMessage（前端不写死失败原因）',
+    cf06,
+    cf06 ? '后端原文直出' : '原因不是从 errorMessage 取 ⇒ 页面会显示前端自造的原因'
+  )
+
+  /* ===== CF07：取失败原因失败时只落空态，不写页面级 error ===== */
+  const fnMatch = storeCode.match(/async function loadLatestFailure\(\)[\s\S]*?\n  \}/)
+  const fnBody = fnMatch ? fnMatch[0] : ''
+  const cf07 =
+    fnBody !== '' &&
+    /catch\s*\{[\s\S]*?latestFailure\.value = null/.test(fnBody) &&
+    !/handleError/.test(fnBody)
+  assert(
+    'CF07 静态：取失败原因失败时静默降级（不写页面级 error、不弹全局错误）',
+    cf07,
+    cf07
+      ? 'catch 里置 null，页面退回普通空态'
+      : '旁路取数失败会污染整页 ⇒ 候选页会因为一个可选信息变红'
+  )
+
+  /* ===== CF08：Run 列表数组端点支持静默（旁路取数不弹全局错误） ===== */
+  const cf08 = /listRuns\(take = 50, opts\?: \{ silent\?: boolean \}\)/.test(apiCode)
+  assert(
+    'CF08 静态：listRuns 支持 silent 开关（旁路取数失败不弹全局错误）',
+    cf08,
+    cf08 ? 'listRuns 带 silent' : 'listRuns 无 silent ⇒ 降级取数失败会弹全局错误'
+  )
+
+  /* ===== CF09：Run.startedAt 是治理域本地墙钟，走 formatLocal*（不做 UTC 位移） ===== */
+  const cf09 =
+    /formatLocalDateTimeSec\(latestFailure\.startedAt\)/.test(viewCode) &&
+    !/formatUtcDateTimeSec\(latestFailure/.test(viewCode)
+  assert(
+    'CF09 静态：失败提示的「发起时间」走 formatLocalDateTimeSec（治理域本地直显，不做 +8h 位移）',
+    cf09,
+    cf09 ? 'startedAt 本地直显' : 'startedAt 走 formatUtc* ⇒ 本地墙钟被当 UTC 再转本地，整体 +8h'
+  )
+
+  /* ===== CF10：同页候选版本创建时间同口径（两个时间不得相差 8h） ===== */
+  const cf10 =
+    /formatLocalMonthDayHM\(item\.createdAt\)/.test(viewCode) &&
+    /formatLocalDateTimeSec\(headerNN\.createdAt\)/.test(viewCode) &&
+    !/formatUtcMonthDayHM\(/.test(viewCode) &&
+    !/formatUtcDateTimeSec\(headerNN\.createdAt\)/.test(viewCode) &&
+    // 对比端点**内存计算**时间带 +08:00 偏移 ⇒ 走 formatUtc* 恰好正确，必须保持不动
+    /formatUtcDateTimeSec\(headerNN\.computedAt\)/.test(viewCode)
+  assert(
+    'CF10 静态：本页时间口径统一（落库时间 formatLocal*；内存计算时间 computedAt 保持 formatUtc*）',
+    cf10,
+    cf10
+      ? 'createdAt 本地直显 / computedAt 保持 UTC 解析'
+      : `card=${/formatLocalMonthDayHM\(item\.createdAt\)/.test(viewCode)} header=${/formatLocalDateTimeSec\(headerNN\.createdAt\)/.test(viewCode)} computed=${/formatUtcDateTimeSec\(headerNN\.computedAt\)/.test(viewCode)}`
+  )
+}
+
 async function main() {
   log(`\n========== APS V1 4号位 v1.4 §二十九 U23-U50 验收 ==========`)
   log(`API Base: ${API_BASE}`)
@@ -21567,7 +24690,11 @@ async function main() {
     'degrade',
     // Explanation 工厂视角组全是静态断言（verifyExplanationFactoryView() 不接 token）
     // ⇒ 免登录，避免反向破坏自证连跑时撞 dev 登录频控（5 次/分钟）
-    'explanation-factory'
+    'explanation-factory',
+    // P09 选单池「老单档隐藏」组（2026-11-27）：纯静态 ⇒ 免登录
+    'ctp-pool-scope',
+    // 候选版本页「显式空态 + 可读原因」组（2026-11-27）：纯静态 ⇒ 免登录
+    'candidate-failed-empty'
   ])
   const adminToken = STATIC_ONLY_GROUPS.has(GROUP) ? '' : await loginAsAdmin()
 
@@ -21631,6 +24758,12 @@ async function main() {
   }
   if (GROUP === 'all' || GROUP === 'a-ctp-domainkey') {
     await verifyCtpDomainKey(adminToken)
+  }
+  if (GROUP === 'all' || GROUP === 'ctp-pool-scope') {
+    verifyCtpPoolScope()
+  }
+  if (GROUP === 'all' || GROUP === 'candidate-failed-empty') {
+    verifyCandidateFailedEmpty()
   }
   if (GROUP === 'all' || GROUP === 'me-eta') {
     await verifyManualEta(adminToken)

@@ -157,9 +157,12 @@ public class NightlyBatchOrchestrator : INightlyBatchOrchestrator
                 var existingPush = await BomNightBatchResolver.ResolveAsync(_connectionManager, DateTime.Now, cancellationToken);
                 var orderWatermark = await GetOrderSnapshotWatermarkAsync(cancellationToken);
 
-                if (existingPush.IsUnique
-                    && orderWatermark.HasValue
-                    && existingPush.Records[0].CreatedAt >= orderWatermark.Value)
+                if (BomPushFreshness.ShouldSkip(
+                        existingPush.IsUnique,
+                        existingPush.IsUnique && existingPush.Records.Count > 0
+                            ? existingPush.Records[0].CreatedAt
+                            : (DateTime?)null,
+                        orderWatermark))
                 {
                     _logger.LogInformation(
                         "[{BatchNo}] 当日已有 BOM 推送且晚于订单水位（BatchNo={PushBatchNo}, PushAt={PushAt}, OrderWatermark={Watermark}），本步跳过",

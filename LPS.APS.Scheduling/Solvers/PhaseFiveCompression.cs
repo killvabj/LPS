@@ -39,6 +39,21 @@ internal class PhaseFiveCompression
         allScheduledTasks.AddRange(scheduleResult.ScheduledTasks);
         allScheduledTasks.AddRange(repairResult.RepairedTasks);
 
+        // ── 2026-11-30：跨物料时序**最终一致性校正**（求解内，Phase5 入口）──
+        //   【缺陷背景】`demandCompletion` 是「该需求自己排完那一刻」的快照；Phase4 修复他人时
+        //     会把**共享 Stage 批**挪到更晚时隙，顺带把第三方需求的 Task 后移，而其父件早在 Phase2
+        //     已按旧完工时间排定 ⇒ Phase5 硬校验报 `DEPORD` 并整域归零。
+        //     实测（PV999682/CYL，r14541）：476,861 Task 中仅 1 条跨物料边违例，却让整域 0 任务；
+        //     全量统计 434/75,905 需求的最终完工晚于 Phase2 记录值。
+        //   【口径依据】冻结《1号位有限产能排程开发实施包 v1.0》§18.1「硬资源互斥被内部算法破坏」= 技术失败；
+        //     §18.2「材料太晚」才是业务不可满足。本例子件已排出、父件只是排早了 ⇒ 属我方算法缺陷，
+        //     必须**让硬约束真正成立**（0号位 20261124 §C：下界须在调度中实际约束父件），
+        //     不得把技术失败伪装成业务结果。
+        //   【做什么】遍历跨物料边，若 `父开工 < 子完工 + lag`，把父件整体后移到位；后移产生资源冲突时
+        //     继续后推到空闲，并保持需求内工序顺序；多轮直至无违例（上限 8 轮防死循环）。
+        //   【不做】不改数量/份额/未排判定；不产新 Task；不改任何原因码。
+        RepairCrossMaterialInversions(allScheduledTasks, constraints);
+
         // ── 2026-10-28：Phase5 入口快照（**仅当宿主显式设 `APS_PHASE5_SNAPSHOT_DIR` 时执行**）──
         //   目的（用户 2026-10-28 要求）：一轮全量跑 71 分钟，其中 Phase1+Phase2+Phase4 约 43 分钟只是
         //   **产生 Phase5 的输入**。把这两份入参落盘后，Phase5 的 bug 可以**离线重放**——
@@ -208,6 +223,11 @@ internal class PhaseFiveCompression
         IndexBatchPolicyDetail(scheduleResult.BatchPolicyConflicts);
         IndexBatchPolicyDetail(scheduleResult.BatchPolicyMissingDemandKeys);
         IndexBatchPolicyDetail(scheduleResult.BatchPolicyUnavailableDemandKeys);
+        // 2026-11-29（0号位 主账 v1.20 §5 A2）：r14507 把 PI 契约待核需求从
+        //   `BatchPolicyConflicts` / `BatchPolicyMissingDemandKeys` **移出**到本列 ⇒ 若不在此登记，
+        //   这些需求在 Phase5 的未排明细里会**丢掉人可读原因**（detail=null），聚合计数也会把
+        //   「PI 契约待核」误读成「Batch 策略冲突」。本行是该列在生产路径上的**真实读者**之一。
+        IndexBatchPolicyDetail(scheduleResult.BatchPolicyPiContractPendingDemandKeys);
 
         // ── 2026-10-22（我方 2026-10-22 回执 §4.2）：`QuantityAuthority` 缺值**汇总**留痕 ──
         //   `null` = 2号位 **尚未填**（过渡期）⇒ 1号位 沿用现状（带 PI 号即进 PI 法定量门禁），
@@ -903,13 +923,28 @@ internal class PhaseFiveCompression
             //     不是批次策略冲突；且按策略载体口径这些键全部是 `State=Valid`（载体根本没冲突）。
             //   冻结 ReasonCode 值域不变（出口码仍是既有那 15 个），仅把**聚合计数**按明细文本分列，
             //   使 0号位 能一眼看出「冲突」里有多少其实是 PI 契约待核。
+            // ── 2026-11-29（0号位 主账 v1.20 §5 A2）──
+            //   r14507 起 `BATCH_POLICY_MISSING` 里也有两条来源：① 真缺策略；② B-010 兜底条件成立
+            //   但 **PI 权威事实未投影**（`B010_PI_QUANTITY_CONTRACT_PENDING`）。后者若并入 missing
+            //   就会被读成「配置缺配」⇒ 先把这两组键分出来，聚合文本里单列（不改任何出口码/数量）。
+            var piPendingKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in scheduleResult.BatchPolicyPiContractPendingDemandKeys)
+            {
+                if (entry.Length < 3 || entry[0] != '[') continue;
+                var close = entry.IndexOf(']');
+                if (close <= 1) continue;
+                piPendingKeys.Add(entry.Substring(1, close - 1));
+            }
+
             var piContractPending = 0;
+            var piPendingInMissing = 0;
             foreach (var kv in hardFailures)
             {
                 var reason = kv.Value;
                 if (string.Equals(reason, "BATCH_POLICY_MISSING", StringComparison.Ordinal))
                 {
                     missing++;
+                    if (piPendingKeys.Contains(kv.Key)) piPendingInMissing++;
                 }
                 else if (string.Equals(reason, "BATCH_POLICY_STATE_UNAVAILABLE", StringComparison.Ordinal))
                 {
@@ -959,7 +994,12 @@ internal class PhaseFiveCompression
             }
 
             var text = $"[BatchPolicy] 硬失败需求 {hardFailures.Count} 条"
-                     + $"（BATCH_POLICY_MISSING {missing} / BATCH_POLICY_CONFLICT {conflict}"
+                     + $"（BATCH_POLICY_MISSING {missing}"
+                     + (piPendingInMissing > 0
+                         ? $"〔其中 PI 契约待核 {piPendingInMissing}：B010 兜底前置事实缺失，"
+                           + "非 Batch 配置缺配〕"
+                         : string.Empty)
+                     + $" / BATCH_POLICY_CONFLICT {conflict}"
                      + (piContractPending > 0
                          ? $"〔其中 PI 契约待核 {piContractPending}：明细为 PI_LEGAL_QTY_CONTRACT_PENDING，"
                            + "非批次策略冲突〕"
@@ -1002,6 +1042,17 @@ internal class PhaseFiveCompression
 
         // 2026-10-13：第三类 —— 状态不可获得（输入契约缺陷）。
         foreach (var entry in scheduleResult.BatchPolicyUnavailableDemandKeys)
+        {
+            if (entry.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return entry;
+            }
+        }
+
+        // 2026-11-29：第四类 —— PI 合法量契约待核（r14507 单列）。
+        //   该列的需求**不再**出现在前两张分列表里 ⇒ 不查这里，调用方（聚合计数 / 未排明细 / 示例）
+        //   会一律取不到明细，把「PI 事实未证」误判成「无明细的 Batch 冲突」。
+        foreach (var entry in scheduleResult.BatchPolicyPiContractPendingDemandKeys)
         {
             if (entry.StartsWith(prefix, StringComparison.Ordinal))
             {
@@ -1574,6 +1625,14 @@ internal class PhaseFiveCompression
     internal static void OptimizeSetupSequencesForTest(
         List<FinalTaskDraft> tasks, DomainSolveRequest request, ConstraintContext constraints)
         => OptimizeSetupSequences(tasks, request, constraints);
+
+    /// <summary>
+    /// 测试钩子：**逐字同一个** <see cref="RepairCrossMaterialInversions"/> 入口
+    /// （生产里紧跟 Phase4 结果合并、先在快照之前执行）。
+    /// </summary>
+    internal static void RepairCrossMaterialInversionsForTest(
+        List<FinalTaskDraft> tasks, ConstraintContext constraints)
+        => RepairCrossMaterialInversions(tasks, constraints);
 
     /// <summary>
     /// 测试钩子：生成 TaskDependency —— **逐字同一个** <see cref="GenerateTaskDependencies"/> 实现，
@@ -2927,6 +2986,225 @@ internal class PhaseFiveCompression
 
         return new SegmentSimulation(true, totalSetup, newDelayCount, totalDelayMinutes, ends, setups, outcomes, anchorSetup, anchorOutcome);
     }
+
+    /// <summary>
+    /// 2026-11-30：**跨物料时序最终一致性校正**（Phase5 入口，求解内）。
+    ///
+    /// <para><b>为什么必须有</b>：`demandCompletion` 是「本需求自己排完那一刻」的快照。Phase4 修复他人时
+    /// 会把共享 Stage 批挪到更晚时隙，顺带把**第三方需求**的 Task 后移；其父件早在 Phase2 已按旧完工
+    /// 时间排定 ⇒ Phase5 硬校验报 `DEPORD` 并整域归零（实测 476,861 Task 中仅 1 条边违例，却让整域 0 任务）。</para>
+    ///
+    /// <para><b>口径</b>：冻结《1号位有限产能排程开发实施包 v1.0》§18.1「硬资源互斥被内部算法破坏」＝技术失败；
+    /// §18.2「材料太晚」才是业务不可满足。本例属我方算法缺陷 ⇒ 必须让硬约束真正成立
+    /// （0号位 20261124 §C：下界须在调度中实际约束父件），不得把技术失败伪装成业务结果。</para>
+    ///
+    /// <para><b>只改 Task 时间</b>：不动数量/份额/未排判定/原因码，不增删 Task。</para>
+    /// </summary>
+    /// <summary>跨物料校正的父件后移次数上限（防畸形输入导致无界运行）。</summary>
+    private const int MaxCrossMaterialRepairs = 2000;
+
+    private static void RepairCrossMaterialInversions(
+        List<FinalTaskDraft> tasks,
+        ConstraintContext constraints)
+    {
+        if (tasks.Count == 0 || constraints.CrossMaterialParentToChildren.Count == 0)
+        {
+            return;
+        }
+
+        // 需求 → 任务下标；资源 → 任务下标
+        var byDemand = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var byResource = new Dictionary<int, List<int>>();
+        for (var i = 0; i < tasks.Count; i++)
+        {
+            var t = tasks[i];
+            if (!string.IsNullOrEmpty(t.SourceDraftId))
+            {
+                if (!byDemand.TryGetValue(t.SourceDraftId, out var dl))
+                    byDemand[t.SourceDraftId] = dl = new List<int>();
+                dl.Add(i);
+            }
+            if (t.ResourceId is int rid)
+            {
+                if (!byResource.TryGetValue(rid, out var rl))
+                    byResource[rid] = rl = new List<int>();
+                rl.Add(i);
+            }
+        }
+        foreach (var kv in byDemand)
+            kv.Value.Sort((a, b) => tasks[a].PlannedStartTime.CompareTo(tasks[b].PlannedStartTime));
+
+        var rounds = 0;
+        var touchedParents = 0;
+        for (var pass = 0; pass < 8; pass++)
+        {
+            var any = false;
+            foreach (var kv in constraints.CrossMaterialParentToChildren)
+            {
+                var parentKey = kv.Key;
+                if (string.IsNullOrEmpty(parentKey)) continue;
+                if (!byDemand.TryGetValue(parentKey, out var parentIdx) || parentIdx.Count == 0) continue;
+
+                // 2026-11-30 性能：**每个父件只算一次、只移一次** —— 取全部子件需求的 max(完工+lag)。
+                //   旧写法逐子件调用后移，父件子件多时反复移动、且每次移动都重扫资源表 ⇒ 退化为平方级
+                //   （实测 r14554 首版在 CYL 上 Phase5 单核跑满 6 分钟仍未收敛，被人工终止）。
+                DateTime requiredStart = DateTime.MinValue;
+                foreach (var childKey in kv.Value)
+                {
+                    if (string.IsNullOrEmpty(childKey)
+                        || string.Equals(childKey, parentKey, StringComparison.Ordinal)) continue;
+                    if (!byDemand.TryGetValue(childKey, out var childIdx) || childIdx.Count == 0) continue;
+
+                    var childEnd = DateTime.MinValue;
+                    foreach (var i in childIdx)
+                        if (tasks[i].PlannedEndTime > childEnd) childEnd = tasks[i].PlannedEndTime;
+                    if (childEnd == DateTime.MinValue) continue;
+
+                    var lag = TimeSpan.Zero;
+                    if (constraints.CrossMaterialLagMinutes.TryGetValue((parentKey, childKey), out var lagMin))
+                        lag = TimeSpan.FromMinutes((double)lagMin);
+
+                    var need = childEnd + lag;
+                    if (need > requiredStart) requiredStart = need;
+                }
+                if (requiredStart == DateTime.MinValue) continue;
+
+                var parentStart = DateTime.MaxValue;
+                foreach (var i in parentIdx)
+                    if (tasks[i].PlannedStartTime < parentStart) parentStart = tasks[i].PlannedStartTime;
+                if (parentStart >= requiredStart) continue;
+
+                ShiftDemandForward(tasks, parentIdx, byResource, requiredStart - parentStart);
+                any = true;
+                touchedParents++;
+
+                // 硬上限：正常域违例仅个位数；若畸形输入导致大面积违例，宁可保留原状并留痕，
+                // 也不让 Phase5 无界跑（2026-11-30 实测：无上限时会单核跑满数分钟不收敛）。
+                if (touchedParents >= MaxCrossMaterialRepairs)
+                {
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = "(p5-cross-material-repair)",
+                        ReasonCode = "P5_CROSS_MATERIAL_REPAIR_CAPPED",
+                        Level = "Warning",
+                        Message = $"跨物料校正达到上限 {MaxCrossMaterialRepairs} 次后停止（防无界运行）；"
+                                  + "剩余违例将由 Phase5 硬校验按原口径报告。"
+                    });
+                    return;
+                }
+            }
+            if (!any) break;
+            rounds++;
+        }
+
+        if (touchedParents > 0)
+        {
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(p5-cross-material-repair)",
+                ReasonCode = "P5_CROSS_MATERIAL_REPAIR",
+                Level = "Warning",
+                Message = $"Phase5 入口跨物料校正：{rounds} 轮内共 {touchedParents} 次父件后移，"
+                          + "使 `父开工 >= 子完工 + lag` 成立（原会触发 DEPORD 致整域 0 任务）。"
+                          + "只改 Task 时间，未改数量/份额/未排判定。"
+            });
+        }
+    }
+
+    /// <summary>把某需求的全部 Task 后移，消解资源冲突并保持需求内工序顺序（每任务**最多一次**全表扫描）。</summary>
+    private static void ShiftDemandForward(
+        List<FinalTaskDraft> tasks,
+        List<int> demandIdx,
+        Dictionary<int, List<int>> byResource,
+        TimeSpan delta)
+    {
+        if (delta <= TimeSpan.Zero || demandIdx.Count == 0) return;
+        var demandKey = tasks[demandIdx[0]].SourceDraftId;
+
+        for (var k = 0; k < demandIdx.Count; k++)
+        {
+            var pos = demandIdx[k];
+
+            // ① 本任务按 delta 后移（首道用 delta，其余自然承接前道）
+            ShiftTask(tasks, pos, delta);
+
+            // ② 需求内工序顺序：不得早于前一道完工
+            if (k > 0)
+            {
+                var prev = tasks[demandIdx[k - 1]];
+                var cur = tasks[pos];
+                if (cur.PlannedStartTime < prev.PlannedEndTime)
+                    ShiftTask(tasks, pos, prev.PlannedEndTime - cur.PlannedStartTime);
+            }
+
+            // ③ 资源冲突：**一次扫描**取所有冲突者的最晚完工，直接后推到其后（不循环重扫）
+            var t = tasks[pos];
+            if (t.ResourceId is int rid && byResource.TryGetValue(rid, out var rlist))
+            {
+                DateTime bumpTo = DateTime.MinValue;
+                foreach (var oi in rlist)
+                {
+                    if (oi == pos) continue;
+                    var o = tasks[oi];
+                    if (o.ResourceId != rid) continue;
+                    if (string.Equals(o.SourceDraftId, demandKey, StringComparison.Ordinal)) continue;
+                    if (o.PlannedStartTime < t.PlannedEndTime && t.PlannedStartTime < o.PlannedEndTime)
+                    {
+                        if (o.PlannedEndTime > bumpTo) bumpTo = o.PlannedEndTime;
+                    }
+                }
+                if (bumpTo > DateTime.MinValue && bumpTo > t.PlannedStartTime)
+                    ShiftTask(tasks, pos, bumpTo - t.PlannedStartTime);
+            }
+        }
+    }
+
+    /// <summary>平移单个 Task 的开完工时间（其余 28 个字段逐字保留）。</summary>
+    private static void ShiftTask(List<FinalTaskDraft> tasks, int index, TimeSpan delta)
+    {
+        if (delta <= TimeSpan.Zero) return;
+        var t = tasks[index];
+        tasks[index] = CloneTaskWithTimes(t, t.PlannedStartTime + delta, t.PlannedEndTime + delta);
+    }
+
+    /// <summary>
+    /// 完整克隆（**30 个字段逐一拷贝**）。⚠ 与 <see cref="WithSetupAndTimes"/> 不同：
+    /// 后者漏拷 `IsCriticalPath` / `Duration`，本方法不得沿用其口径，否则关键路径标记与工时会被静默清零。
+    /// </summary>
+    private static FinalTaskDraft CloneTaskWithTimes(FinalTaskDraft task, DateTime newStart, DateTime newEnd)
+        => new()
+        {
+            FinalDraftId = task.FinalDraftId,
+            SourceDraftId = task.SourceDraftId,
+            MaterialId = task.MaterialId,
+            FactoryId = task.FactoryId,
+            StageCode = task.StageCode,
+            OperationCode = task.OperationCode,
+            OperationSeq = task.OperationSeq,
+            TaskType = task.TaskType,
+            IsCriticalPath = task.IsCriticalPath,
+            ResourceId = task.ResourceId,
+            ResourceCode = task.ResourceCode,
+            RouteCode = task.RouteCode,
+            PathId = task.PathId,
+            Quantity = task.Quantity,
+            PlannedProcessQty = task.PlannedProcessQty,
+            UOM = task.UOM,
+            PlannedStartTime = newStart,
+            PlannedEndTime = newEnd,
+            SetupTime = task.SetupTime,
+            EffectiveProcessMinutes = task.EffectiveProcessMinutes,
+            Duration = task.Duration,
+            SetupSource = task.SetupSource,
+            Priority = task.Priority,
+            IsVirtual = task.IsVirtual,
+            ExecutionBatchDraftKey = task.ExecutionBatchDraftKey,
+            ContinuationKey = task.ContinuationKey,
+            StageExecutionBatchDraftKey = task.StageExecutionBatchDraftKey,
+            StageExecutionBatchQty = task.StageExecutionBatchQty,
+            ExistingMESPlanReleaseId = task.ExistingMESPlanReleaseId,
+            ExecutionLockId = task.ExecutionLockId
+        };
 
     /// <summary>序列优化回写：重建 FinalTaskDraft（新时间 + 新 Setup，其余字段原样保留）。</summary>
     private static FinalTaskDraft WithSetupAndTimes(FinalTaskDraft task, DateTime newStart, DateTime newEnd, decimal setupMinutes, string? setupSource)

@@ -23,6 +23,9 @@ public sealed class DeliveryKpiResultDto
     /// <summary>可配置目标准交率：待 3号位 合同核对结论（Q-c 禁我方自选配置源）——现为 null 占位。</summary>
     public decimal? TargetPercent { get; init; }
 
+    /// <summary>Owner 11-29：分区维度回显——material（默认，原 FG/WIP 口径）／warehouse（仓库类型分类）。JSON: partitionBy</summary>
+    public string? PartitionBy { get; init; }
+
     // ── A7（11-21 4号位件）：交期三均值＝**候选公式**（0号位 明文"未证实公式不得先填假值"，
     // 本组值仅供已核实后展示；页面在 0号位 确认公式前不显数字）。
     /// <summary>平均客户期望交期天数 = CustomerDueDate − IssueDate（自然日）；日期缺则不计入分母。</summary>
@@ -49,6 +52,9 @@ public sealed class DeliveryKpiRowDto
     /// null=该行不是类型维度行（总计行/仅 SO-PI 行）。实库核（11-20）：ACTIVE 六域全部根订单 0 例无法归类（MaterialId 孤儿 0）。
     /// </summary>
     public string? MaterialType { get; init; }
+
+    /// <summary>Owner 11-29：partitionBy=warehouse 时本行分类键落此列（AC→中间库/M→M库/ZP→出口制品库/BP→出口部品库/其余=WarehouseRole）；material 分区时整键省略（JSON null 省略）。</summary>
+    public string? WarehouseCategory { get; init; }
 
     /// <summary>分母=去重根订单总数（含未判定）。</summary>
     public int TotalOrders { get; init; }

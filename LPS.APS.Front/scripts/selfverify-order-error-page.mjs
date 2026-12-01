@@ -9,6 +9,11 @@
  * 用法：node scripts/selfverify-order-error-page.mjs
  *   逐条改坏 ⇒ 对应 OD20x 必须转红 ⇒ 再还原。探针假绿比没探针更坏。
  *
+ * 2026-11-26 追加 OD23（候选运行超时与失败提示）：候选运行**同步**执行（dev 实测 ~51s），
+ *   axios 实例默认 30s ⇒ 前端自己掐断请求、页面弹英文 timeout 原文，后端却仍跑完并产出
+ *   候选版本（「写接口报错≠没写成」）。OD23a 锁端点超时 ≥120s + 不跳 /500，
+ *   OD23b 锁超时提示文案，OD23c 锁三个业务入口都走 businessEntryErrorText。
+ *
  * 纪律同 selfverify-gantt-usability.mjs：
  *   ① 变异锚点必须命中代码处
  *   ② 一个 id 下有多行断言 ⇒ 判红看该 id 的所有行
@@ -29,6 +34,10 @@ const HTTP = 'src/api/aps-v1/http.ts'
 const ORDER_API = 'src/api/aps-v1/order.ts'
 const ORDER_STORE = 'src/store/modules/aps/order.ts'
 const ORDER_VIEW = 'src/views/Aps/Order.vue'
+const RUN_API = 'src/api/aps-v1/run.ts'
+const RUN_SCOPE = 'src/api/aps-v1/runScope.ts'
+const GANTT_VIEW = 'src/views/Aps/Gantt.vue'
+const CTP_VIEW = 'src/views/Aps/Ctp.vue'
 
 const cases = [
   /* ===== OD20a：开关存在 + 5xx / 网络层两个分支都受守卫 + 大白话提示 ===== */
@@ -120,6 +129,59 @@ const cases = [
     file: ORDER_STORE,
     from: '      handleError(listError, err)',
     to: '      void err'
+  },
+
+  /* ===== OD23：候选运行超时与失败提示（2026-11-26 立项，2026-11-27 改口径）=====
+   * 候选运行是**同步**执行。2026-11-27 实测：FAMILY_CYL 域单轮 **9 分 33 秒**（Run 999565），
+   * 且**客户端断连会取消后端这一轮**（Run 999564「…：The operation was canceled.」）
+   * ⇒ 超时值必须容得下单轮实跑时长。OD23 锁三件事：
+   *  ① 端点超时 ≥600s 且超时不再整页跳 /500；
+   *  ② 统一出口的超时提示写明「本次多半已被中止 + 到『运行』页核对」；
+   *  ③ 三个业务入口的失败提示都走统一出口（不再拼 axios 原文）。
+   */
+  {
+    // 超时退回实例默认 30s ⇒ 前端自己掐断 ⇒ 把还在算的这一轮杀掉 ⇒ 应转红
+    id: 'OD23a',
+    file: RUN_API,
+    from: '      timeout: 900000,',
+    to: '      timeout: 30000,'
+  },
+  {
+    // 超时不再禁跳 /500 ⇒ 整页跳 /500（订单页勾选与筛选全丢）⇒ 应转红
+    id: 'OD23a',
+    file: RUN_API,
+    from: `      // 超时也不整页跳 /500（订单页已勾选的订单和筛选条件会丢）
+      noErrorRedirect: true`,
+    to: `      // 超时也不整页跳 /500（订单页已勾选的订单和筛选条件会丢）
+      noErrorRedirect: false`
+  },
+  {
+    // 超时提示不再说「本次多半已被中止」⇒ 用户以为后台还在跑 ⇒ 应转红
+    id: 'OD23b',
+    file: RUN_SCOPE,
+    from: '超时：等待后端返回超过时限，本次多半已被中止',
+    to: '超时：后台可能仍在创建，请稍后到「候选版本」页查看结果'
+  },
+  {
+    // 订单页退回拼 axios 英文原文 ⇒ 应转红
+    id: 'OD23c',
+    file: ORDER_VIEW,
+    from: "businessEntryErrorText(err, '发起订单提前')",
+    to: "`${(err as Error)?.message ?? '未知错误'}`"
+  },
+  {
+    // 甘特页退回拼 axios 英文原文 ⇒ 应转红
+    id: 'OD23c',
+    file: GANTT_VIEW,
+    from: "businessEntryErrorText(err, '发起重排')",
+    to: "`${(err as Error)?.message ?? '未知错误'}`"
+  },
+  {
+    // CTP 页退回拼 axios 英文原文 ⇒ 应转红
+    id: 'OD23c',
+    file: CTP_VIEW,
+    from: "businessEntryErrorText(err, '正式纳入')",
+    to: "`${(err as Error)?.message ?? '未知错误'}`"
   }
 ]
 

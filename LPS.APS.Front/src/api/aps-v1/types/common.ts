@@ -11,6 +11,16 @@
  *  - 日期统一 ISO 字符串（前端不做时区运算，UI 层 dayjs 转换）
  *  - 枚举使用字符串联合类型，编译期校验，避免魔法字符串
  *  - 占位 DTO 字段标注 `@see 4号位文档第 X 节`，等 3 号位落地后对齐
+ *
+ * 2026-11-21：`ORDER_RISK_MISSING_LABEL` 由「未排产」改「未判定」
+ *   （依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P02 交付 KPI：
+ *    「日期/计划不可判定根订单数，不得擅自标成按期」——该桶与 KPI 的未判定桶同源，
+ *    页面两处叫法必须一致，且「未排产」对「有任务但缺交期」的单子说假话）。
+ *
+ * 2026-11-29：**撤除 `ORDER_STATUS_FILTER_OPTIONS`**（订单状态筛选下拉候选）
+ *   （依据：用户 2026-11-29 拍板「订单状态和优先级这两个字段去掉，列表和筛选区域都去掉」）。
+ *   ⚠️ 只删这一个导出：六值词表 `ORDER_STATUSES` / `ORDER_STATUS_LABELS` /
+ *      `normalizeOrderStatus` **保留**（P09 订单池仍渲染订单状态中文标签）。
  */
 
 /**
@@ -192,16 +202,12 @@ export const ORDER_STATUS_LABELS: Record<OrderStatusDisplay, string> = {
 }
 
 /**
- * 筛选下拉可用项 —— **只放实测真查得到的值**，否则就是「选了必空」的假筛选。
- *
- * dev 2026-10-19 逐值实测（`GET /api/order-query`）：
- *  - `PLANNED`：v190 total=22,017、v195 total=1 ⇒ 现行写入值
- *  - `OPEN`：v2/v5 total=22,163 ⇒ 历史遗留值（CI 等价，老 SP 产物）
- *  - 六值里其余五值 `NEW / CONFIRMED / IN_PROGRESS / COMPLETED / CANCELLED` 在域无产出
- *    （实测 total=0）⇒ **入词表、不入下拉**：字段真出现时能渲染，但不让用户去选一个空结果
- *    （⚠️ 5号位 10-19 勘误段此处写的是「其余四值」，按六值减一只有五个，此处按实测的五值列全）
+ * ⚠️ 2026-11-29：`ORDER_STATUS_FILTER_OPTIONS`（订单状态筛选下拉候选）**已撤除**。
+ *   依据：用户 2026-11-29 拍板「订单状态和优先级这两个字段去掉，列表和筛选区域都去掉」
+ *   ⇒ 订单状态**不再是筛选维度** ⇒ 筛选下拉无存在理由 ⇒ 连同导出一起删掉（不留死代码）。
+ *   ⚠️ 六值词表 `ORDER_STATUSES` / `ORDER_STATUS_LABELS` / `normalizeOrderStatus` **一律保留**
+ *      （P09 排产异常与原因解释页的订单池仍在渲染订单状态中文标签）。
  */
-export const ORDER_STATUS_FILTER_OPTIONS = ['PLANNED', 'OPEN'] as const
 
 /** 后端实返 `Open`（大写不敏感归一回 `OPEN`）；未进本表的原样交给调用方降级 */
 export const normalizeOrderStatus = (raw: string | null | undefined): OrderStatusDisplay | null => {
@@ -240,8 +246,17 @@ export const ORDER_DELAY_STATUS_LABELS: Record<OrderDelayStatus, string> = {
  *     `APS预计完成时间 > CustomerDueDate` 即为延期）。
  *   冻结 `01 §64` 红线明文：**不得用 `Order.DelayStatus` 替代当前 PlanVersion 的交付结果**。
  *
- * **缺键 ≠ 按期**：本版本无 Task（未排产）或无交期时后端整键省略 ⇒ 一律渲染「未排产」，
+ * **缺键 ≠ 按期**：本版本无 Task（未排产）或无交期时后端整键省略 ⇒ 一律渲染「未判定」，
  * 绝不能落进「按期」里（那会把没排产的订单说成按时）。
+ *
+ * 2026-11-21（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P02）：
+ *   缺键这一桶**改叫「未判定」**（原「未排产」）。
+ *   ⇒ 依据：后端 `RiskCaseExpr` 的 `UNSCHEDULED` 同时覆盖
+ *     「无 Task 行」**和**「缺交期」「缺计划完成时刻」三种情形（`OrderQueryRepository.cs:53`），
+ *     而交付 KPI 的第三桶 `UndeterminedOrders` 是**同一条表达式**
+ *     （`OrderQueryRepository.cs:622`：`RiskCaseExpr = 'UNSCHEDULED'`）
+ *     ⇒ 二者是**同一个桶**，页面不该一个叫「未排产」一个叫「未判定」。
+ *   ⇒ 叫「未排产」对「有排产任务但缺交期」的单子是说假话 ⇒ 统一叫「未判定」。
  *
  * `AT_RISK` 属 `OrderScheduleSummary` 实体（dev 实测该表 0 行、当前无写入方）⇒ V1 不出该值，
  * 词表留着只为将来有数据时能渲染，不造假。
@@ -256,8 +271,8 @@ export const ORDER_RISK_LEVEL_LABELS: Record<OrderRiskLevel, string> = {
   DELAYED: '延迟'
 }
 
-/** `riskLevel` 缺键时的文案（本版本无 Task / 无交期 ⇒ 不可判定） */
-export const ORDER_RISK_MISSING_LABEL = '未排产'
+/** `riskLevel` 缺键时的文案（无 Task 行 / 缺交期 / 缺计划完成时刻 ⇒ 不可判定） */
+export const ORDER_RISK_MISSING_LABEL = '未判定'
 
 /** 4号位文档第 13 节：Supply 来源类型 */
 export const SUPPLY_TYPES = [

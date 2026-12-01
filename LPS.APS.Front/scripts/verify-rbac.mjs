@@ -43,6 +43,66 @@
  *   · 变异自证（改坏必转红）：① coordinator 去掉 `aps.manual_eta.view` ⇒ /aps/manual-eta 那格转红；
  *     ② 路由 meta 去掉 coordinator ⇒ 守卫① 判红退出；③ workshop 去掉 `aps.candidate.confirm`
  *     ⇒ /aps/candidate 那格转红。
+ *
+ * 2026-11-21：**新增 P01 快捷入口可见性块**（依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿
+ *   v0.2》§4 P01 块③「只显示可访问入口」/ §5「只有管理员可从P01进入P10」/ §9「P08 PMC＋管理员、
+ *   P10仅管理员」）：页面原先按**单一权限码**判入口 ⇒ 三个有角色门控的页（P08 异常解释 /
+ *   P10 运行与版本管理 / 需求保护释放）把入口发给了无权角色 ⇒ 本块离线复算每个角色应看到的入口。
+ *   · 判据①：Overview.vue 的入口判据必须走真实路由 meta（isRouteAllowed + getRoutes），
+ *     且 QUICK_ENTRIES 里不再有「每入口手抄一个 permission 码」的旧字段；
+ *   · 判据②：入口清单的每个 path 在真实路由表里都有 RBAC meta；
+ *   · 判据③：6 个角色逐个复算可见入口，与手写期望比对（改路由 meta ⇒ 这里立刻红）。
+ *
+ * 2026-11-21：**新增 `/aps/order-detail`（P03 订单独立详情）进矩阵**
+ *   （依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P03
+ *     「查询服务对象与P04一致」⇒ 权限码取 P04 /aps/gantt 同款 `aps.plan.view`）：
+ *   · ROUTES 表补一行（源一致性守卫：**真实路由表里有、本表没有 ⇒ 覆盖缺口报警**，
+ *     本表有、真实路由没有 ⇒ 漂移 ⇒ exit 1）；EXPECTED 补 6 格（与 /aps/order 逐格相同）。
+ *   · 该路由 `meta.hidden`（不进侧边栏）**不影响**本矩阵 —— 矩阵判的是 RBAC 门控，不是菜单渲染。
+ *
+ * 2026-11-24：P10 `/aps/run` 路由 meta 由**角色分流**改挂**权限码** `aps.admin.run`（H1 甲案第②步）。
+ *   依据：0号位 2026-11-21 裁决 G-01 + 3号位 2026-11-23 落码（权限行 id=87，已部署）
+ *   + 4号位 2026-11-24 覆盖式 PUT 绑定到 `aps.admin.system`（45 → 46 码）。
+ *   · ROUTES 表 `/aps/run` 行同步改挂 `apsRequiredPermissions: ['aps.admin.run']`（源一致性守卫用）。
+ *   · EXPECTED 该行**整行不变**（全库仅 aps.admin.system 持该码 ⇒ 可进范围与改前一致）。
+ *   · mock 权限真值（MOCK_ROLE_PRESETS）已给 `aps.admin.system` 补 `aps.admin.run`
+ *     —— 否则矩阵会算成「admin.system 也进不去」而红（真值来源是 auth.ts，不是本表手抄）。
+ *
+ * 2026-11-25：`/aps/procurement`（采购协同）加**角色白名单**（依据
+ *   APS_V1_P01-P13_业务故事线_分角色讲解与操作手册初版_v0.1_20261121.md §7.7
+ *   「使用者：采购担当主用，PMC 只读」）：
+ *   · ROUTES 表该行同步加 `apsRequiredRoles: ['aps.planner','aps.admin.system','aps.coordinator.material']`
+ *     （否则源一致性守卫判「本表 ≠ 真实路由」⇒ 矩阵不予输出）。
+ *   · EXPECTED 该行 3 格翻转：viewer.management / admin.aps / supervisor.workshop 由 ✅ 变 ❌
+ *     （原先只凭 aps.plan.view 全放行）；planner / admin.system / coordinator.material 不变。
+ *   · ⚠️ 矩阵**不含班组长角色**（aps.supervisor.teamlead 是 dev 自建角色，不在 MOCK_ROLE_PRESETS 里），
+ *     故其 403 由前端实看验证，不在本矩阵覆盖范围。
+ *
+ * 2026-11-25：`/aps/gantt`（甘特图/资源计划）加**角色白名单**（依据同手册 §2 角色链 + §7.4 / §7.5）：
+ *   · ROUTES 表该行同步加 `apsRequiredRoles`（admin.system / admin.aps / planner / supervisor.workshop /
+ *     supervisor.teamlead / operator.production / viewer.management）—— 与真路由逐字一致，否则源一致性守卫判红。
+ *   · EXPECTED 该行 1 格翻转：coordinator.material 由 ✅ 变 ❌（手册 §2 采购担当链路不含 P04/P05）。
+ *   · P01 入口可见性期望同步：采购担当的入口集去掉 `/aps/gantt`（其余角色不变）。
+ *   · ⚠️ 白名单是闭合集合：自建角色码（班组长 / 员工）必须显式列入，工厂换码自建角色要补码。
+ *
+ * 2026-11-25：**按用户给定的「角色 ↔ 页面」对照表**重排矩阵（本次唯一依据，优先于 v0.2 稿 §3 角色表）：
+ *   用户表：Domain PMC「P01→P02→P03→P07/采购协同→P08→P09」；生产部门计划员「P05→P04→P06→P12→P11→P09」；
+ *           生产部门班组长「P05→P06→P04→P11」；生产部门员工「P05→必要P06」；采购担当「采购协同→P07→必要时P03」。
+ *   · ROUTES 表同步 8 条（overview / order / order-detail / gantt / pi / pegging-trace / ctp / candidate）。
+ *   · EXPECTED 矩阵翻转：planner 在 overview / order / gantt / pi 上翻 **false**（PMC 链不含这些页）；
+ *     workshop 在 overview / order / order-detail / pegging-trace / pi 上翻 **false**，
+ *     在 ctp 上翻 **true**（车间计划员链含 P09；mock 预设已给 aps.supervisor.workshop 补 aps.ctp.evaluate）。
+ *   · 甘特白名单内容锁：'aps.planner' 从「该有」挪到「不该有」。
+ *   · P01 首页快捷入口期望同步：planner 少甘特入口、workshop 只剩甘特 + P09 两项、coordinator 少 P02 订单。
+ *
+ * 2026-11-26：**Domain PMC（`aps.planner`）加回 `/aps/gantt`**（依据：用户 11-26 口头指令
+ *   「让 Domain PMC 也看到 P11(任务列表) P12(资源负荷页签) P04(甘特图)」）：
+ *   · ROUTES 表 `/aps/gantt` 行同步加 `'aps.planner'`（与真路由逐字一致，否则源一致性守卫判红）。
+ *   · EXPECTED 该行 planner 格由 **false 翻 true**。
+ *   · 甘特白名单内容锁：`'aps.planner'` 从「不该有」挪回「该有」；采购担当仍在「不该有」里。
+ *   · P01 快捷入口期望：`PMC_SET` 补 `/aps/gantt` ⇒ PMC 首页重新露出「甘特图/资源计划」入口。
+ *   · ⚠️ 权限码仍 AND：`aps.planner` 持 `aps.plan.view`（甘特/负荷）与 `aps.mes.view`（MES 衔接），
+ *     11-26 dev 实测 pmc 对四个端点均 200 ⇒ 不出现「看得见入口却 403」。
  */
 
 import { readFileSync } from 'node:fs'
@@ -57,8 +117,22 @@ const ROUTES = [
   },
   { path: '/aps/domain', meta: { apsRequiredRoles: ['aps.admin.system'] } },
   // 第二波（PMC 写操作）
-  { path: '/aps/ctp', meta: { apsRequiredPermissions: ['aps.ctp.evaluate'] } },
-  { path: '/aps/candidate', meta: { apsRequiredPermissions: ['aps.candidate.confirm'] } },
+  // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P09 场景评估与候选 在
+  //   「Domain PMC …→P09」与「生产部门计划员 …→P09」两条链里 ⇒ 加角色白名单（与权限码 AND）
+  {
+    path: '/aps/ctp',
+    meta: {
+      apsRequiredRoles: ['aps.planner', 'aps.supervisor.workshop', 'aps.admin.system'],
+      apsRequiredPermissions: ['aps.ctp.evaluate']
+    }
+  },
+  {
+    path: '/aps/candidate',
+    meta: {
+      apsRequiredRoles: ['aps.planner', 'aps.supervisor.workshop', 'aps.admin.system'],
+      apsRequiredPermissions: ['aps.candidate.confirm']
+    }
+  },
   {
     path: '/aps/manual-eta',
     // 2026-11-21（H10② 附带知悉）：按权限码二次收敛 —— 角色 + `aps.manual_eta.view`（AND）
@@ -73,9 +147,66 @@ const ROUTES = [
     meta: { apsRequiredRoles: ['aps.planner', 'aps.admin.system'] }
   },
   // 第三波（只读页 - 4 角色均持 aps.plan.view，全员放行）
-  { path: '/aps/overview', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
-  { path: '/aps/order', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
-  { path: '/aps/gantt', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
+  // 2026-11-25（用户给定的「角色 ↔ 页面」对照表）：P01 / P02 只在 **Domain PMC 链**里
+  //   ⇒ 加角色白名单；未在对照表给链的角色（admin.aps / admin.system / viewer.management）保持现状可见。
+  {
+    path: '/aps/overview',
+    meta: {
+      apsRequiredRoles: [
+        'aps.planner',
+        'aps.admin.aps',
+        'aps.admin.system',
+        'aps.viewer.management'
+      ],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
+  {
+    path: '/aps/order',
+    meta: {
+      apsRequiredRoles: [
+        'aps.planner',
+        'aps.admin.aps',
+        'aps.admin.system',
+        'aps.viewer.management'
+      ],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
+  // 2026-11-21（v0.2 稿 §4 P03）：P03 订单独立详情 —— 独立路由但**不进侧边栏**（meta.hidden）
+  //   权限码与 P04 /aps/gantt 一致（稿 §4 P03「查询服务对象与P04一致」）⇒ 仍是 aps.plan.view
+  // 2026-11-25（用户对照表）：P03 在 **Domain PMC 链** 与 **采购担当链**（「必要时P03」）⇒ 这两个角色可进。
+  {
+    path: '/aps/order-detail',
+    meta: {
+      apsRequiredRoles: [
+        'aps.planner',
+        'aps.coordinator.material',
+        'aps.admin.aps',
+        'aps.admin.system',
+        'aps.viewer.management'
+      ],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
+  // 2026-11-25：P04 甘特页加**角色白名单**（手册 §2 角色链 + §7.4/§7.5）⇒ 采购担当不进本页。
+  //   角色白名单里含**自建角色码**（班组长 / 员工），源一致性守卫要求与真路由逐字一致。
+  // 2026-11-25（用户对照表）：**移出 aps.planner（Domain PMC）** —— PMC 链不含 P04/P05/P06/P11/P12。
+  // 2026-11-26（用户指令）：**加回 'aps.planner'（Domain PMC）** —— PMC 也要看 P04 甘特 / P11 / P12。
+  {
+    path: '/aps/gantt',
+    meta: {
+      apsRequiredRoles: [
+        'aps.admin.system',
+        'aps.admin.aps',
+        'aps.planner',
+        'aps.supervisor.workshop',
+        'aps.supervisor.teamlead',
+        'aps.operator.production',
+        'aps.viewer.management'],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
   // 2026-11-21（v0.2 稿 §P08 + §三 权限一致）：P08 收窄为 **Domain PMC + 系统管理员**
   //   ⇒ 门控码从 aps.plan.view（4 角色均持）改为 aps.plan.run（planner + admin.system）
   // 2026-11-21 再加角色门控：车间计划员拿到 aps.plan.run（场景7～9 端点码）后，
@@ -89,12 +220,50 @@ const ROUTES = [
   },
   // 2026-11-21：修**假绿** —— 本表原写 aps.plan.view，而真实路由 11-20 已改为
   //   「只限系统管理员进入」（apsRequiredRoles: ['aps.admin.system']）⇒ 期望值整行翻转。
-  { path: '/aps/run', meta: { apsRequiredRoles: ['aps.admin.system'] } },
-  { path: '/aps/pi', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
+  // 2026-11-24（H1 甲案第②步）：真实路由已改挂权限码 `aps.admin.run`（角色字段撤除）
+  //   ⇒ 本表同步；期望值整行**不变**（全库仅 aps.admin.system 持该码 ⇒ 可进范围一致）。
+  { path: '/aps/run', meta: { apsRequiredPermissions: ['aps.admin.run'] } },
+  // 2026-11-25（用户对照表）：「生产指示位置」不在用户给的 P01～P12 清单里 ⇒ 维持现状可见集合，
+  //   只把三个生产侧业务角色（计划员 / 班组长 / 员工）挡出本页
+  //   （依据用户同轮要求「生产部门计划员 需求与供给下的菜单都不用看到」）。
+  {
+    path: '/aps/pi',
+    meta: {
+      apsRequiredRoles: [
+        'aps.planner',
+        'aps.coordinator.material',
+        'aps.admin.aps',
+        'aps.admin.system',
+        'aps.viewer.management'
+      ],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
   // 2026-11-21：补 7 条此前只在「覆盖缺口」里报警、没进矩阵的路由
   //   （采购担当/车间计划员这两个新角色常用其中 4 条 ⇒ 必须进矩阵才算验过）
-  { path: '/aps/pegging-trace', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
-  { path: '/aps/procurement', meta: { apsRequiredPermissions: ['aps.plan.view'] } },
+  // 2026-11-25（用户对照表）：P07 供给追溯 在 **Domain PMC 链** 与 **采购担当链** ⇒ 这两个角色可进
+  {
+    path: '/aps/pegging-trace',
+    meta: {
+      apsRequiredRoles: [
+        'aps.planner',
+        'aps.coordinator.material',
+        'aps.admin.aps',
+        'aps.admin.system',
+        'aps.viewer.management'
+      ],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
+  {
+    path: '/aps/procurement',
+    // 2026-11-25：按《APS_V1 P01-P13 业务故事线 分角色讲解与操作手册 v0.1》§7.7
+    //   「使用者：采购担当主用，PMC 只读」加**角色白名单**（与 /aps/manual-eta 同一写法，角色与权限码 AND）
+    meta: {
+      apsRequiredRoles: ['aps.planner', 'aps.admin.system', 'aps.coordinator.material'],
+      apsRequiredPermissions: ['aps.plan.view']
+    }
+  },
   {
     path: '/aps/operation-planning-mode',
     meta: { apsRequiredPermissions: ['aps.rule.view', 'aps.rule.edit'] }
@@ -378,6 +547,35 @@ if (driftErrors.length) {
   process.exit(1)
 }
 
+/* ===== 2026-11-25：/aps/gantt 角色白名单**内容锁** =====
+ * 为什么矩阵不够：矩阵只跑 6 个**系统**角色码，班组长 / 员工是**用户自建**角色码
+ *   （aps.supervisor.teamlead / aps.operator.production）⇒ 它们掉出白名单时矩阵照样全绿（假绿）。
+ * ⇒ 这里直接按手册 §2 角色链 + §7.4 / §7.5 锁白名单**该有谁**、**不该有谁**。
+ */
+const GANTT_REQUIRED_ROLES = [
+  'aps.admin.system', // 系统管理员
+  'aps.admin.aps', // 工厂参数维护员（获权结果页面）
+  'aps.planner', // 2026-11-26（用户指令）：Domain PMC 也看 P04 甘特 / P11 / P12
+  'aps.supervisor.workshop', // 生产部门计划员 / 车间计划员
+  'aps.supervisor.teamlead', // 生产部门班组长（自建角色码）
+  'aps.operator.production', // 生产部门员工（自建角色码）
+  'aps.viewer.management' // 部门管理者 / 统计人员
+]
+const GANTT_FORBIDDEN_ROLES = [
+  'aps.coordinator.material' // 采购担当：手册 §2 链路「采购协同→P07→必要时P03」不含 P04/P05
+]
+const ganttRealMeta = routerMetas.get('/aps/gantt')
+const ganttRealRoles = ganttRealMeta?.roles ?? []
+const ganttMissingRoles = GANTT_REQUIRED_ROLES.filter((r) => !ganttRealRoles.includes(r))
+const ganttExtraRoles = GANTT_FORBIDDEN_ROLES.filter((r) => ganttRealRoles.includes(r))
+const ganttRoleLockOk = ganttMissingRoles.length === 0 && ganttExtraRoles.length === 0
+console.log(
+  `  ${ganttRoleLockOk ? '✅' : '❌'} /aps/gantt 角色白名单内容锁（手册 §7.4/§7.5）：` +
+    `应有 ${GANTT_REQUIRED_ROLES.length} 个角色码` +
+    (ganttMissingRoles.length ? `；缺 ${ganttMissingRoles.join(' / ')}` : '') +
+    (ganttExtraRoles.length ? `；不该有却有了 ${ganttExtraRoles.join(' / ')}` : '')
+)
+
 /* ===== isRouteAllowed（复刻 src/router/guard.ts:41-64）===== */
 function isRouteAllowed(meta, ctx) {
   if (meta.apsRequiredRoles && meta.apsRequiredRoles.length > 0) {
@@ -415,12 +613,13 @@ const EXPECTED = {
   },
   // 第二波（PMC 写操作）
   '/aps/ctp': {
-    // 场景1/2 = Domain PMC（v0.2 稿 §4.9.1）⇒ 车间计划员/采购担当都不进
+    // 2026-11-25（用户对照表）：P09 场景评估 在 **Domain PMC 链** 与 **生产部门计划员链** ⇒ 车间计划员进得来
+    //   （前提：aps.supervisor.workshop 持 aps.ctp.evaluate —— 角色与权限码 AND，已在 mock 预设补码）
     'aps.viewer.management': false,
     'aps.planner': true,
     'aps.admin.aps': false,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': false,
+    'aps.supervisor.workshop': true,
     'aps.coordinator.material': false
   },
   '/aps/candidate': {
@@ -450,29 +649,51 @@ const EXPECTED = {
     'aps.coordinator.material': false
   },
   // 第三波（只读页 - 持 aps.plan.view 者放行）
+  // 2026-11-25（用户对照表）：P01 / P02 只在 **Domain PMC 链** ⇒ 车间计划员 / 班组长 / 员工 / 采购担当都不进
   '/aps/overview': {
     'aps.viewer.management': true,
     'aps.planner': true,
     'aps.admin.aps': true,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
-    'aps.coordinator.material': true
+    'aps.supervisor.workshop': false,
+    'aps.coordinator.material': false
   },
   '/aps/order': {
     'aps.viewer.management': true,
     'aps.planner': true,
     'aps.admin.aps': true,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
-    'aps.coordinator.material': true
+    'aps.supervisor.workshop': false,
+    'aps.coordinator.material': false
   },
-  '/aps/gantt': {
+  '/aps/order': {
     'aps.viewer.management': true,
     'aps.planner': true,
     'aps.admin.aps': true,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
+    'aps.supervisor.workshop': false,
+    'aps.coordinator.material': false
+  },
+  // P03 订单独立详情：与 P02 同码（aps.plan.view）⇒ 期望值与 /aps/order 逐格相同
+  '/aps/order-detail': {
+    'aps.viewer.management': true,
+    'aps.planner': true,
+    'aps.admin.aps': true,
+    'aps.admin.system': true,
+    // 2026-11-25（用户对照表）：P03 在 **Domain PMC 链** 与 **采购担当链**（「必要时P03」）⇒ 采购担当进得来
+    'aps.supervisor.workshop': false,
     'aps.coordinator.material': true
+  },
+  '/aps/gantt': {
+    'aps.viewer.management': true,
+    // 2026-11-26（用户指令）：Domain PMC 也要看 P04 甘特 / P11 / P12 ⇒ 加回白名单 ⇒ 进得来
+    'aps.planner': true,
+    'aps.admin.aps': true,
+    'aps.admin.system': true,
+    'aps.supervisor.workshop': true,
+    // 2026-11-25：甘特页加角色白名单 ⇒ 采购担当（aps.coordinator.material）进不来
+    //   （手册 §2 采购担当链路「采购协同→P07→必要时P03」不含 P04/P05）
+    'aps.coordinator.material': false
   },
   '/aps/explanation': {
     // 2026-11-21（v0.2 稿 §P08 + §9 勾稽）：P08 = Domain PMC + 系统管理员
@@ -487,6 +708,8 @@ const EXPECTED = {
   '/aps/run': {
     // 2026-11-21：P10「只限系统管理员进入」⇒ 只有 aps.admin.system 进得来
     //   （11-20 起真实路由挂 apsRequiredRoles: ['aps.admin.system']）
+    // 2026-11-24（H1 甲案第②步）：真实路由改挂权限码 `aps.admin.run`（角色字段撤除）
+    //   ⇒ 期望值不变：全库仅 aps.admin.system 持该码（mock 预设已同步补码）。
     'aps.viewer.management': false,
     'aps.planner': false,
     'aps.admin.aps': false,
@@ -495,28 +718,33 @@ const EXPECTED = {
     'aps.coordinator.material': false
   },
   '/aps/pi': {
+    // 2026-11-25（用户对照表）：本页（生产指示位置）不在 P01～P12 清单里 ⇒ 维持现状可见集合，
+    //   只把三个生产侧业务角色挡出本页（依据用户「生产部门计划员 需求与供给下的菜单都不用看到」）
     'aps.viewer.management': true,
     'aps.planner': true,
     'aps.admin.aps': true,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
+    'aps.supervisor.workshop': false,
     'aps.coordinator.material': true
   },
   '/aps/pegging-trace': {
+    // 2026-11-25（用户对照表）：P07 供给追溯 在 **Domain PMC 链** 与 **采购担当链** ⇒ 生产侧三角色都不进
     'aps.viewer.management': true,
     'aps.planner': true,
     'aps.admin.aps': true,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
+    'aps.supervisor.workshop': false,
     'aps.coordinator.material': true
   },
   '/aps/procurement': {
-    // 采购协同：PMC 只读、采购担当可维护人工ETA（页内按 aps.manual_eta.edit 显隐写入口）
-    'aps.viewer.management': true,
+    // 2026-11-25：收窄为「采购担当主用 + PMC 只读 + 管理员」（手册 §7.7「采购担当主用，PMC 只读」）
+    //  - 此前只凭 aps.plan.view ⇒ 6 角色全放行（班组/采购侧角色也能看到供应商承诺到货与未落实缺口）
+    //  - 加角色白名单后：viewer / admin.aps / 车间计划员 **不再进本页**（PMC、admin.system、采购担当不变）
+    'aps.viewer.management': false,
     'aps.planner': true,
-    'aps.admin.aps': true,
+    'aps.admin.aps': false,
     'aps.admin.system': true,
-    'aps.supervisor.workshop': true,
+    'aps.supervisor.workshop': false,
     'aps.coordinator.material': true
   },
   '/aps/operation-planning-mode': {
@@ -650,6 +878,8 @@ const EXPECTED = {
 /* ===== 跑矩阵 ===== */
 let pass = 0
 let fail = 0
+/* 白名单内容锁算 1 项（矩阵 6 个系统角色码覆盖不到自建角色码 ⇒ 必须单独锁） */
+if (!ganttRoleLockOk) fail++
 const lines = []
 lines.push('APS V1 RBAC 矩阵（v1.2 §23.1 + DDL 角色码；✅=放行 / ❌=403）')
 lines.push('')
@@ -699,5 +929,145 @@ console.log(
   '权限码来源：src/store/modules/aps/auth.ts MOCK_ROLE_PRESETS（前端 mock 真值）　' +
     ROLES.map((r) => `${r} ${ROLE_PRESETS[r].length} 码`).join('　')
 )
+console.log(`总组合数：${pass + fail}    ✅ 一致：${pass}    ❌ 不一致：${fail}`)
+
+/* ===== P01｜系统首页「快捷入口只显示可访问入口」离线复算 =====
+ *
+ * 稿 §4 P01 块③：「业务快捷入口……**只显示可访问入口**」；
+ *   稿 §5 跨页去重：「P01 ↔ P10 …… **只有管理员可从 P01 进入 P10**」；
+ *   稿 §9 勾稽：「权限一致：P08 PMC＋管理员；**P10 仅管理员**」。
+ *
+ * 2026-11-21 起因：页面原先按**单一权限码**（aps.plan.view）判入口 ⇒ 把
+ *   P08 异常解释 / P10 运行与版本管理 / 需求保护释放三个**有角色门控**的入口
+ *   发给了无权角色（点了跳 /403）⇒ 与稿 P01 块③不符。
+ *   修正后页面判据 = 真实路由 meta（角色 ∧ 权限码，与 guard.ts isRouteAllowed 同源）。
+ *
+ * 本块用**同一套真值**（router/modules/aps.ts 的路由 meta + auth.ts 的权限码）
+ *   离线复算每个角色在首页能看到的入口，并与手写期望逐条比对 ⇒ 改路由 meta 立刻红。
+ */
+const OVERVIEW_FILE = new URL('../src/views/Aps/Overview.vue', import.meta.url)
+
+/** 解析 Overview.vue 的 QUICK_ENTRIES → { paths, hasPermissionField, usesRouteGate } */
+function parseQuickEntries(src) {
+  const text = stripComments(src)
+  const start = text.indexOf('const QUICK_ENTRIES')
+  if (start < 0) return { paths: [], hasPermissionField: false, usesRouteGate: false }
+  const end = text.indexOf('\n]', start)
+  const block = end > start ? text.slice(start, end) : text.slice(start)
+  const paths = [...block.matchAll(/path:\s*'([^']+)'/g)].map((m) => m[1])
+  return {
+    paths,
+    // 旧判据：每个入口挂一个 permission 字段（只按权限码判 ⇒ 会漏掉角色门控）
+    hasPermissionField: /permission:\s*'/.test(block),
+    // 新判据：读真实路由 meta + guard.ts 的 isRouteAllowed
+    usesRouteGate: /isRouteAllowed\(/.test(text) && /getRoutes\(\)/.test(text),
+    // 更严：判定必须**同时**传入角色与权限码（少传任一 ⇒ 又变成只看一半）
+    gatePassesBothDims:
+      /isRouteAllowed\(\s*meta\s*,\s*\{\s*roles:\s*apsAuth\.roles\s*,\s*permissions:\s*apsAuth\.permissions\s*\}\s*\)/.test(
+        text
+      )
+  }
+}
+
+/** 2026-11-25：采购协同加角色白名单（手册 §7.7）⇒ 拆成「基础入口集」与「带采购协同的入口集」 */
+const BASE_SET = ['/aps/order', '/aps/gantt', '/aps/pegging-trace', '/aps/pi']
+/** 只有在采购协同白名单内的角色（planner / admin.system / coordinator.material）才有该入口 */
+const PROCUREMENT_SET = [...BASE_SET, '/aps/procurement']
+/**
+ * 2026-11-25（用户给定的「角色 ↔ 页面」对照表）—— P01 首页快捷入口期望随之收口：
+ *  · Domain PMC 链不含 P04 甘特 ⇒ planner 少一个「甘特图/资源计划」入口；
+ *  · 生产部门计划员链只有 P04/P05/P06/P12/P11/P09 ⇒ 只剩「甘特图/资源计划」+ P09 两个入口；
+ *  · 采购担当链「采购协同→P07→必要时P03」⇒ 无 P02 订单、无 P04 甘特。
+ *
+ * 2026-11-26（用户指令）：Domain PMC **加回** P04 甘特（见 /aps/gantt 路由白名单）
+ *   ⇒ PMC_SET 补 '/aps/gantt' ⇒ P01 首页对 PMC 重新露出「甘特图/资源计划」入口。
+ */
+const PMC_SET = ['/aps/order', '/aps/gantt', '/aps/pegging-trace', '/aps/pi']
+const COORDINATOR_SET = ['/aps/pegging-trace', '/aps/pi', '/aps/procurement']
+/** 手写期望：每个角色在 P01 首页**应当**看到的入口（依据用户 2026-11-25 对照表 + 稿 §4 P01 块③） */
+const P01_EXPECTED_VISIBLE = {
+  'aps.viewer.management': BASE_SET,
+  'aps.planner': [
+    ...PMC_SET,
+    '/aps/procurement',
+    '/aps/explanation',
+    '/aps/demand-protection',
+    '/aps/ctp',
+    '/aps/candidate'
+  ],
+  'aps.admin.aps': BASE_SET,
+  'aps.admin.system': [
+    ...PROCUREMENT_SET,
+    '/aps/explanation',
+    '/aps/demand-protection',
+    '/aps/ctp',
+    '/aps/candidate',
+    '/aps/run'
+  ],
+  // 生产部门计划员：P04/P05/P06/P12/P11（P04/P05/P06/P11/P12 同属 /aps/gantt）+ P09 两个入口
+  'aps.supervisor.workshop': ['/aps/gantt', '/aps/ctp', '/aps/candidate'],
+  // 采购担当：无甘特页入口（手册 §2 链路不含 P04/P05）、无 P02 订单入口（对照表链路不含 P02）
+  'aps.coordinator.material': COORDINATOR_SET
+}
+
+let overview
+try {
+  overview = parseQuickEntries(readFileSync(OVERVIEW_FILE, 'utf8'))
+} catch (e) {
+  console.log('❌ 读不到 src/views/Aps/Overview.vue：' + e.message)
+  process.exit(1)
+}
+
+console.log('')
+console.log('P01｜系统首页快捷入口可见性（稿 §4 P01 块③「只显示可访问入口」）')
+
+/* 判据①：入口判据必须走真实路由 meta（不能是手抄权限码），且必须同时传角色与权限码 */
+const gateOk =
+  overview.usesRouteGate && !overview.hasPermissionField && overview.gatePassesBothDims
+console.log(
+  `  ${gateOk ? '✅' : '❌'} 入口判据走真实路由 meta（isRouteAllowed + getRoutes，角色∧权限码同时传入），` +
+    `未回退成「每入口手抄一个权限码」`
+)
+if (!gateOk) fail++
+
+/* 判据②：入口清单里的每个 path 都得在真实路由表里存在（有 RBAC meta） */
+const unknownPaths = overview.paths.filter((p) => !routerMetas.has(p))
+console.log(
+  `  ${unknownPaths.length === 0 ? '✅' : '❌'} 入口清单的 ${overview.paths.length} 个 path ` +
+    `全部在真实路由表里有 RBAC meta${unknownPaths.length ? '　未找到：' + unknownPaths.join(',') : ''}`
+)
+if (unknownPaths.length) fail++
+
+/* 判据③：逐角色复算可见入口，与手写期望比对 */
+const p01Lines = []
+let p01Pass = 0
+let p01Fail = 0
+for (const role of ROLES) {
+  const ctx = { roles: [role], permissions: ROLE_PRESETS[role] }
+  const actual = overview.paths.filter((p) => {
+    const real = routerMetas.get(p)
+    if (!real) return true // 无 meta ⇒ 路由不拦 ⇒ 可见
+    return isRouteAllowed(
+      { apsRequiredRoles: real.roles, apsRequiredPermissions: real.perms },
+      ctx
+    ).ok
+  })
+  const expected = P01_EXPECTED_VISIBLE[role] ?? []
+  const same =
+    actual.length === expected.length && expected.every((p) => actual.includes(p))
+  if (same) p01Pass++
+  else p01Fail++
+  p01Lines.push(
+    `  ${same ? '✅' : '❌'} ${role.padEnd(28)} 可见 ${String(actual.length).padStart(2)} 个` +
+      (same
+        ? `（${actual.map((p) => p.replace('/aps/', '')).join('、')}）`
+        : `\n       实际=${JSON.stringify(actual)}\n       期望=${JSON.stringify(expected)}`)
+  )
+}
+p01Lines.forEach((l) => console.log(l))
+console.log(`  P01 入口可见性：${p01Pass}/${p01Pass + p01Fail} 一致`)
+fail += p01Fail
+
+console.log('')
 console.log(`总组合数：${pass + fail}    ✅ 一致：${pass}    ❌ 不一致：${fail}`)
 process.exit(fail > 0 ? 1 : 0)

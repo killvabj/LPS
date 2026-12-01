@@ -182,9 +182,9 @@ public static class DemandStageTimingProjector
     public static string MapTimeStatus(bool? completionTimeCertain)
         => completionTimeCertain switch
         {
-            true  => DemandStageTimingTimeStatus.Certain,
+            true  => DemandStageTimingTimeStatus.Calculated,
             false => DemandStageTimingTimeStatus.Uncertain,
-            _     => DemandStageTimingTimeStatus.Unknown
+            _     => DemandStageTimingTimeStatus.Unavailable
         };
 
     /// <summary>

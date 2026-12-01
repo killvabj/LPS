@@ -1,4 +1,4 @@
-using Microsoft.Data.SqlClient;
+﻿using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Data;
@@ -664,6 +664,77 @@ OUTPUT INSERTED.Id, src.__i;";
         }
         finally
         {
+            ReleaseConnection(db);
+        }
+    }
+
+    /// <summary>
+    /// 执行事务操作（**指定隔离级别**）。
+    ///
+    /// <para>2026-11-30（E-02）：Run 级五类事实（日历/资源/资格）要求在**同一快照**内读完，
+    /// 默认 ReadCommitted/RCSI 只能保证语句级一致，跨多次查询仍可能看到不同版本 ⇒ 需要
+    /// <see cref="IsolationLevel.Snapshot"/>。APS_Production 已开启 `snapshot isolation`（实查 ON）。
+    /// 默认重载保持不变，零回归。</para>
+    /// </summary>
+    public async Task<T> ExecuteInTransactionAsync<T>(
+        Func<IDbConnection, IDbTransaction, Task<T>> operation,
+        IsolationLevel isolationLevel,
+        DatabaseId db = DatabaseId.APS)
+    {
+        var connection = await GetConnectionAsync(db);
+        IDbTransaction? transaction = null;
+        try
+        {
+            transaction = connection.BeginTransaction(isolationLevel);
+            var result = await operation(connection, transaction);
+            transaction.Commit();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "事务内操作失败 (db={Db}, Isolation={Isolation})，开始回滚", db, isolationLevel);
+            if (transaction is not null)
+            {
+                try
+                {
+                    transaction.Rollback();
+                }
+                catch (Exception rollbackEx)
+                {
+                    _logger?.LogError(rollbackEx,
+                        "事务回滚失败 (db={Db})：原始异常见上一条（本条的 message 不含真因）。已丢弃该连接。", db);
+                    DiscardConnection(db);
+                }
+            }
+            throw;
+        }
+        finally
+        {
+            transaction?.Dispose();
+
+            // ★ 2026-11-30（1号位 来件核实）：`BeginTransaction(IsolationLevel)` 会在会话上设置
+            //   `SET TRANSACTION ISOLATION LEVEL`；连接回收进池后若仍带 SNAPSHOT，后续查询一旦经
+            //   同义词/链接服务器访问远端对象，就会报「SNAPSHOT 不支持远程访问」——表现为
+            //   Pegging 装载阶段失败、整域 LPD=0。这里显式复位，避免污染池中连接。
+            if (isolationLevel != IsolationLevel.ReadCommitted && connection is SqlConnection sqlConn)
+            {
+                try
+                {
+                    if (sqlConn.State == ConnectionState.Open)
+                    {
+                        using var cmd = sqlConn.CreateCommand();
+                        cmd.CommandText = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;";
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                catch (Exception resetEx)
+                {
+                    _logger?.LogWarning(resetEx,
+                        "隔离级别复位失败 (db={Db})，将丢弃该连接，避免 SNAPSHOT 污染池", db);
+                    DiscardConnection(db);
+                }
+            }
+
             ReleaseConnection(db);
         }
     }

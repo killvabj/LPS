@@ -14,6 +14,28 @@
  * 设计要点：
  *   - 不修改后端（4 号位 硬约束），仅前端封装既有端点
  *   - 不动 mock（生产演示主要走真实后端；4 号位 UI 默认 VITE_USE_MOCK=false）
+ *
+ * 2026-11-24：修正权限码写法 + 补兜底端点前置条件（依据 4号位致3号位_函_业务范围清库…_v1.1_20261124.md R2 补录）
+ *   - ⚠️ 本文件两个端点的权限**都不是** `aps.resourcecalendar.view`（此前我方注释写错），
+ *     正确写法是 **`aps.resource_calendar.view`（下划线）**：
+ *     · `GET /api/governance/lookups/departments` ⇒ `aps.setup.view`（本文件头部已载）
+ *     · `GET /api/production-departments`      ⇒ `aps.resource_calendar.view`
+ *   - ⇒ **只持 `aps.auth.user.edit`（RBAC 维护）的账号，两个端点都会 403**
+ *     （本文件 listDepartments 失败返回 []、listProductionDepartmentsOrThrow 抛错
+ *      ⇒ 调用方 useScopeValueOptions 显「取不到」并禁建该维，fail-closed，不回落全量）。
+ *
+ * 2026-11-25：**本文件不再被范围维护页使用**（依据
+ *   APS_V1_3号位致4号位_清库脚本先解绑再删行_Q4解绑已做勘误_生产课端点权限裁甲候选改Scope字典_R2R3认收_回执_v1.0_20261124.md
+ *   §二 R2 裁甲：范围维护页「新建 Department 范围」候选改从 Scope 字典取）
+ *   ⇒ `useScopeValueOptions` 已改读 `GET /api/rbac/scopes?scopeType=Department`（挂 aps.auth.user.edit），
+ *   上面那两个端点在本页的 403 缺口**不再影响范围维护**。
+ *   本文件其余调用方不变：TaskSplitRuleConfig / Gantt / 上级工作日历 / OPM / 换型两页等。
+ *
+ * 2026-11-27：`listProductionDepartmentsOrThrow` 加**可选** `silent` 参数（依据
+ *   APS_V1_3号位致4号位5号位_P02订单页业务范围_裁丙行上执行部门列加服务端筛选不裁乙可见性收窄_OR1OR2OR3与边界备位_回执_v1.0_20261124.md §二 OR3 丙）
+ *   - 订单页「执行部门」筛选的候选源走本端点；该端点要 `aps.resource_calendar.view`，
+ *     无该权限的角色会 403 ⇒ 该页有兜底候选（行上已加载到的执行部门）⇒ 不必弹错误提示。
+ *   - ⚠️ 只加**可选**参数，**不改**其余调用方的默认行为（默认仍弹提示、仍抛错）。
  */
 
 import { apsHttp } from './http'
@@ -74,11 +96,18 @@ export const departmentLookupApi = {
    *  - 后端端点：GET /api/production-departments（5号位 ProductionDepartmentController）
    *  - 出参：{ id, deptCode, deptName, isActive }；dev 实测 288 行（无分页）
    *  - 用途：把「生产部门 Id」翻译成「部门名称」展示（如 OPM 工序列表的部门列）
-   *  - ⚠️ 权限：aps.resourcecalendar.view（资源日历域）⇒ 只持 aps.rule.* 的角色会 403
+   *  - ⚠️ 权限：aps.resource_calendar.view（资源日历域）⇒ 只持 aps.rule.* 的角色会 403
    *  - 严格版（失败抛错）：页面据此区分「取不到部门名」与「没有部门」
+   *  - `silent`：403（如角色无 `aps.resource_calendar.view`）时**不弹错误提示**，
+   *    供「取不到就退回本地兜底候选」的页面使用（2026-11-27 订单页执行部门筛选用）
    */
-  async listProductionDepartmentsOrThrow(): Promise<ProductionDepartmentItem[]> {
-    return apsHttp.get<ProductionDepartmentItem[]>({ url: '/api/production-departments' })
+  async listProductionDepartmentsOrThrow(opts?: {
+    silent?: boolean
+  }): Promise<ProductionDepartmentItem[]> {
+    return apsHttp.get<ProductionDepartmentItem[]>({
+      url: '/api/production-departments',
+      silent: opts?.silent
+    })
   },
 
   /**

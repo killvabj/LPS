@@ -14,6 +14,23 @@
  *  - R1 cleanupTestData：admin only，按命名规则清理 verify 残留
  *  - R4 batchDelete*：{ids}→{succeeded,failed}；权限=停用不解绑
  *  - 覆盖式 PUT（assignUserRoles/assignRolePermissions/assignRoleScopes）必传完整 id 数组
+ *
+ * 2026-11-23：新增 `listAllScopes`（自动翻页取全量范围策略）
+ *   （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_…_回执_v1.0_20261123.md Q6：
+ *    3号位 按主数据自动建档 296 条生产课 ⇒ 后端 pageSize 上限 200 单页取不全，
+ *    分配弹窗必须能列全真生产课）。
+ *
+ * 2026-11-25：新增 `listAllRoles`（自动翻页取全量角色）
+ *   缺陷实证：dev 库角色 49 个（自定义 42，其中新建 `aps.supervisor.teamlead` id=54），
+ *   用户页「分配角色」弹窗用 `listRoles({})` 不传分页 ⇒ 后端默认 pageSize=20 且 ORDER BY Id 升序
+ *   ⇒ 弹窗只拿到 id 1~20，**新建角色不在列表里（建了却分不出去）**。
+ *   与 `listAllScopes` 同一坑（后端 pageSize 上限 200，单页取不全 ⇒ 必须自动翻页）。
+ *
+ * 2026-11-25：`MOCK_SCOPES` 补 **Department 维**字典行（依据
+ *   APS_V1_3号位致4号位_清库脚本先解绑再删行_Q4解绑已做勘误_生产课端点权限裁甲候选改Scope字典_R2R3认收_回执_v1.0_20261124.md
+ *   §二 R2 裁甲：范围维护页「新建 Department 范围」候选改从 Scope 字典取）
+ *   ⇒ mock 模式下 Department 维**仍有候选可建**（此前 mock 字典无该维 ⇒ 切源后会变成「无候选 ⇒ 禁建」）。
+ *   ⚠️ `listAllScopes` 的 mock 分支**忽略入参**（直接返回 MOCK_SCOPES）⇒ 调用方按 scopeType 自行收窄。
  */
 
 import { apsHttp, APS_USE_MOCK, ApiError } from './http'
@@ -214,6 +231,29 @@ const MOCK_SCOPES: DataScopePolicyDto[] = [
     scopeValue: 'FAMILY_INJECTION',
     description: '注塑域',
     createdAt: fixedDate(365)
+  },
+  // 2026-11-25（3号位 11-24 回执 R2 裁甲）：补 Department 维 ——
+  //   「新建 Department 范围」的候选真源改为 Scope 字典，mock 字典没有该维 ⇒ 该维会「无候选 ⇒ 禁建」。
+  {
+    id: 5,
+    scopeType: 'Department',
+    scopeValue: 'BJ_ASSY_制造3课751HL',
+    description: 'BJ factory department auth (RBAC B)',
+    createdAt: fixedDate(365)
+  },
+  {
+    id: 6,
+    scopeType: 'Department',
+    scopeValue: 'BJ_ASSY_制造4课',
+    description: 'BJ factory department auth (RBAC B)',
+    createdAt: fixedDate(365)
+  },
+  {
+    id: 7,
+    scopeType: 'Department',
+    scopeValue: 'PMC_DEPT',
+    description: 'PMC 部门',
+    createdAt: fixedDate(365)
   }
 ]
 
@@ -335,6 +375,30 @@ export const rbacApi = {
     })
   },
 
+  /**
+   * 取全量角色（自动翻页）
+   *  2026-11-25：用户页「分配角色」弹窗原先用 `listRoles({})`（不传分页 ⇒ 后端默认 pageSize=20
+   *  且 ORDER BY Id 升序）⇒ **Id 较大的新建角色排在第 2/3 页，弹窗里根本选不到**
+   *  （角色管理页能看到、新建成功，但分给用户时列表里没有 ⇒ 建了却分不出去）。
+   *  与 `listAllScopes` 同一坑（后端 pageSize 上限 200，单页取不全 ⇒ 必须自动翻页）。
+   */
+  async listAllRoles(
+    params: Omit<ListRolesParams, 'page' | 'pageSize'> = {}
+  ): Promise<RoleSummaryDto[]> {
+    if (APS_USE_MOCK) return MOCK_ROLES.slice()
+    const all: RoleSummaryDto[] = []
+    let page = 1
+    for (;;) {
+      const r = await apsHttp.get<RbacPageResult<RoleSummaryDto>>({
+        url: `/api/rbac/roles${buildQuery({ ...params, page, pageSize: 200 } as Record<string, unknown>)}`
+      })
+      all.push(...r.items)
+      if (!r.items.length || all.length >= r.total) break
+      page += 1
+    }
+    return all
+  },
+
   async createRole(data: CreateRoleRequest): Promise<RoleSummaryDto> {
     if (APS_USE_MOCK) return rejectMockWrite('createRole')
     return apsHttp.post<RoleSummaryDto>({ url: '/api/rbac/roles', data })
@@ -399,6 +463,31 @@ export const rbacApi = {
     return apsHttp.get<RbacPageResult<DataScopePolicyDto>>({
       url: `/api/rbac/scopes${buildQuery(params as Record<string, unknown>)}`
     })
+  },
+
+  /**
+   * 业务范围策略**全量**（自动翻页）
+   *
+   * ⚠️ 后端 `GetScopes` 的 pageSize **硬上限 200**（Controller 注释：超限截断），
+   *   而 3号位 回执 Q6 的建档脚本要把 **296 条生产课**建成范围策略 ⇒ 单页取不全，
+   *   「分配业务范围」弹窗会漏掉大部分生产课（勾不到）。
+   * ⇒ 这里按 200/页翻到 total 取完（只改取数方式，不改接口契约）。
+   */
+  async listAllScopes(
+    params: Omit<ListScopesParams, 'page' | 'pageSize'> = {}
+  ): Promise<DataScopePolicyDto[]> {
+    if (APS_USE_MOCK) return MOCK_SCOPES.slice()
+    const all: DataScopePolicyDto[] = []
+    let page = 1
+    for (;;) {
+      const r = await apsHttp.get<RbacPageResult<DataScopePolicyDto>>({
+        url: `/api/rbac/scopes${buildQuery({ ...params, page, pageSize: 200 } as Record<string, unknown>)}`
+      })
+      all.push(...r.items)
+      if (!r.items.length || all.length >= r.total) break
+      page += 1
+    }
+    return all
   },
 
   async createScope(data: CreateDataScopePolicyRequest): Promise<DataScopePolicyDto> {

@@ -14,6 +14,28 @@
  *          与 types/schedule.ts 的 `ScheduleSummaryDto.delayedTasks`）
  *
  * mock 切换：VITE_USE_MOCK=true 时返回 fixture，否则走真实后端
+ *
+ * 2026-11-29：`getTasks` 补 `operationCodes`（逗号串）
+ *   （依据 5号位-2026-11-23-复函4号位-九函逐项裁决_下批可落十件.md §一.6：
+ *    「`/tasks` 补 `operationCodes`（逗号串，与 `stageCodes` 同形）；`total` 随过滤」）。
+ *
+ * 2026-11-29：`getGantt` 补 `departmentIds`（逗号串）＋`orderNo`（模糊）
+ *   （依据 5号位-2026-11-23-复函4号位-九函批十件落码候提交_键名逐字清单.md §一.9 键 #4：
+ *    「`gantt` 补 `departmentIds`（逗号）＋`orderNo`（模糊 EXISTS 不扇出）；
+ *      `totalTasks` 随过滤（三消费点同一 `GanttUserFilterTail` 文本）」）。
+ *   ⚠️ `departmentIds` 是**逗号串**（后端入参 `string` + `Split(',')`），与 `resourceIds` 的**重复键**
+ *      写法不同，两者不可互换（`ScheduleController.GetGantt` 显式拦截 `resourceIds[]`；departmentIds 只认逗号串）。
+ *   ⚠️ dev 2026-11-29 实测：`departmentIds=1083` ⇒ totalTasks 13729→163、返回行全部落在该部门 ⇒ 生效。
+ *   ⚠️ dev 2026-11-29 实测：`orderNo` 传**任务行自带的订单号**（O20569995）⇒ totalTasks=0（同窗基线 13729）
+ *      ⇒ 服务端谓词 `GanttUserFilterTail` 写成 `og.OrderNo LIKE '% ' + @GanttOrderNo + '%'`（多一个空格），
+ *      真实订单号里不含「空格+订单号」⇒ 该筛选**恒空**。属 5号位 后端谓词缺陷；前端按契约照传，
+ *      待 5号位 去掉 `'% '` 的空格后即生效。
+ *
+ * 2026-11-29：`getGantt` 的超时**按是否带订单号定位**分档（依据同上 §一.9 键 #4）
+ *   - 原先一律 30s（10-12 RC21「后端 gantt 卡死不再拖死前端」的保护）⇒ **带 `orderNo` 时会掐断请求**：
+ *     dev 实测（999642，7 天窗）无过滤 2.1s / 部门 1.0s / 订单号 8.2s / **部门＋订单号 44.8s**（都 200）。
+ *   - ⇒ 带 `orderNo` 时放宽到 120s（其余仍是 30s）⇒ 慢但正常的服务端响应能回到页面，
+ *     而不是被前端掐成「超时」。
  */
 
 import { apsHttp, APS_USE_MOCK } from './http'
@@ -68,6 +90,11 @@ export const scheduleApi = {
    *
    * 2026-10-29 第 1 步：`after`（上一页 `nextAfter` 原样回填）→ 发三元组
    * `afterResourceId` / `afterStartAt` / `afterTaskId`，三参成套才翻页。
+   *
+   * 2026-11-29：补 P04 H2 两个服务端定位参数
+   *  - `departmentIds`：**逗号串**（部门 Id 多值，与 `/tasks` 的 departmentIds 同谓词同口径）；
+   *  - `orderNo`：订单号模糊（后端 EXISTS 谓词，不扇出）。
+   * 两者都让 `totalTasks`（过滤口径总数）随之变化 ⇒ 页面的「共 N 条」是**过滤后**的数。
    */
   async getGantt(
     planVersionId: number,
@@ -75,6 +102,10 @@ export const scheduleApi = {
       from?: string
       to?: string
       resourceIds?: number[]
+      /** P04 H2：部门 Id 逗号串（服务端定位） */
+      departmentIds?: number[]
+      /** P04 H2：订单号（服务端定位，模糊） */
+      orderNo?: string
       limit?: number
       /** 上一页 nextAfter 原样回填；缺省 = 第一页 */
       after?: GanttCursor
@@ -92,6 +123,10 @@ export const scheduleApi = {
       if (window.to) params.append('to', window.to)
       if (window.limit) params.append('limit', String(window.limit))
       for (const id of window.resourceIds ?? []) params.append('resourceIds', String(id))
+      if (window.departmentIds?.length) {
+        params.append('departmentIds', window.departmentIds.join(','))
+      }
+      if (window.orderNo?.trim()) params.append('orderNo', window.orderNo.trim())
       if (window.after) {
         params.append('afterResourceId', String(window.after.resourceId))
         params.append('afterStartAt', window.after.plannedStartTime)
@@ -101,7 +136,13 @@ export const scheduleApi = {
     return apsHttp.get<GanttDataDto>({
       url: `/api/schedule/gantt/${planVersionId}`,
       params,
-      timeout: 30_000,
+      // 10-12 RC21：30s 超时保护，dev 后端 gantt/143 第二次卡死不再拖死前端
+      // ⚠️ 2026-11-29（P04 H2）：**带订单号定位时这个 30s 会掐断请求** ⇒ 单独放宽。
+      //   dev 实测（计划版本 999642，7 天窗）：
+      //     无过滤 2.1s / 部门过滤 1.0s / 订单号过滤 8.2s / **部门＋订单号 44.8s**（均 200）。
+      //   订单号是后端模糊谓词（EXISTS + 前导 % 通配）⇒ 扫得慢；45s > 30s ⇒ 请求被前端掐掉，
+      //   页面拿不到结果（用户看到「超时」而不是筛选后的甘特）⇒ 带 orderNo 时放宽到 120s。
+      timeout: window?.orderNo?.trim() ? 120_000 : 30_000,
       signal: window?.signal
     })
   },
@@ -216,7 +257,7 @@ export const scheduleApi = {
    *   ⇒ 这里的 from/to 必须传**与甘特体完全相同**的那一对，否则两个页面的行数会打架。
    * ⚠️ `resourceIds` 只认**重复键**（`resourceIds=1&resourceIds=2`）；
    *   `resourceIds[]` 后端真 400、逗号写法 422 ⇒ 前端只发重复键。
-   * ⚠️ `stageCodes` / `departmentIds` 是**逗号串**（后端自己 split），不是重复键。
+   * ⚠️ `stageCodes` / `departmentIds` / `operationCodes` 是**逗号串**（后端自己 split），不是重复键。
    * ⚠️ `hasWorkOrder` 是**工单号列过滤**三态（缺省=不过滤 / true=有工单号 / false=无工单号），
    *   **不是「无需 MES」分类**（权威分类标志位未建立）⇒ 调用方文案禁等同。
    * ⚠️ `sortBy` / `sortDir` 非法 ⇒ 后端真 400（参数即纪律）⇒ 这里先按白名单过滤再发。
@@ -233,6 +274,8 @@ export const scheduleApi = {
       resourceIds?: number[]
       /** 逗号分隔的阶段码 */
       stageCodes?: string[]
+      /** 逗号分隔的工序码（`Task.OperationCode`；5号位 2026-11-23 复函 §一.6 落码） */
+      operationCodes?: string[]
       /** 逗号分隔的部门 Id */
       departmentIds?: number[]
       /** 物料编码 / 物料名称 / 任务号 三路模糊 */
@@ -256,6 +299,7 @@ export const scheduleApi = {
     if (opts.to) params.append('to', opts.to)
     for (const id of opts.resourceIds ?? []) params.append('resourceIds', String(id))
     if (opts.stageCodes?.length) params.append('stageCodes', opts.stageCodes.join(','))
+    if (opts.operationCodes?.length) params.append('operationCodes', opts.operationCodes.join(','))
     if (opts.departmentIds?.length) params.append('departmentIds', opts.departmentIds.join(','))
     if (opts.keyword) params.append('keyword', opts.keyword)
     if (opts.status) params.append('status', opts.status)

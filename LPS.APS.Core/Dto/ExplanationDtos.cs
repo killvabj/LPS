@@ -125,6 +125,12 @@ public sealed class DemandReconciliationRowDto
     /// <summary>物料 Id（UNSCHEDULED_TASK 族 demand 未匹配时可 NULL）</summary>
     public int? MaterialId { get; init; }
 
+    /// <summary>物料编码/名称（R1 附带，11-30 4号位件）：MaterialId → Material LEFT JOIN 只读富化，
+    /// 不可关联=null 整键省略。**语义=需求侧物料**（实测 PV 999679：614/614 行 = 订单物料；
+    /// 与 PSA 行 MaterialId 语义不同——PSA 行 MaterialId 是**供给侧**物料，540/540 行 ≠ 订单物料）。</summary>
+    public string? MaterialCode { get; init; }
+    public string? MaterialName { get; init; }
+
     /// <summary>域标识（写侧 voucher.DomainKey）</summary>
     public string? DomainKey { get; init; }
 

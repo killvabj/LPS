@@ -22,60 +22,74 @@ public class PeggingTraceRepository : IPeggingTraceRepository
     // （同订单页 KPI 三桶单源、人工ETA 桶常量的同型纪律）。
     // 核心筛选沿用 10-19 既定语义：commitmentStatus=UNKNOWN 特判 IS NULL（与汇总 ISNULL 同口径）、
     // orderNo 依赖 RootOrderNo/CurrentOrderNo（dev 全 NULL，写入侧归 2号位，筛选用 rootOrderId）。
+    // 11-30 P07 件后：列一律 **p. 限定**（列表/按单两路新增 [Order]、CrossFactoryEdge 两个 LEFT JOIN，
+    // 不限定会与 [Order].Id/MaterialCode/OrderType 撞名）。
     private const string TraceWhereCore = @"
-WHERE PlanVersionId = @PlanVersionId
-    AND (@MaterialCode IS NULL OR MaterialCode LIKE '%' + @MaterialCode + '%')
-    AND (@SupplyType IS NULL OR SupplyType = @SupplyType)
+WHERE p.PlanVersionId = @PlanVersionId
+    AND (@MaterialCode IS NULL OR p.MaterialCode LIKE '%' + @MaterialCode + '%')
+    AND (@SupplyType IS NULL OR p.SupplyType = @SupplyType)
     AND (@CommitmentStatus IS NULL
-         OR (@CommitmentStatus = 'UNKNOWN' AND CommitmentStatus IS NULL)
-         OR CommitmentStatus = @CommitmentStatus)
-    AND (@OrderNo IS NULL OR RootOrderNo LIKE '%' + @OrderNo + '%' OR CurrentOrderNo LIKE '%' + @OrderNo + '%')
-    AND (@RootOrderId IS NULL OR RootOrderId = @RootOrderId)
-    AND (@SupplyDocumentNo IS NULL OR SupplyDocumentNo LIKE '%' + @SupplyDocumentNo + '%')
+         OR (@CommitmentStatus = 'UNKNOWN' AND p.CommitmentStatus IS NULL)
+         OR p.CommitmentStatus = @CommitmentStatus)
+    AND (@OrderNo IS NULL OR p.RootOrderNo LIKE '%' + @OrderNo + '%' OR p.CurrentOrderNo LIKE '%' + @OrderNo + '%')
+    AND (@RootOrderId IS NULL OR p.RootOrderId = @RootOrderId)
+    AND (@SupplyDocumentNo IS NULL OR p.SupplyDocumentNo LIKE '%' + @SupplyDocumentNo + '%')
     -- P07 H1/H3（11-23 4号位件）：工厂双侧独立参数（语义不同不合并；合并判据待 0 裁）＋来源单据类型。
-    -- ⚠supplyDocumentType 列实库全 NULL（6,067,270/6,067,270）⇒ 谓词合法、现值域任何取值实测空；数据缺口归 0 分派 2号位。
+    -- ⚠supplyDocumentType 列实库全 NULL（**3,290,383/3,290,383**，11-30 复测）⇒ 谓词合法、现值域任何取值实测空；数据缺口归 0 分派 2号位。
     -- Dapper 列表纪律：Has 标志＋IN，禁 `@X IS NULL OR IN @X`（SQL 4145 教训）。
-    AND (@HasDemandFactories = 0 OR DemandFactoryCode IN @DemandFactoryCodes)
-    AND (@HasSupplyFactories = 0 OR SupplyFactoryCode IN @SupplyFactoryCodes)
-    AND (@HasDocTypes = 0 OR SupplyDocumentType IN @SupplyDocumentTypes)";
+    AND (@HasDemandFactories = 0 OR p.DemandFactoryCode IN @DemandFactoryCodes)
+    AND (@HasSupplyFactories = 0 OR p.SupplyFactoryCode IN @SupplyFactoryCodes)
+    AND (@HasDocTypes = 0 OR p.SupplyDocumentType IN @SupplyDocumentTypes)";
 
     /// <summary>数据范围谓词（DemandFactoryCode，31-0 Q2 裁决；空集 fail-closed 由调用方前置处理）。</summary>
     private const string TraceScopePredicate = @"
-    AND (@HasFactories = 0 OR DemandFactoryCode IN @AllowedFactories)";
+    AND (@HasFactories = 0 OR p.DemandFactoryCode IN @AllowedFactories)";
+
+    // 11-30（P07 件）：两个**只读富化** LEFT JOIN（都不是新事实，只是把已有键翻成可读身份）：
+    //  ① [Order] 按 RootOrderId=Id ⇒ `RootInstructionNo`＝MTS_InstructionNo（PI Position 两侧互认的**数值**键，
+    //    实测 PV 999679 覆盖 540/540 行、其中 PI 类 524/524 行在 Position 快照内）；
+    //  ② APS_BOM_CROSS_FACTORY_EDGE_RAW 按 CrossFactoryEdgeId=Id ⇒ SH 的**源/目标厂**（实测 join 100%：999634 84,877/84,877）。
+    private const string TraceFromJoins = @"
+FROM PeggingSupplyAllocation p
+LEFT JOIN [Order] o ON o.Id = p.RootOrderId AND o.PlanVersionId = p.PlanVersionId
+LEFT JOIN APS_BOM_CROSS_FACTORY_EDGE_RAW r ON r.Id = p.CrossFactoryEdgeId";
 
     private const string TraceSelectCols = @"
 SELECT
-    Id,
-    PlanVersionId,
-    ScheduleRunId,
-    AllocationSequence,
-    RootOrderId,
-    RootOrderNo,
-    CurrentOrderId,
-    CurrentOrderNo,
-    OrderType,
-    MaterialCode,
-    MaterialId,
-    DemandFactoryCode,
-    DemandStageCode,
-    DemandQty,
-    AllocatedQty,
-    SupplyType,
-    SupplyFactoryCode,
-    SupplyWarehouseCode,
-    ERPProperty,
-    SupplyDocumentType,
-    SupplyDocumentNo,
-    SupplyMode,
-    CrossFactoryEdgeId,
-    TransportLeadTimeHours,
-    ETA,
-    KnownAvailableTime,
-    CommitmentStatus,
-    AttachStageCode,
-    CompletedStageCode,
-    NextRequiredStageCode,
-    CreatedAt";
+    p.Id,
+    p.PlanVersionId,
+    p.ScheduleRunId,
+    p.AllocationSequence,
+    p.RootOrderId,
+    p.RootOrderNo,
+    o.MTS_InstructionNo AS RootInstructionNo,
+    p.CurrentOrderId,
+    p.CurrentOrderNo,
+    p.OrderType,
+    p.MaterialCode,
+    p.MaterialId,
+    p.DemandFactoryCode,
+    p.DemandStageCode,
+    p.DemandQty,
+    p.AllocatedQty,
+    p.SupplyType,
+    p.SupplyFactoryCode,
+    p.SupplyWarehouseCode,
+    p.ERPProperty,
+    p.SupplyDocumentType,
+    p.SupplyDocumentNo,
+    p.SupplyMode,
+    p.CrossFactoryEdgeId,
+    r.FromFactoryCode AS CrossFactorySourceFactoryCode,
+    r.ToFactoryCode AS CrossFactoryTargetFactoryCode,
+    p.TransportLeadTimeHours,
+    p.ETA,
+    p.KnownAvailableTime,
+    p.CommitmentStatus,
+    p.AttachStageCode,
+    p.CompletedStageCode,
+    p.NextRequiredStageCode,
+    p.CreatedAt";
 
     public async Task<List<PeggingTraceDto>> QueryAsync(
         int planVersionId,
@@ -101,9 +115,8 @@ SELECT
         var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
         var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
 
-        var sql = TraceSelectCols + @"
-FROM PeggingSupplyAllocation" + TraceWhereCore + TraceScopePredicate + @"
-ORDER BY AllocationSequence
+        var sql = TraceSelectCols + TraceFromJoins + TraceWhereCore + TraceScopePredicate + @"
+ORDER BY p.AllocationSequence
 OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
         var parameters = new
@@ -159,7 +172,8 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
         var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
         var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
 
-        var sql = "SELECT COUNT(*) FROM PeggingSupplyAllocation" + TraceWhereCore + TraceScopePredicate;
+        // count 无 JOIN（列已 p. 限定 ⇒ 只需给基表加别名即可，与列表同一 WHERE 文本）
+        var sql = "SELECT COUNT(*) FROM PeggingSupplyAllocation p" + TraceWhereCore + TraceScopePredicate;
 
         var parameters = new
         {
@@ -184,6 +198,96 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
     }
 
+    // ── P07-R4（11-30 4号位件）：**未闭合结果读面**（`APS_UnresolvedCrossFactorySupplyResult`，只读） ──
+    // 稿第 235 行要求「非正式、非承诺结果…作为辅助说明/未闭合结果**显示**，不伪装成正式 Supply/Allocation/PI/SH 单据」；
+    // 该表 22 列（含 UnresolvedCategory/RequiredQty/LegallyAllocatedQty/UnresolvedQty/EvidenceBasisCode/
+    // ActualSHOrderNo/ActualProductionInstructionNo/CommitmentStatus/NeedByTime），实测 7 PV 共 2,165 行、
+    // 分类唯一值 SH_MISSING、承诺性 NOT_COMMITTED；本节按**独立读面**投影，绝不并入 PSA 主列表。
+    private const string UnresolvedWhere = @"
+WHERE u.PlanVersionId = @PlanVersionId
+    AND (@MaterialCode IS NULL OR u.MaterialCode LIKE '%' + @MaterialCode + '%')
+    AND (@Category IS NULL OR u.UnresolvedCategory = @Category)
+    AND (@HasFactories = 0 OR tf.Code IN @AllowedFactories)";
+
+    private const string UnresolvedSelectCols = @"
+SELECT
+    u.Id, u.PlanVersionId, u.ScheduleRunId, u.RootOrderId,
+    o.OrderNo                AS RootOrderNo,
+    u.RootDemandKey, u.MaterialId, u.MaterialCode, u.DomainKey,
+    sf.Code                  AS SourceFactoryCode,
+    tf.Code                  AS TargetFactoryCode,
+    u.NeedByTime, u.RequiredQty, u.LegallyAllocatedQty, u.UnresolvedQty,
+    u.UnresolvedCategory, u.ActualSHOrderNo, u.ActualProductionInstructionNo,
+    u.EvidenceBasisCode, u.IssueRemark, u.CommitmentStatus, u.CreatedAt
+FROM APS_UnresolvedCrossFactorySupplyResult u
+LEFT JOIN Factory sf ON sf.Id = u.SourceFactoryId
+LEFT JOIN Factory tf ON tf.Id = u.TargetFactoryId
+LEFT JOIN [Order] o ON o.Id = u.RootOrderId AND o.PlanVersionId = u.PlanVersionId";
+
+    /// <summary>未闭合结果列表（与 <see cref="CountUnresolvedAsync"/> 同一 UnresolvedWhere 单源）。</summary>
+    public async Task<List<UnresolvedSupplyResultDto>> QueryUnresolvedAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? category = null,
+        int skip = 0,
+        int take = 100,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return new List<UnresolvedSupplyResultDto>();
+        var hasFactories = allowedFactories is { Count: > 0 };
+
+        var sql = UnresolvedSelectCols + UnresolvedWhere + @"
+ORDER BY u.Id
+OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
+
+        var results = await _connectionManager.QueryAsync<UnresolvedSupplyResultDto>(
+            sql,
+            new
+            {
+                PlanVersionId = planVersionId,
+                MaterialCode = materialCode,
+                Category = category,
+                HasFactories = hasFactories,
+                AllowedFactories = allowedFactories,
+                Skip = skip,
+                Take = take
+            },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+
+        return results.ToList();
+    }
+
+    /// <summary>未闭合结果计数（与列表同一 UnresolvedWhere；空范围集 fail-closed=0）。</summary>
+    public async Task<int> CountUnresolvedAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? category = null,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return 0;
+        var hasFactories = allowedFactories is { Count: > 0 };
+
+        var sql = @"SELECT COUNT(*)
+FROM APS_UnresolvedCrossFactorySupplyResult u
+LEFT JOIN Factory tf ON tf.Id = u.TargetFactoryId" + UnresolvedWhere;
+
+        return await _connectionManager.QueryFirstOrDefaultAsync<int>(
+            sql,
+            new
+            {
+                PlanVersionId = planVersionId,
+                MaterialCode = materialCode,
+                Category = category,
+                HasFactories = hasFactories,
+                AllowedFactories = allowedFactories
+            },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+    }
+
     /// <summary>
     /// 按订单查询Pegging分配。
     /// 11-14：补数据范围谓词（同列表同一 TraceScopePredicate）——此前本查询**完全不过 Scope**，
@@ -199,11 +303,10 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             return new List<PeggingTraceDto>();
         var hasFactories = allowedFactories is { Count: > 0 };
 
-        var sql = TraceSelectCols + @"
-FROM PeggingSupplyAllocation
-WHERE PlanVersionId = @PlanVersionId
-    AND (RootOrderId = @OrderId OR CurrentOrderId = @OrderId)" + TraceScopePredicate + @"
-ORDER BY AllocationSequence";
+        var sql = TraceSelectCols + TraceFromJoins + @"
+WHERE p.PlanVersionId = @PlanVersionId
+    AND (p.RootOrderId = @OrderId OR p.CurrentOrderId = @OrderId)" + TraceScopePredicate + @"
+ORDER BY p.AllocationSequence";
 
         var parameters = new
         {
@@ -239,8 +342,8 @@ ORDER BY AllocationSequence";
         // 总数统计
         var totalSql = @"
 SELECT COUNT(*) AS TotalAllocations
-FROM PeggingSupplyAllocation
-WHERE PlanVersionId = @PlanVersionId" + TraceScopePredicate;
+FROM PeggingSupplyAllocation p
+WHERE p.PlanVersionId = @PlanVersionId" + TraceScopePredicate;
 
         var total = (await _connectionManager.QueryAsync<int>(
             totalSql, summaryParams, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
@@ -249,12 +352,12 @@ WHERE PlanVersionId = @PlanVersionId" + TraceScopePredicate;
         // SupplyType统计
         var supplyTypeSql = @"
 SELECT
-    SupplyType,
+    p.SupplyType,
     COUNT(*) AS Count,
-    SUM(AllocatedQty) AS TotalAllocatedQty
-FROM PeggingSupplyAllocation
-WHERE PlanVersionId = @PlanVersionId" + TraceScopePredicate + @"
-GROUP BY SupplyType
+    SUM(p.AllocatedQty) AS TotalAllocatedQty
+FROM PeggingSupplyAllocation p
+WHERE p.PlanVersionId = @PlanVersionId" + TraceScopePredicate + @"
+GROUP BY p.SupplyType
 ORDER BY COUNT(*) DESC";
 
         var supplyTypeCounts = (await _connectionManager.QueryAsync<SupplyTypeCountDto>(
@@ -264,12 +367,12 @@ ORDER BY COUNT(*) DESC";
         // CommitmentStatus统计
         var commitmentSql = @"
 SELECT
-    ISNULL(CommitmentStatus, 'UNKNOWN') AS CommitmentStatus,
+    ISNULL(p.CommitmentStatus, 'UNKNOWN') AS CommitmentStatus,
     COUNT(*) AS Count,
-    SUM(AllocatedQty) AS TotalAllocatedQty
-FROM PeggingSupplyAllocation
-WHERE PlanVersionId = @PlanVersionId" + TraceScopePredicate + @"
-GROUP BY CommitmentStatus
+    SUM(p.AllocatedQty) AS TotalAllocatedQty
+FROM PeggingSupplyAllocation p
+WHERE p.PlanVersionId = @PlanVersionId" + TraceScopePredicate + @"
+GROUP BY p.CommitmentStatus
 ORDER BY COUNT(*) DESC";
 
         var commitmentCounts = (await _connectionManager.QueryAsync<CommitmentStatusCountDto>(

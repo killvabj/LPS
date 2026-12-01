@@ -165,6 +165,63 @@ public class FrontendContractGuardTests
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.ResourceLoadExecDeptDto), "DepartmentCode"));
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.ResourceLoadExecDeptDto), "DepartmentName"));
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderListItemDto), "ExecDepartmentCodes"));
+        // R3（11-29）：facets 增 订单类型 / 仓库类型 两维。
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderFacetsDto), "OrderTypes"));
+        // 11-29 六项批：树节点单据号原值 + 三段总数键。
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeNodeDto), "InstructionNo"));
+        // 11-30 结构收口：树头交付结论四键（同名同义）+ Stage 计划行键。
+        foreach (var k in new[] { "PlannedCompletionTime", "DelayHours", "RiskLevel", "PrimaryReasonCode" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), k));
+        }
+        foreach (var k in new[] { "StageCode", "ProductionDepartmentId", "ProductionDepartmentName",
+                                  "InstructionNos", "PlannedStart", "PlannedEnd", "ScheduleStatus", "TaskCount",
+                                  // R2/R3（11-30 4号位件）：完整工艺链（未排 Stage 出行）＋Demand 键多值＋两处来源键
+                                  "StageSource", "DepartmentSource", "DemandKeys" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.StagePlanRowDto), k));
+        }
+        foreach (var k in new[] { "NodesTotal", "EdgesTotal", "DemandsTotal" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), k));
+        }
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderFacetsDto), "WarehouseCategories"));
+        // Owner 11-29：仓库类型分类四键 + KPI 分区响应键。
+        foreach (var k in new[] { "WarehouseCode", "ErpProperty", "WarehouseRole", "WarehouseCategory" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderListItemDto), k));
+        }
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.DeliveryKpiRowDto), "WarehouseCategory"));
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.DeliveryKpiResultDto), "PartitionBy"));
+        // P02 R1/R4（11-29 4号位件）：行级品名 + 摘要三组键面。
+        foreach (var k in new[] { "MaterialName", "SupplyGapCount", "SupplyGapQty", "StageCount", "ScheduledStageCount", "UnscheduledStageCount" })
+        {
+            Assert.NotNull(LPS.APS.Tests.Position5.Contracts.FrontendContractGuardTests.Prop(typeof(LPS.APS.Core.Dto.OrderListItemDto), k));
+        }
+        // R1 附带（11-30 4号位件）：对账行可显示物料（不显示内部 Id）——只读富化两键。
+        foreach (var k in new[] { "MaterialCode", "MaterialName" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.DemandReconciliationRowDto), k));
+        }
+        // R8（11-30 v1.1）：树分组三件套 + 分组回显 + 节点物料大类（页面按 WIP/成品分组不需二次取数）。
+        foreach (var k in new[] { "GroupKey", "Total", "Loaded", "HasMore" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeNodeGroupDto), k));
+        }
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), "NodeGroupBy"));
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), "NodeGroups"));
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeNodeDto), "MaterialType"));
+        // P07（11-30 4号位件）：PI Position 互认键 + 跨厂源/目标厂 + 未闭合结果独立读面键。
+        foreach (var k in new[] { "RootInstructionNo", "CrossFactorySourceFactoryCode", "CrossFactoryTargetFactoryCode" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingTraceDto), k));
+        }
+        foreach (var k in new[] { "RootDemandKey", "SourceFactoryCode", "TargetFactoryCode", "NeedByTime",
+                                  "RequiredQty", "LegallyAllocatedQty", "UnresolvedQty", "UnresolvedCategory",
+                                  "ActualSHOrderNo", "ActualProductionInstructionNo", "CommitmentStatus" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.UnresolvedSupplyResultDto), k));
+        }
     }
 
     [Fact]

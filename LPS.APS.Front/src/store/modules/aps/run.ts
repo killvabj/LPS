@@ -15,6 +15,15 @@
  *  - 删除 MES 全部状态（资格样本 / 下发 / 回执）：后端无资格查询端点，
  *    `POST /api/mes/dispatch` 只认 `factoryCode` 且是登记 stub，冻结 §十 要求的
  *    4号位 → 5号位 → 2号位 链路前端也接不上
+ *
+ * 2026-11-21：`triggerSourceLabel`（触发来源翻中文）由 Run.vue 提到本模块
+ *  （依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P01 逐页核对）：
+ *  P01 首页块① 也要显示「触发来源」，两处共用一份词表 ⇒ 避免同一后端码在两页译法不同。
+ *
+ * 2026-11-23（依据 3号位 2026-11-20《P01-P13收口v0.2回执 H1-H10》H3）：
+ *  `recoverFailedRun(payload)` 只向 `runApi` 传 `{ originalRunId }`（端点零请求体）；
+ *  `domainKeys` 仅供**本地**范围断言 + `validate-domain-keys` 预校验，**不随恢复请求发送**；
+ *  去掉 `reason/actor`（后端不消费，避免"写入审计"假承诺）。
  */
 
 import { defineStore } from 'pinia'
@@ -57,6 +66,25 @@ export const RUN_TYPE_LABEL: Record<RunType, string> = {
   LOCAL_RESCHEDULE: '局部重排',
   SIMULATION: '仿真运行',
   INSERT_ORDER_WHATIF: '插单 WhatIf'
+}
+
+/**
+ * 触发来源：内部码翻中文（2026-11-21 由 Run.vue 提到本模块 —— P01 首页与 P10 共用一份词表）
+ * 后端 `ScheduleRunGovDto.TriggeredBy` 声明域：'Hangfire' / UserId / 'API' / 'Agent'
+ * ⇒ 除三个固定码外，其余取值都是**触发人标识**（自由文本，如 admin / 用户名 / 备注）。
+ */
+export const TRIGGER_SOURCE_LABEL: Record<string, string> = {
+  Hangfire: '系统定时触发',
+  API: '接口触发',
+  Agent: '智能体触发'
+}
+
+export function triggerSourceLabel(raw?: string | null): string {
+  const v = (raw ?? '').trim()
+  if (!v) return '—'
+  if (TRIGGER_SOURCE_LABEL[v]) return TRIGGER_SOURCE_LABEL[v]
+  if (v === 'UserId' || v.startsWith('UserId')) return '人工触发'
+  return `人工触发（${v}）`
 }
 
 /** 单个数据面的失败信息（页面按块提示，而不是整页报错） */
@@ -398,9 +426,8 @@ export const useRunStore = defineStore('aps.run', () => {
    */
   async function recoverFailedRun(payload: {
     originalRunId: number
+    /** 仅用于**前端本地**范围断言与 `validate-domain-keys` 预校验；不随恢复请求发送（3号位 H3：零请求体） */
     domainKeys: DomainKey[]
-    reason: string
-    actor: string
   }): Promise<RecoverFailedRunResult> {
     // P1-15：业务范围断言（防止"指定 Domain 确认人恢复其它 Domain"—— §二十五.7）
     for (const dk of payload.domainKeys) {
@@ -424,7 +451,8 @@ export const useRunStore = defineStore('aps.run', () => {
     recovering.value = true
     error.value = null
     try {
-      lastRecover.value = await runApi.recoverFailedRun(payload)
+      // 3号位 2026-11-20 H3：recover 零请求体（受影响域由后端按 ExpectedDomainKeysJson 继承）
+      lastRecover.value = await runApi.recoverFailedRun({ originalRunId: payload.originalRunId })
       // U19 验收：刷新后原 Run 仍 FAILED + 新 Run 出现在列表
       await load()
       return lastRecover.value

@@ -115,7 +115,7 @@
         <member name="M:LPS.APS.Web.Controllers.BusinessFactIssueController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.BusinessFactIssueController.QueryAll(System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.BusinessFactIssueController.QueryAll(System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32,System.Int32,System.Threading.CancellationToken)">
              <summary>
              聚合查询所有ODS/复杂事实Issues
             
@@ -258,7 +258,7 @@
              - 数据来源：1号位产出，2号位落盘
              </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ExplanationController.Query(System.Int32,System.String,System.Nullable{System.Int64},System.Nullable{System.Int64},System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ExplanationController.Query(System.Int32,System.String,System.Nullable{System.Int64},System.Nullable{System.Int64},System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询Explanation列表
             </summary>
@@ -574,7 +574,7 @@
         </member>
         <member name="M:LPS.APS.Web.Controllers.GovernanceController.RecoverFailedRun(System.Int32,System.Threading.CancellationToken)">
             <summary>FAILED 恢复（P0-08：为 FAILED ScheduleRun 新建一条 RUNNING 重跑，继承基线；旧记录不动）</summary>
-            <remarks>开发者：3号位</remarks>
+            <remarks>开发者：3号位。鉴权：0号位 2026-11-21 G-01 — FAILED FULL 恢复属治理/整 Domain 重跑，挂 aps.admin.run（仅系统管理员）；普通白天候选/局部重排仍走 aps.plan.run，不因本次改码受损。</remarks>
         </member>
         <member name="M:LPS.APS.Web.Controllers.GovernanceController.CreateCandidateRun(LPS.APS.Web.Controllers.CreateCandidateRunRequest,System.Threading.CancellationToken)">
             <summary>白天候选运行创建（B-1：0号位 2026-08-29 裁决3——4号位 → 3号位 入口；冻结 RunType×Purpose×策略版本，交 2号位 主流程执行收口）</summary>
@@ -859,7 +859,7 @@
         <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效时返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetStatus(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetStatus(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             P11 状态查询列表（**B6，11-17；Q-d 裁读面=5号位**）：`GET /api/mes/status?planVersionId=…`——
             一行=一个 Stage 执行批（TaskNo）。**三层状态分列互不冒充**：
@@ -902,10 +902,10 @@
              - 不重算Pegging，不修改订单状态
              </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetCurrentUserId">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.ParseCsv(System.String)">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.QueryOrders(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.Int32,System.Int32,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.QueryOrders(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.Int32,System.Int32,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询订单列表
             </summary>
@@ -915,7 +915,7 @@
             查询订单详情（含Pegging承接+生产计划）
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetOrderTree(System.Int64,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetOrderTree(System.Int64,System.Int32,System.String,System.Threading.CancellationToken)">
             <summary>
             订单完整树（**B3/B4，11-17**）：`GET /api/order-query/{orderId}/tree?planVersionId=…`——
             P02 行展开与 P03 独立深链**共用本端点**（同一树同一数据同一 PV，v0.2 §5 禁第二套）。
@@ -928,13 +928,25 @@
             越权/不存在分态：<c>scopeDenied=true</c>（域外/工厂外，403 语义走信封位不吞 404）vs <c>found=false</c>。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetSummary(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetOrderPool(System.Int32,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            P09 选单池（**C2，11-18**）：`GET /api/order-query/pool?planVersionId=&amp;participation=&amp;keyword=&amp;orderType=&amp;pageIndex=&amp;pageSize=`——
+            判据=v0.2 §P09 原文「当前真实 FULL/ACTIVE＋合法根订单参与关系」的具体化：<b>participation</b>=
+            `all`（缺省）/`scheduled`（在当前 ACTIVE PV 装载集=老订单，场景5/6 候选）/`fresh`（在 Order_Canonical、不在 PV=新订单，场景1/2 候选）。
+            **禁 CreatedAt/单号前缀猜新老**（v0.2 点名禁令）——本端点即服务端可证判据，前端不再自算。
+            新单归属估算链=物料→族→域（FACTORY_FAMILY 域叠厂码；999473 实测 PV 载体 10,247 行 100% 同族反证）；
+            `freshScopeBasis` 位常驻（Q10 契约化后更新）。行含 `participation/hasPlanningTasks/scheduledTime`
+            （装载时刻≠承诺/首次关注时刻，D05-08 注记）；新单行 `orderId=null`（身份=OrderNo，canonical 严格一行/单号 D05-12）。
+            PV 非 ACTIVE⇒注记位 `noActiveNote`（选单以 ACTIVE 为参照）；域越权=`scopeDenied`。场景10 整域重排不走选单（本端点与之无关）。
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetSummary(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
             <summary>
             查询订单汇总 KPI（供 Order.vue 顶部；R3，11-12 4号位件：**接受与列表同名同义的全部筛选参数**，
             谓词与列表类级单源 ⇒ KPI 与列表 total 同口径；**不传筛选=与旧行为逐字一致**，总览页共用不受影响）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetDeliveryKpi(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetDeliveryKpi(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
             <summary>
             P02 交付 KPI（**B2，11-17；0号位 Q-c 裁后读模型**）：`GET /api/order-query/delivery-kpi?planVersionId=…`——
             与列表/summary **同名同义全部筛选参数**（统计随筛选走、点卡筛回同一集合）＋同 Scope 越权校验（403 同规）。
@@ -945,7 +957,7 @@
             FG/WIP 分区当前缺源（`fgWipDimensionAvailable=false`）、目标值 `targetPercent=null`（待 3号位 合同核对）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetFacets(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetFacets(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
             <summary>
             订单口径可选值+条数（R4，11-12 新增）：`GET /api/order-query/facets?planVersionId=…`，
             与列表同筛选参数（不含排序）+同范围收窄；六维各 {value,count} 按 count 降序截 200。
@@ -1011,14 +1023,14 @@
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询Pegging分配列表。
             commitmentStatus 支持 'UNKNOWN'（=未标注，匹配 NULL，与汇总同口径）；
             ⚠️ orderNo 依赖 RootOrderNo/CurrentOrderNo——dev 现全 NULL（写入侧归 2号位），实际筛选用 <c>rootOrderId</c>（100% 非空）。
             </summary>
         </member>
-        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)" -->
+        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)" -->
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryByOrder(System.Int64,System.Int32,System.Threading.CancellationToken)">
             <summary>
             按订单查询Pegging分配（11-14：补数据范围收窄，同列表单源——此前按 orderId 可绕 Scope）。
@@ -1422,7 +1434,7 @@
             ② 响应头 `X-Total-Count`=同 WHERE 全量条数（TOP take 截断显式化；不改变响应体结构）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetGantt(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.Nullable{System.Int32},System.Nullable{System.Int32},System.Nullable{System.DateTime},System.Nullable{System.Int64},System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetGantt(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.String,System.String,System.Nullable{System.Int32},System.Nullable{System.Int32},System.Nullable{System.DateTime},System.Nullable{System.Int64},System.Threading.CancellationToken)">
             <summary>
             获取指定计划版本的甘特图数据（资源行 + 任务条；越权返回空且 ScopeDenied=true）。
             冻结 05:1013「Gantt按时间窗/资源加载」：支持可选 from / to / resourceIds。
@@ -1446,7 +1458,7 @@
             <c>resourceIds</c> 与明细体同款拦截：只认重复键，<c>resourceIds[]</c> 真 400。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ScheduleController.QueryTasks(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.String,System.String,System.String,System.String,System.Nullable{System.Boolean},System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ScheduleController.QueryTasks(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Boolean},System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             P05 任务清单（11-16 矩阵 A4，5号位）：<c>GET /api/schedule/tasks/{planVersionId}</c>——
             一行=一个真实 <c>Task.Id</c>（不按 TaskNo 折叠）；<c>total</c>=服务端全量命中、<c>items</c>=本页已加载，两数分开。
@@ -1766,7 +1778,13 @@
             <summary>用户工号</summary>
         </member>
         <member name="P:LPS.APS.Web.Dto.Auth.UserInfoDto.UserName">
-            <summary>用户姓名</summary>
+            <summary>用户姓名（显示名 DisplayName；R1 起改读 DB 真值而非 JWT claim，改资料后立即生效）</summary>
+        </member>
+        <member name="P:LPS.APS.Web.Dto.Auth.UserInfoDto.Email">
+            <summary>邮箱（可空；库里为空返回 null，前端按「未提供」显示）</summary>
+        </member>
+        <member name="P:LPS.APS.Web.Dto.Auth.UserInfoDto.PhoneNumber">
+            <summary>手机号（可空；库里为空返回 null，前端按「未提供」显示）</summary>
         </member>
         <member name="P:LPS.APS.Web.Dto.Auth.UserInfoDto.Roles">
             <summary>角色列表</summary>
@@ -1858,6 +1876,23 @@
             堆栈已由 <c>LogError</c> 完整落日志，响应体带栈帧仅利于排查、无功能价值（4号位 10-17 报障，
             Owner 2026-10-19 裁定本文件 5号位 可改后恢复 10-17 曾被回滚的同一收紧）。
             </summary>
+        </member>
+        <member name="T:LPS.APS.Web.Hosting.AppStartupVersionLogger">
+             <summary>
+             **启动版本留痕（A28，2026-11-23 2号位自定）**：进程启动时把「程序集版本＋启动时刻＋主机」
+             写一行 `APS_ETL_Log`，使后续「本 Run 当时跑的是哪一版代码」可自证。
+            
+             <para><b>为什么需要</b>：**Run 的创建时间不等于执行时间**（探针/手工入口可在任意时刻起跑），
+             因此「Run 建于何时」推不出「当时跑的是哪一版」；而程序集 `AssemblyInformationalVersion`
+             里嵌的是 **git 提交哈希**，与 SVN 修订号无逐提交映射，部署/启动也无版本日志。
+             结果是任何历史 Run 都只能标 `PROCESS_REV_UNVERIFIED`（既不能证明也不能排除某版本）。</para>
+            
+             <para><b>写什么</b>：`BatchNo='APP_START'`、`Step='AppStartup'`、`Status='SUCCESS'`，
+             `Message` 内含「InformationalVersion / AssemblyVersion / 主机名 / 进程启动时刻(UTC+本地)」。
+             只用既有表，不新增列、不新增枚举。</para>
+            
+             <para><b>失败策略</b>：DB 不可用等异常**只记日志、不影响宿主启动**（调用方已 try/catch）。</para>
+             </summary>
         </member>
         <member name="T:Program">
             <summary>

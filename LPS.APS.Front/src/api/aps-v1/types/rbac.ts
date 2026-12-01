@@ -9,6 +9,14 @@
  *  - 后端 C# record PascalCase → JSON camelCase 绑定（如 UserName → userName）
  *  - 枚举值保留后端原值字符串（不双向转换），避免漂移
  *  - 所有可选字段用 `?:` + `| null`，匹配 Service 返回 null 的真实场景
+ *
+ * 2026-11-23：新增 `RETIRED_SCOPE_TYPES` / `SCOPE_TYPES_GRANTABLE`
+ *   （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_…_回执_v1.0_20261123.md Q3：
+ *    ProductFamily 维**退役** —— 域名已完整表达「族」，后端范围解析只有 Domain/Factory 能映射
+ *    到 DomainKey（`ResolveAllowedDomainKeysAsync`），任务/甘特面只有 Department 谓词
+ *    ⇒ 该维无任何范围消费端点，只授该维 = 空授权 ⇒ 前端不再建、不再授予。
+ *    ⚠️ 该退役「提请 0号位 背书」；若被否决（回执 Q1 回补口径 = 真族码取 10 个），
+ *    把 `RETIRED_SCOPE_TYPES` 清空即可全量恢复（`SCOPE_TYPES_GRANTABLE` 由它派生）。
  */
 
 import type { IsoDateTime } from './common'
@@ -40,6 +48,26 @@ export const SCOPE_TYPES: readonly ScopeType[] = [
   'ResourceOrgGroup',
   'Global'
 ] as const
+
+/**
+ * V1 **已退役**的范围维度（3号位 2026-11-23 回执 Q3；待 0号位 背书）
+ *
+ * 退役依据：
+ *  - 域名（FAMILY / FACTORY_FAMILY）已完整表达「族」；
+ *  - 版本面的范围解析只有 Domain / Factory 两维能映射到 DomainKey
+ *    （后端 `ResolveAllowedDomainKeysAsync`），任务/甘特面只有 Department 谓词
+ *    （`ResolveAllowedDepartmentCodesAsync` / `DepartmentPredicate` / `WithDepartmentScope`）；
+ *  - ⇒ ProductFamily 维**无任何范围消费端点**，只授该维 = 解析出空域 → 拒绝全部（空授权）。
+ *
+ * 前端口径：不再**新建**该维范围策略，也不在「分配业务范围」弹窗提供该维选项。
+ * 存量字典行仍可查（等 3号位 清库脚本清理，回执 Q4）。
+ */
+export const RETIRED_SCOPE_TYPES: readonly ScopeType[] = ['ProductFamily'] as const
+
+/** V1 可新建 / 可授予的范围维度（= 全部类型 − 已退役维度） */
+export const SCOPE_TYPES_GRANTABLE: readonly ScopeType[] = SCOPE_TYPES.filter(
+  (t) => !RETIRED_SCOPE_TYPES.includes(t)
+)
 
 export const SCOPE_TYPE_LABELS: Record<ScopeType, string> = {
   Factory: '工厂',

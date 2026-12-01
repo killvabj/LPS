@@ -69,7 +69,7 @@ public sealed class DemandStageTimingResultRow
     public bool? CompletionTimeCertain { get; init; }
 
     /// <summary><see cref="DemandStageTimingTimeStatus"/>。</summary>
-    public string TimeStatus { get; init; } = DemandStageTimingTimeStatus.Unknown;
+    public string TimeStatus { get; init; } = DemandStageTimingTimeStatus.Unavailable;
 
     /// <summary>
     /// Stage 段 JSON（Stage 顺序／时间／厂／日历）。
@@ -105,12 +105,16 @@ public static class DemandStageTimingResultType
 /// <summary><c>APS_DemandStageTimingResult.TimeStatus</c> 取值（由 1号位 三态标注映射）。</summary>
 public static class DemandStageTimingTimeStatus
 {
-    /// <summary><c>CompletionTimeCertain = true</c>：时间由真实事实推出，可作承诺／供给可用时间。</summary>
-    public const string Certain = "CERTAIN";
+    /// <summary>
+    /// <c>CompletionTimeCertain = true</c>：时间由真实事实推出，可作承诺／供给可用时间。
+    /// **值必须与已批准 DDL 的 `CK_ADSTR_TimeStatus` 一致**（CALCULATED／UNCERTAIN／UNAVAILABLE）——
+    /// 2026-11-29 实测：原值域写成 CERTAIN/UNCERTAIN/UNKNOWN，与约束不相容，A34 行从未写入成功。
+    /// </summary>
+    public const string Calculated = "CALCULATED";
 
     /// <summary><c>false</c>：缺 LT／缺合法 WORK 窗口 ⇒ 不可作承诺，不可作供给可用时间。</summary>
     public const string Uncertain = "UNCERTAIN";
 
-    /// <summary><c>null</c>：1号位 未标注（旧载荷）⇒ 按现状，不擅自升降级。</summary>
-    public const string Unknown = "UNKNOWN";
+    /// <summary><c>null</c>：1号位 未标注（旧载荷）⇒ 按现状，不擅自升降级（DDL 值 UNAVAILABLE）。</summary>
+    public const string Unavailable = "UNAVAILABLE";
 }

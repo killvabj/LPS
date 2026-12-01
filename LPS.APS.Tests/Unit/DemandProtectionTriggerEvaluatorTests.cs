@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using FluentAssertions;
 using LPS.APS.Application.Services;
@@ -258,5 +258,32 @@ public class DemandProtectionTriggerEvaluatorTests
             new ProtectionTriggerParams { ProtectVipTier = true, VipTierValue = null },
             DemandProtectionTriggerEvaluator.ProtectionTrigger.VipTier)
             .Should().BeFalse();
+    }
+
+    [Fact(DisplayName = "非 SALES_ORDER：即使延期/VIP/成熟度/24h 全命中，也不保护（0号位 11-30 §4 强制闸）")]
+    public void 非销售订单_触发全命中也不保护()
+    {
+        var block = Block(t =>
+        {
+            t.UseRemainingTimeThreshold = true;
+            t.RemainingTimeThresholdHours = 24;
+            t.ProtectDelayed = true;
+            t.ProtectVipTier = true;
+            t.VipTierValue = "VIP";
+            t.ProtectMaturityStatus = true;
+            t.MaturityStatusValues = new[] { "PRE_CONFIRMED", "FORECAST" };
+        });
+
+        var verdict = DemandProtectionTriggerEvaluator.Evaluate(
+            block,
+            Facts(customerDueDate: BasisTime.AddHours(1), delayStatus: "FIRST_DELAY",
+                   customerTier: "VIP", orderType: "PRODUCTION_INSTRUCTION",
+                   demandMaturityStatus: "PRE_CONFIRMED"),
+            BasisTime);
+
+        verdict.IsProtected.Should().BeFalse();
+        verdict.Status.Should().Be("UNPROTECTED");
+        verdict.MatchedTrigger.Should().BeNull();
+        verdict.Gap.Should().Contain("SALES_ORDER");
     }
 }

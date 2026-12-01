@@ -7,12 +7,30 @@
    - 后端 UpdateDataScopePolicyRequest 只有 Description → scopeType / scopeValue 创建后不可改
      （要改只能删除重建，且重建后 id 变化，原先挂在角色/用户上的分配会一并失效）
    - 删除前必须提示：该范围可能已被角色或用户引用，删除后对应授权静默失效
+
+  2026-11-23：新建弹窗改「按类型的真值候选」
+    （依据 APS_V1_3号位致4号位_业务范围三维值域口径回执_Q1Q6裁定_ProductFamily退役Factory不强制交集Department保留_回执_v1.0_20261123.md）：
+   - 范围类型下拉去掉 ProductFamily（Q3：维退役，前端不再建）
+   - 范围值按类型取真实候选：工厂 = 治理工厂码；域 = 真 DomainKey（**含停用域**，Q2 授权不受 IsActive 约束）；
+     部门 = 296 条生产课 deptCode（Q6 真源端点；主端点无权限时改读同源兜底端点，无部门名）
+   - 取不到候选 ⇒ 显「取不到」并禁建该维（不回落全量、不放行手填假值）
+   - ⚠️ 存量 ProductFamily 字典行仍可查可删（清库归 3号位，回执 Q4「不授权 4号位 自删」）
+
+  2026-11-25：「新建 Department 范围」候选源改为 **Scope 字典**
+    （依据 APS_V1_3号位致4号位_清库脚本先解绑再删行_Q4解绑已做勘误_生产课端点权限裁甲候选改Scope字典_R2R3认收_回执_v1.0_20261124.md §二 R2 裁甲）：
+   - 候选真源 = `GET /api/rbac/scopes?scopeType=Department`（挂 `aps.auth.user.edit`）
+     ⇒ 只持 RBAC 维护权、**没有资源日历权**的账号也能建 Department 范围（此前两个候选端点都 403 ⇒ 该维禁建）
+   - 生产课主数据端点 `GET /api/production-departments`（挂 `aps.resource_calendar.view`）**不再用于本页**
+   - ⚠️ 候选条数 = 范围字典存量：dev 现 **116 条**（Q6 的 296 条建档脚本由 3号位执行、尚未落库）
+     ⇒ 建档前候选少于生产课真源 —— **数据未到位，不是前端缺口**
+   - 字典行无部门名（只有 description，116 条里 115 条是同一句模板）⇒ 下拉只显编码
 -->
 <script setup lang="tsx">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { formatLocalDateTimeSec } from '@/utils/datetime'
 // DataScopePolicy.CreatedAt 由后端 DateTime.Now / GETDATE() 落库（服务器本地墙钟）⇒ 本地直显，不做 UTC→本地位移
 import {
+  ElAlert,
   ElButton,
   ElDialog,
   ElForm,
@@ -33,8 +51,10 @@ import {
   type DataScopePolicyDto,
   type ScopeType,
   SCOPE_TYPES,
+  SCOPE_TYPES_GRANTABLE,
   SCOPE_TYPE_LABELS
 } from '@/api/aps-v1'
+import { isFreeTextScopeType, useScopeValueOptions } from './composables/useScopeValueOptions'
 
 /* ==================== 状态 ==================== */
 
@@ -137,10 +157,47 @@ const createRules = {
   ]
 }
 
+/* ==================== 范围值候选（真值口径） ==================== */
+
+/** 各维度的候选来源见 composables/useScopeValueOptions.ts（回执 Q2 / Q6） */
+const scopeValueOptions = useScopeValueOptions()
+
+const valueOptions = computed(() => scopeValueOptions.optionsOf(createForm.scopeType))
+const valueLoading = computed(() => !!scopeValueOptions.loading.value[createForm.scopeType])
+const valueError = computed(() => scopeValueOptions.error.value[createForm.scopeType] ?? '')
+/** 取不到候选 ⇒ 不可建该维（不回落全量、不放行手填假值） */
+const valueCreatable = computed(() => scopeValueOptions.canCreate(createForm.scopeType))
+
+const VALUE_PLACEHOLDER: Record<string, string> = {
+  Factory: '选择真实工厂（治理工厂字典）',
+  Domain: '选择真实域（DomainKey，含停用域）',
+  Department: '选择真实生产课（生产课编码）',
+  ResourceOrgGroup: '请输入资源组织组编码',
+  Global: '*（全部）'
+}
+const valuePlaceholder = computed(() => VALUE_PLACEHOLDER[createForm.scopeType] ?? '请选择范围值')
+/** 空态提示：清单取到了但一条都没有 ⇒ 说清「为什么建不了」，不让人对着空下拉猜 */
+const valueEmptyHint = computed(() => {
+  if (isFreeTextScopeType(createForm.scopeType)) return ''
+  if (createForm.scopeType === 'Global') return ''
+  if (valueError.value || valueLoading.value) return ''
+  return valueOptions.value.length ? '' : '该维度暂时没有可用的真实取值，无法新建该维范围。'
+})
+
+/** 换维度 ⇒ 清掉上一维的范围值（残值必须归零），并拉新维候选 */
+watch(
+  () => createForm.scopeType,
+  (t) => {
+    createForm.scopeValue = t === 'Global' ? '*' : ''
+    scopeValueOptions.load(t)
+  }
+)
+
 function openCreate(): void {
   createForm.scopeType = 'Factory'
   createForm.scopeValue = ''
   createForm.description = ''
+  scopeValueOptions.load('Factory')
   createVisible.value = true
 }
 
@@ -312,7 +369,7 @@ const SCOPE_TAG_TYPE: Record<ScopeType, 'primary' | 'success' | 'warning' | 'inf
         <ElFormItem label="范围类型" prop="scopeType">
           <ElSelect v-model="createForm.scopeType" style="width: 100%">
             <ElOption
-              v-for="t in SCOPE_TYPES"
+              v-for="t in SCOPE_TYPES_GRANTABLE"
               :key="t"
               :label="`${SCOPE_TYPE_LABELS[t]}（${t}）`"
               :value="t"
@@ -320,18 +377,57 @@ const SCOPE_TAG_TYPE: Record<ScopeType, 'primary' | 'success' | 'warning' | 'inf
           </ElSelect>
         </ElFormItem>
         <ElFormItem label="范围值" prop="scopeValue">
-          <ElInput
+          <ElSelect
+            v-if="!isFreeTextScopeType(createForm.scopeType) && createForm.scopeType !== 'Global'"
             v-model="createForm.scopeValue"
-            placeholder="如 BJ / INJECTION / FAMILY_INJECTION"
+            filterable
+            :loading="valueLoading"
+            :no-data-text="valueError ? '清单取不到' : '没有可用的真实取值'"
+            :placeholder="valuePlaceholder"
+            style="width: 100%"
+          >
+            <ElOption v-for="o in valueOptions" :key="o.value" :label="o.label" :value="o.value">
+              <span>{{ o.label }}</span>
+              <span v-if="o.note" class="scope-value-option-note">{{ o.note }}</span>
+            </ElOption>
+          </ElSelect>
+          <ElInput
+            v-else-if="isFreeTextScopeType(createForm.scopeType)"
+            v-model="createForm.scopeValue"
+            :placeholder="valuePlaceholder"
           />
+          <ElInput v-else v-model="createForm.scopeValue" disabled placeholder="*（全部）" />
         </ElFormItem>
+        <ElAlert
+          v-if="valueError"
+          :title="valueError"
+          type="error"
+          :closable="false"
+          show-icon
+          class="rbac-scope-value-alert"
+        />
+        <ElAlert
+          v-else-if="valueEmptyHint"
+          :title="valueEmptyHint"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="rbac-scope-value-alert"
+        />
         <ElFormItem label="说明">
           <ElInput v-model="createForm.description" type="textarea" :rows="3" placeholder="可选" />
         </ElFormItem>
       </ElForm>
       <template #footer>
         <ElButton :disabled="createSubmitting" @click="createVisible = false">取消</ElButton>
-        <ElButton type="primary" :loading="createSubmitting" @click="submitCreate">创建</ElButton>
+        <ElButton
+          type="primary"
+          :loading="createSubmitting"
+          :disabled="!valueCreatable"
+          @click="submitCreate"
+        >
+          创建
+        </ElButton>
       </template>
     </ElDialog>
 
@@ -398,5 +494,13 @@ const SCOPE_TAG_TYPE: Record<ScopeType, 'primary' | 'success' | 'warning' | 'inf
 .rbac-pagination {
   margin-top: 16px;
   justify-content: flex-end;
+}
+.scope-value-option-note {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.rbac-scope-value-alert {
+  margin-bottom: 12px;
 }
 </style>

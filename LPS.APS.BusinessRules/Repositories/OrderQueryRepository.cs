@@ -48,12 +48,27 @@ closure AS (
 )
 ";
 
+    // ── 仓库类型分类（Owner 11-29 指令；替代 FG/WIP 的物料大分类显示口径）──
+    // 链路（11-29 终稿·Owner 定方案二）：Order.OrderNo → 本地 ERP_Order_Staging.SourceWarehouseProcessCode（订单级仓码）
+    //   → 268 行小字典 ext_MES_ProcessCode_View（ProcessCode→ERPProperty/WarehouseRole）。
+    // ⚠原 Master 链（ext_ERP_Master_View 264 万行跨服务器同义词、MasterID 无 seek）已弃用：进类级 FromJoin 后列表 62ms→47s（r14512 回归实证）。
+    // 映射（Owner 规则逐字）：ERPProperty AC→中间库、M→M库、ZP→出口制品库、BP→出口部品库；**其他一律按 WarehouseRole 显示**；两段皆空 ⇒ null=未提供。
+    // 消费四处同一表达式：行投影 selectCols / 筛选 WherePart / KPI 分区 WarehouseCategoryExpr（唯一常量，禁抄第二份）。
+    private const string WarehouseCategoryExpr = @"COALESCE(CASE wpc.ERPProperty
+             WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
+             WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole)";
+
     private const string FromJoin = @"
 FROM [Order] o
 LEFT JOIN Factory f ON f.Id = o.FactoryId
 LEFT JOIN ProductFamily pf ON pf.Id = o.ProductFamilyId
 -- A6（11-21 4号位件）：标准 Material 分类直投（Id 唯一 1:1 无扇出）；KPI 已按同列分区（r14318）。
-LEFT JOIN Material m ON m.Id = o.MaterialId";
+LEFT JOIN Material m ON m.Id = o.MaterialId
+-- 仓库类型链（改道 11-29 Owner 方案二）：**订单级仓码**=本地 ERP_Order_Staging.SourceWarehouseProcessCode（OrderNo 有索引、435k 行本地表，
+-- 实测列表 KPI 全量聚合均秒内）；再连 268 行小字典 ext_MES_ProcessCode_View 得 ERPProperty/WarehouseRole。
+-- ⚠原 Master 视图链（264 万行跨服务器同义词、MasterID 无 seek）已弃用：列表 62ms→47s 实证（r14512 回归）。
+LEFT JOIN ERP_Order_Staging s ON s.OrderNo = o.OrderNo
+LEFT JOIN ext_MES_ProcessCode_View wpc ON wpc.ProcessCode = s.SourceWarehouseProcessCode";
 
     private const string WherePart = @"
 WHERE o.PlanVersionId = @PlanVersionId
@@ -74,6 +89,9 @@ WHERE o.PlanVersionId = @PlanVersionId
     AND (@OrderType IS NULL OR o.OrderType = @OrderType)
     AND (@MaterialType IS NULL OR m.MaterialType = @MaterialType)
     -- OR3 丙（11-24 3号位 裁）：按执行部门筛选（EXISTS 不扇出；可见性不收窄，仅查询条件）
+    -- Owner 11-29：按仓库类型（派生分类）筛选——值=页面显示的分类串（四中文库名或 WarehouseRole 原值）。
+    AND (@WarehouseCategory IS NULL OR COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
+         WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) = @WarehouseCategory)
     AND (@HasExecDepts = 0 OR EXISTS (SELECT 1 FROM [Task] _t
         JOIN ProductionDepartment _pd ON _pd.Id = _t.ProductionDepartmentId
         WHERE _t.PlanVersionId = o.PlanVersionId AND _t.OrderId = o.Id AND _pd.DeptCode IN @ExecDeptCodes))";
@@ -109,6 +127,7 @@ INSERT #tc SELECT OrderId, MAX(PlannedEndTime) FROM [Task] WHERE PlanVersionId =
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -168,7 +187,13 @@ SELECT
     o.DemandMaturityStatus,
     o.MTS_InstructionNo,
     o.BOMNO,
-    m.MaterialType";   // A6：标准分类原值（缺主数据⇒null=未提供）
+    m.MaterialType,
+    m.MaterialName,
+    s.SourceWarehouseProcessCode AS WarehouseCode,
+    wpc.ERPProperty,
+    wpc.WarehouseRole,
+    COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
+             WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) AS WarehouseCategory";
 
         // R1（11-12 4号位件）：sortBy 白名单——**缺省排序逐字保留全链清扫原式**；每个自定义排序尾挂 o.Id 保分页确定性。
         // dir 仅二值（service 已校验；仓储防御性二值化，杜绝注入）。非法 sortBy 抛 ArgumentException→400（不静默忽略，R2 教训）。
@@ -207,6 +232,7 @@ SELECT
             MaterialType = materialType,
             HasExecDepts = execDepartmentCodes is { Count: > 0 },
             ExecDeptCodes = execDepartmentCodes,
+            WarehouseCategory = string.IsNullOrWhiteSpace(warehouseCategory) ? null : warehouseCategory.Trim(),
             OrderNo = orderNo,
             MaterialCode = materialCode,
             CustomerName = customerName,
@@ -283,6 +309,56 @@ SELECT
             var deptById = deptRows.GroupBy(r => r.OrderId)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.DeptCode!).OrderBy(x => x, StringComparer.Ordinal).ToList());
 
+            // ── P02 R1（11-29 4号位件）：行级摘要三组——页级批量（IN @Ids），**非 N+1**；0/未提供两态按 R3 纪律。
+            // 供给侧（PSA 按根订单聚合）：缺口=DemandQty>AllocatedQty 行数与缺口量；晚到/未承诺无源（ETA 全空、CommitmentStatus 全 NULL，
+            //   需用日无源——D05-03/11-23 无源登记在案），**不出键**（=未提供），不以他值顶替）。
+            // 阶段侧：stageCount=物料生效 RoutingStage 的阶段集去重数（无路由行⇒null=未提供，含 550/3,513 料实证）；
+            //   scheduledStageCount=已排 Task 阶段去重；unscheduledStageCount=路由集与已排集差集（无路由⇒null）。
+            var psaBatchPresent = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM PeggingSupplyAllocation WHERE PlanVersionId = @PlanVersionId) THEN 1 ELSE 0 END",
+                new { PlanVersionId = planVersionId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30) == 1;
+            var gapById = psaBatchPresent
+                ? (await _connectionManager.QueryAsync<OrderSupplyGapRow>(
+                    @"SELECT RootOrderId AS OrderId,
+                             SUM(CASE WHEN DemandQty > AllocatedQty THEN 1 ELSE 0 END) AS GapCount,
+                             SUM(CASE WHEN DemandQty > AllocatedQty THEN DemandQty - AllocatedQty ELSE 0 END) AS GapQty
+                      FROM PeggingSupplyAllocation
+                      WHERE PlanVersionId = @PlanVersionId
+                        AND RootOrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                      GROUP BY RootOrderId
+                      OPTION (RECOMPILE)",
+                    new { PlanVersionId = planVersionId, Ids = ids },
+                    CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                  .ToDictionary(r => r.OrderId)
+                : null;
+
+            var schedStageRows = await _connectionManager.QueryAsync<OrderStagePairRow>(
+                @"SELECT t.OrderId, t.StageCode
+                    FROM [Task] t
+                    WHERE t.PlanVersionId = @PlanVersionId
+                      AND t.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                      AND t.StageCode IS NOT NULL
+                    GROUP BY t.OrderId, t.StageCode
+                    OPTION (RECOMPILE)",
+                new { PlanVersionId = planVersionId, Ids = ids },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            var schedStagesById = schedStageRows.GroupBy(r => r.OrderId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.StageCode!).ToHashSet(StringComparer.Ordinal));
+
+            var routeStageRows = await _connectionManager.QueryAsync<OrderStagePairRow>(
+                @"SELECT o.Id AS OrderId, rs.StageCode
+                    FROM [Order] o
+                    JOIN RoutingStage rs ON rs.MaterialId = o.MaterialId AND rs.IsActive = 1
+                    WHERE o.PlanVersionId = @PlanVersionId
+                      AND o.Id IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                      AND rs.StageCode IS NOT NULL
+                    GROUP BY o.Id, rs.StageCode
+                    OPTION (RECOMPILE)",
+                new { PlanVersionId = planVersionId, Ids = ids },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            var routeStagesById = routeStageRows.GroupBy(r => r.OrderId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.StageCode!).ToHashSet(StringComparer.Ordinal));
+
             foreach (var item in items)
             {
                 plannedById.TryGetValue(item.Id, out var completion);
@@ -293,6 +369,16 @@ SELECT
                 // 日期口径与 delayHours 同判据家族（Q1/DelayedOnDate 族）。AT_RISK 无源不出（OrderScheduleSummary 空表）。
                 // OR3：执行部门集合（无 Task=空列表——事实为空，不是未提供）。
                 item.ExecDepartmentCodes = deptById.TryGetValue(item.Id, out var deptCodes) ? deptCodes : new List<string>();
+                // P02 R1 摘要三组（R3 两态：事实为零⇒0；无该类数据⇒省略键=未提供）
+                LPS.APS.BusinessRules.Repositories.OrderQueryRepository.OrderSupplyGapRow? gapRow = null;
+                gapById?.TryGetValue(item.Id, out gapRow);
+                item.SupplyGapCount = psaBatchPresent ? (gapRow?.GapCount ?? 0) : (int?)null;
+                item.SupplyGapQty = psaBatchPresent ? (gapRow?.GapQty ?? 0m) : (decimal?)null;
+                schedStagesById.TryGetValue(item.Id, out var schedSet);
+                item.ScheduledStageCount = schedSet?.Count ?? 0;
+                routeStagesById.TryGetValue(item.Id, out var routeSet);
+                item.StageCount = routeSet?.Count;
+                item.UnscheduledStageCount = routeSet is null ? null : routeSet.Count(s => !(schedSet?.Contains(s) ?? false));
                 item.RiskLevel = completion is null || item.CustomerDueDate == default
                     ? null
                     : completion.Value.Date > item.CustomerDueDate.Date ? "DELAYED" : "ON_TRACK";
@@ -432,6 +518,7 @@ ORDER BY t.OperationSeq";
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -489,6 +576,7 @@ DROP TABLE #tc;";
             MaterialType = materialType,
             HasExecDepts = execDepartmentCodes is { Count: > 0 },
             ExecDeptCodes = execDepartmentCodes,
+            WarehouseCategory = string.IsNullOrWhiteSpace(warehouseCategory) ? null : warehouseCategory.Trim(),
             OrderNo = orderNo,
             MaterialCode = materialCode,
             CustomerName = customerName,
@@ -533,6 +621,7 @@ DROP TABLE #tc;";
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
@@ -548,7 +637,9 @@ DROP TABLE #tc;";
         var sql = TcPreamble + @"
 WITH base AS (
     SELECT o.Id, o.CustomerName, f.Code AS FactoryCode, pf.Code AS ProductFamilyCode,
-           o.Status AS OrderStatus, o.DelayStatus,
+           o.Status AS OrderStatus, o.DelayStatus, o.OrderType AS Ot,
+           COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
+                    WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) AS WarehouseCat,
            " + RiskCaseExpr + @" AS RiskLevel"
             + FromJoin + "\n    LEFT JOIN #tc tc ON tc.OrderId = o.Id" + WherePart
             + (string.IsNullOrWhiteSpace(riskLevel) ? "" : $"\n    AND ({RiskCaseExpr}) = @RiskLevel")
@@ -559,11 +650,13 @@ SELECT
          WHEN GROUPING(ProductFamilyCode)=0 THEN 'productFamilyCode'
          WHEN GROUPING(OrderStatus)=0       THEN 'status'
          WHEN GROUPING(DelayStatus)=0       THEN 'delayStatus'
+         WHEN GROUPING(Ot)=0                THEN 'orderType'
+         WHEN GROUPING(WarehouseCat)=0      THEN 'warehouseCategory'
          ELSE 'riskLevel' END AS Dim,
-    COALESCE(CustomerName, FactoryCode, ProductFamilyCode, OrderStatus, DelayStatus, RiskLevel) AS Val,
+    COALESCE(CustomerName, FactoryCode, ProductFamilyCode, OrderStatus, DelayStatus, RiskLevel, Ot, WarehouseCat) AS Val,
     COUNT(*) AS Cnt
 FROM base
-GROUP BY GROUPING SETS ((CustomerName),(FactoryCode),(ProductFamilyCode),(OrderStatus),(DelayStatus),(RiskLevel))
+GROUP BY GROUPING SETS ((CustomerName),(FactoryCode),(ProductFamilyCode),(OrderStatus),(DelayStatus),(RiskLevel),(Ot),(WarehouseCat))
 ORDER BY Dim, Cnt DESC;
 DROP TABLE #tc;";
 
@@ -574,6 +667,7 @@ DROP TABLE #tc;";
             MaterialType = materialType,
             HasExecDepts = execDepartmentCodes is { Count: > 0 },
             ExecDeptCodes = execDepartmentCodes,
+            WarehouseCategory = string.IsNullOrWhiteSpace(warehouseCategory) ? null : warehouseCategory.Trim(),
             OrderNo = orderNo,
             MaterialCode = materialCode,
             CustomerName = customerName,
@@ -608,6 +702,8 @@ DROP TABLE #tc;";
             FactoryCodes = Pick(rows, "factoryCode"),
             ProductFamilyCodes = Pick(rows, "productFamilyCode"),
             Statuses = Pick(rows, "status"),
+            OrderTypes = Pick(rows, "orderType"),
+            WarehouseCategories = Pick(rows, "warehouseCategory"),
             DelayStatuses = Pick(rows, "delayStatus"),
             RiskLevels = Pick(rows, "riskLevel"),
         };
@@ -643,9 +739,11 @@ DROP TABLE #tc;";
         string? orderType = null,
         string? materialType = null,
         IReadOnlyList<string>? execDepartmentCodes = null,
+        string? warehouseCategory = null,
         DateTime? dueDateFrom = null,
         DateTime? dueDateTo = null,
         string? riskLevel = null,
+        string? partitionBy = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDomains = null,
         CancellationToken ct = default)
@@ -665,6 +763,10 @@ DROP TABLE #tc;";
             ? ""
             : $"\n    AND ({RiskCaseExpr}) = @RiskLevel";
 
+        // Owner 11-29：KPI 分区维度可切换——material（默认，原 FG/WIP=MaterialType 口径）／warehouse（仓库类型分类）。
+        var isWarehousePartition = string.Equals(partitionBy, "warehouse", StringComparison.OrdinalIgnoreCase);
+        var partExpr = isWarehousePartition ? WarehouseCategoryExpr : "m.MaterialType";
+
         var parameters = new
         {
             PlanVersionId = planVersionId,
@@ -672,6 +774,7 @@ DROP TABLE #tc;";
             MaterialType = materialType,
             HasExecDepts = execDepartmentCodes is { Count: > 0 },
             ExecDeptCodes = execDepartmentCodes,
+            WarehouseCategory = string.IsNullOrWhiteSpace(warehouseCategory) ? null : warehouseCategory.Trim(),
             OrderNo = orderNo,
             MaterialCode = materialCode,
             CustomerName = customerName,
@@ -693,9 +796,9 @@ DROP TABLE #tc;";
         var sql = TcPreamble + @"
 SELECT
     GROUPING(o.OrderType) AS IsGrandTotal,
-    GROUPING(m.MaterialType) AS IsMT,
+    GROUPING(" + partExpr + @") AS IsMT,
     o.OrderType,
-    m.MaterialType,
+    " + partExpr + @" AS PartitionValue,
     COUNT(*) AS TotalOrders,
     SUM(CASE WHEN " + RiskCaseExpr + @" = 'ON_TRACK' THEN 1 ELSE 0 END) AS OnTimeOrders,
     SUM(CASE WHEN " + RiskCaseExpr + @" = 'DELAYED' THEN 1 ELSE 0 END) AS LateOrders,
@@ -712,8 +815,8 @@ SELECT
             // ⚠m 的 JOIN 已随 A6 并入类级 FromJoin 单源——此处**严禁再加**（11-23 重复别名' m' 500 回归：
             // 手写等价 SQL 预跑测不出拼接文本错误，预跑必须跑"代码拼出的同一段文本"）。
             + WherePart + riskPred + @"
-GROUP BY GROUPING SETS ((o.OrderType), (m.MaterialType), (m.MaterialType, o.OrderType), ())
-ORDER BY IsGrandTotal DESC, IsMT DESC, m.MaterialType, o.OrderType
+GROUP BY GROUPING SETS ((o.OrderType), (" + partExpr + @"), (" + partExpr + @", o.OrderType), ())
+ORDER BY IsGrandTotal DESC, IsMT DESC, " + partExpr + @", o.OrderType
 DROP TABLE #tc;";
 
         var raw = (await _connectionManager.QueryAsync<KpiRow>(
@@ -727,6 +830,7 @@ DROP TABLE #tc;";
                       + "计划完成=同PV Task MAX(PlannedEndTime) 读模型计算；分母=去重根订单含未判定",
             PlannedCompletionSource = "readmodel_task_max",
             FgWipDimensionAvailable = true,   // 0号位 11-20 裁：标准 MaterialType 为唯一判据（禁前缀/ERP属性/Routing 推断）
+            PartitionBy = isWarehousePartition ? "warehouse" : "material",   // Owner 11-29：维度回显（material=原 FG/WIP 口径）
             AvgCustomerExpectDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgCustomerExpectDays,
             AvgApsLeadDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgApsLeadDays,
             AvgDelayDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgDelayDays,
@@ -734,7 +838,8 @@ DROP TABLE #tc;";
             Rows = raw.Select(r => new DeliveryKpiRowDto
             {
                 OrderType = r.IsGrandTotal == 1 ? null : r.OrderType,
-                MaterialType = r.IsMT == 1 ? null : r.MaterialType,
+                MaterialType = r.IsMT == 1 || isWarehousePartition ? null : r.PartitionValue,
+                WarehouseCategory = r.IsMT == 1 || !isWarehousePartition ? null : r.PartitionValue,
                 TotalOrders = r.TotalOrders,
                 OnTimeOrders = r.OnTimeOrders,
                 LateOrders = r.LateOrders,
@@ -761,6 +866,7 @@ DROP TABLE #tc;";
         public decimal? AvgDelayDays { get; set; }
         public string? OrderType { get; set; }
         public string? MaterialType { get; set; }
+        public string? PartitionValue { get; set; }   // B 修复（11-29）：分区列统一别名，warehouse 口径按列名可映射
         public int TotalOrders { get; set; }
         public int OnTimeOrders { get; set; }
         public int LateOrders { get; set; }
@@ -783,6 +889,10 @@ DROP TABLE #tc;";
         int nodeLimit = 500,
         int edgeLimit = 1500,
         int demandLimit = 500,
+        int skipNodes = 0,
+        int takeNodes = 0,
+        string? groupBy = null,
+        string? groupKey = null,
         CancellationToken ct = default)
     {
         if (allowedDomains is { Count: 0 } || allowedFactories is { Count: 0 })
@@ -791,7 +901,7 @@ DROP TABLE #tc;";
         var hasF = allowedFactories is { Count: > 0 };
 
         var header = await _connectionManager.QueryFirstOrDefaultAsync<TreeHeaderRow>(
-            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.CustomerDueDate, o.Status,
+            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.CustomerDueDate, o.Status,
                      o.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime, f.Code AS FactoryCode
               FROM [Order] o
               INNER JOIN PlanVersion pv ON pv.Id = o.PlanVersionId
@@ -805,6 +915,24 @@ DROP TABLE #tc;";
             || (hasF && header.FactoryCode is not null && allowedFactories!.Contains(header.FactoryCode) is false))
             return new OrderTreeResultDto { PlanVersionId = planVersionId, OrderId = orderId, Found = true, ScopeDenied = true };
 
+        // ① 交付结论四键（11-30 4号位件）：与列表 OrderListItemDto **同名同义**（同一判据族：MAX(PlannedEnd) 日期级 + 白名单主因）。
+        var plannedCompletion = await _connectionManager.QueryFirstOrDefaultAsync<DateTime?>(
+            "SELECT MAX(t.PlannedEndTime) FROM [Task] t WHERE t.PlanVersionId = @Pv AND t.OrderId = @Or",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 15);
+        var primaryReason = await _connectionManager.QueryFirstOrDefaultAsync<string>(
+            $@"SELECT x.ReasonCode FROM (
+                   SELECT f.ReasonCode, ROW_NUMBER() OVER (ORDER BY f.ImpactHours DESC) AS rn
+                   FROM ScheduleExplanationFact f
+                   WHERE f.PlanVersionId = @Pv AND f.OrderId = @Or
+                     AND f.ReasonCode IN ({DeliveryReasonWhitelist})) x
+               WHERE x.rn = 1",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 15);
+        var treeDelayHours = header.CustomerDueDate is null ? (decimal?)null
+            : CalcDelayHours(plannedCompletion, header.CustomerDueDate.Value);
+        var treeRiskLevel = plannedCompletion is null || header.CustomerDueDate is null
+            ? null
+            : plannedCompletion.Value.Date > header.CustomerDueDate.Value.Date ? "DELAYED" : "ON_TRACK";
+
         var seedIds = (await _connectionManager.QueryAsync<long>(
             @"SELECT DISTINCT t.Id FROM Task t WHERE t.PlanVersionId = @Pv AND t.OrderId = @Or
               UNION
@@ -815,13 +943,20 @@ DROP TABLE #tc;";
         if (seedIds.Count > 0)
         {
             edgeRows = (await _connectionManager.QueryAsync<TreeEdgeRow>(TreeClosureCte + @"
-SELECT TOP (@EdgeCap) c.ParentTaskId, c.ChildTaskId, c.Depth,
-       p.Quantity, p.UOM AS Uom, p.PeggingType, p.LeadTimeDays, p.IsCrossDomain, p.AllocationReason
-FROM closure c
-JOIN Pegging p ON p.PlanVersionId = @Pv
-   AND p.UpstreamTaskId = c.ParentTaskId AND p.DownstreamTaskId = c.ChildTaskId
-WHERE c.ParentTaskId IS NOT NULL
-ORDER BY c.Depth, c.ChildTaskId, c.ParentTaskId
+-- 11-30 异常2 修：同一 (Parent,Child) 边在不同层出现多条路径 → 按最小 Depth 去重（一对边一条）。
+SELECT TOP (@EdgeCap) x.ParentTaskId, x.ChildTaskId, x.Depth,
+       x.Quantity, x.Uom, x.PeggingType, x.LeadTimeDays, x.IsCrossDomain, x.AllocationReason
+FROM (
+    SELECT c.ParentTaskId, c.ChildTaskId, c.Depth,
+           p.Quantity, p.UOM AS Uom, p.PeggingType, p.LeadTimeDays, p.IsCrossDomain, p.AllocationReason,
+           ROW_NUMBER() OVER (PARTITION BY c.ParentTaskId, c.ChildTaskId ORDER BY c.Depth) AS rn
+    FROM closure c
+    JOIN Pegging p ON p.PlanVersionId = @Pv
+       AND p.UpstreamTaskId = c.ParentTaskId AND p.DownstreamTaskId = c.ChildTaskId
+    WHERE c.ParentTaskId IS NOT NULL
+) x
+WHERE x.rn = 1
+ORDER BY x.Depth, x.ChildTaskId, x.ParentTaskId
 OPTION (MAXRECURSION 12);",
                 new { Pv = planVersionId, Or = orderId, EdgeCap = edgeLimit + 1 },
                 CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
@@ -839,16 +974,73 @@ OPTION (MAXRECURSION 12);",
             if (!depthMap.TryGetValue(e.ChildTaskId, out var ex) || cd < ex) depthMap[e.ChildTaskId] = cd;
         }
         var nodeIds = depthMap.Keys.ToList();
-        var nodesTruncated = nodeIds.Count > nodeLimit;
-        if (nodesTruncated) nodeIds = nodeIds.OrderBy(i => depthMap[i]).Take(nodeLimit).ToList();
+
+        // R8（11-30 4号位件）：**分组级计数与按分组分页**。groupBy 白名单三选一（不传=零成本，行为与旧版逐字一致）；
+        // 计数取**服务端全闭包**（不受 hash/边/节点 cap 影响），分页在分组内做（skipNodes/takeNodes 语义不变）。
+        // 分组键材料型/Stage 取自节点行属性；depth 取闭包深度（内存）。null 分组键=属性缺失（如无 Material 行的 Stage null），如实行存在。
+        var nodeGroupBy = string.IsNullOrWhiteSpace(groupBy) ? null : groupBy!.Trim().ToLowerInvariant();
+        if (nodeGroupBy is not (null or "materialtype" or "stagecode" or "depth"))
+            throw new ArgumentException($"非法 groupBy：{groupBy}（允许：materialType/stageCode/depth）");
+        var filteredGroupKey = string.IsNullOrWhiteSpace(groupKey) ? null : groupKey.Trim();
+        Dictionary<long, string?>? groupKeyMap = null;
+        if (nodeGroupBy != "depth" && nodeGroupBy is not null && nodeIds.Count > 0)
+        {
+            var attr = nodeGroupBy == "materialtype" ? "m.MaterialType" : "t.StageCode";
+            groupKeyMap = (await _connectionManager.QueryAsync<NodeGroupRow>(
+                TreeClosureCte + @"
+SELECT x.TaskId, " + attr + @" AS GroupKey
+FROM (SELECT TaskId FROM seed
+      UNION SELECT ParentTaskId FROM closure WHERE ParentTaskId IS NOT NULL
+      UNION SELECT ChildTaskId FROM closure) x
+JOIN Task t ON t.Id = x.TaskId AND t.PlanVersionId = @Pv
+LEFT JOIN Material m ON m.Id = t.MaterialId",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                .GroupBy(r => r.TaskId).ToDictionary(g => g.Key, g => g.First().GroupKey);
+        }
+        string? NodeGroupOf(long id)
+        {
+            if (nodeGroupBy is null) return null;
+            if (nodeGroupBy == "depth") return depthMap.TryGetValue(id, out var d) ? d.ToString() : null;
+            return groupKeyMap is not null && groupKeyMap.TryGetValue(id, out var k) ? k : null;
+        }
+
+        // R6-②（11-30 4号位 确认形状）：**节点分页**——深度序全表排序后按 skipNodes/takeNodes 切页；
+        // edges/demands 不随节点页码变化（caps 照旧）；nodesTruncated＝本页之外仍有节点（向后兼容旧语义）。
+        var depthOrderedAll = nodeIds.OrderBy(i => depthMap[i]).ThenBy(i => i).ToList();
+        var depthOrdered = filteredGroupKey is null
+            ? depthOrderedAll
+            : depthOrderedAll.Where(i => NodeGroupOf(i) == filteredGroupKey).ToList();
+        var effSkip = Math.Max(0, skipNodes);
+        var effTake = Math.Clamp(takeNodes <= 0 ? nodeLimit : takeNodes, 1, Math.Max(1, nodeLimit));
+        nodeIds = depthOrdered.Skip(effSkip).Take(effTake).ToList();
+        var nodesTruncated = effSkip + nodeIds.Count < depthOrdered.Count;
+
+        // 分组三件套：total=全闭包计数；loaded=本响应该组节点数；hasMore=本组仍有未返回节点。
+        var nodeGroups = new List<LPS.APS.Core.Dto.OrderTreeNodeGroupDto>();
+        if (nodeGroupBy is not null)
+        {
+            // loaded=**累计已加载**（本页右侧之前的深度序前缀，含 skip 已翻过的页）——页按顺序翻时与页面计数一致
+            var loadedByKey = depthOrdered.Take(effSkip + nodeIds.Count).GroupBy(NodeGroupOf).ToDictionary(g => g.Key, g => g.Count());
+            var totalByKey = depthOrderedAll.GroupBy(NodeGroupOf).ToDictionary(g => g.Key, g => g.Count());
+            nodeGroups = totalByKey
+                .OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => new LPS.APS.Core.Dto.OrderTreeNodeGroupDto
+                {
+                    GroupKey = kv.Key,
+                    Total = kv.Value,
+                    Loaded = loadedByKey.TryGetValue(kv.Key, out var l) ? l : 0,
+                    HasMore = (loadedByKey.TryGetValue(kv.Key, out var l2) ? l2 : 0) < kv.Value
+                }).ToList();
+        }
 
         var nodeRows = nodeIds.Count == 0
             ? new List<TreeNamedRow>()
             : (await _connectionManager.QueryAsync<TreeNamedRow>(
-                @"SELECT t.Id AS TaskId, t.TaskNo, t.MaterialId, m.MaterialCode, m.MaterialName,
+                @"SELECT t.Id AS TaskId, t.TaskNo, t.MaterialId, m.MaterialCode, m.MaterialName, m.MaterialType,
                          t.StageCode, t.OperationSeq, t.OperationName, t.Quantity, t.UOM AS Uom,
                          t.PlannedStartTime AS PlannedStart, t.PlannedEndTime AS PlannedEnd,
                          t.Status, t.IsLocked, t.MESWorkOrderNo AS MesWorkOrderNo,
+                         t.MTS_InstructionNo AS InstructionNo,
                          t.ProductionDepartmentId, pd.DeptName AS ProductionDepartmentName,
                          t.ResourceId, r.ResourceCode, r.ResourceName,
                          t.ManualSlotId, ms.SlotCode AS ManualSlotCode,
@@ -931,6 +1123,25 @@ ORDER BY AllocationSequence",
         var demandsTruncated = demandsRaw.Count > demandLimit;
 
         var seedSet = seedIds.ToHashSet();
+        // R6（11-29 4号位件）：三段全闭包总数（同一 TreeClosureCte 单源；不分页=只报总数，与旗位并存）。
+        int nodesTotal = 0, edgesTotal = 0, demandsTotal = 0;
+        if (seedIds.Count > 0)
+        {
+            nodesTotal = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                TreeClosureCte + @"
+SELECT COUNT(*)
+FROM (SELECT TaskId FROM seed
+      UNION SELECT ParentTaskId FROM closure WHERE ParentTaskId IS NOT NULL
+      UNION SELECT ChildTaskId FROM closure) n",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            edgesTotal = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                TreeClosureCte + "\nSELECT COUNT(*) FROM (SELECT ParentTaskId, ChildTaskId FROM closure WHERE ParentTaskId IS NOT NULL GROUP BY ParentTaskId, ChildTaskId) e",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            demandsTotal = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                "SELECT COUNT(*) FROM PeggingSupplyAllocation WHERE PlanVersionId = @Pv AND RootOrderId = @Or",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+        }
+
         return new OrderTreeResultDto
         {
             PlanVersionId = planVersionId,
@@ -945,14 +1156,19 @@ ORDER BY AllocationSequence",
             CustomerDueDate = header.CustomerDueDate,
             Status = header.Status,
             RootHasOwnTasks = seedIds.Count > 0,
+            PlannedCompletionTime = plannedCompletion,
+            DelayHours = treeDelayHours,
+            RiskLevel = treeRiskLevel,
+            PrimaryReasonCode = primaryReason,
             Nodes = nodeRows.Select(r => new OrderTreeNodeDto
             {
                 TaskId = r.TaskId, TaskNo = r.TaskNo, MaterialId = r.MaterialId,
-                MaterialCode = r.MaterialCode, MaterialName = r.MaterialName,
+                MaterialCode = r.MaterialCode, MaterialName = r.MaterialName, MaterialType = r.MaterialType,
                 StageCode = r.StageCode, OperationSeq = r.OperationSeq, OperationName = r.OperationName,
                 Quantity = r.Quantity, Uom = r.Uom,
                 PlannedStart = r.PlannedStart, PlannedEnd = r.PlannedEnd,
                 Status = r.Status, IsLocked = r.IsLocked, MesWorkOrderNo = r.MesWorkOrderNo,
+                InstructionNo = r.InstructionNo,
                 ProductionDepartmentId = r.ProductionDepartmentId, ProductionDepartmentName = r.ProductionDepartmentName,
                 ResourceId = r.ResourceId, ResourceCode = r.ResourceCode, ResourceName = r.ResourceName,
                 ManualSlotId = r.ManualSlotId, ManualSlotCode = r.ManualSlotCode,
@@ -969,10 +1185,15 @@ ORDER BY AllocationSequence",
             }).ToList(),
             KeywordHits = hits,
             KeywordHitCount = kw is null ? null : hitCount,
+            NodesTotal = nodesTotal,
+            EdgesTotal = edgesTotal,
+            DemandsTotal = demandsTotal,
             Demands = demandsTruncated ? demandsRaw.Take(demandLimit).ToList() : demandsRaw,
             NodesTruncated = nodesTruncated,
             EdgesTruncated = edgesTruncated,
             DemandsTruncated = demandsTruncated,
+            NodeGroupBy = nodeGroupBy,
+            NodeGroups = nodeGroups,
             StageTimingNote = "StageTimingNode（无 Routing 的 Stage 时间节点）当前不可证可查（§八 Q03 待 2号位核证）=未提供；页面在完整链对应位如实标注，禁前端自造节点"
         };
     }
@@ -1122,12 +1343,155 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public string? FactoryCode { get; set; }
     }
 
+
+    /// <summary>④（11-30 4号位件）：Stage 级计划行——**后端聚合**（min 计划开始/max 计划结束、单据原号多值、任务数），
+    /// 前端不得把 Task 聚合成 Stage（稿第 170 行绝对边界）。粒度=大工艺×生产部门（同 Stage 跨部门分行）。
+    /// 无 Routing 的 Stage（A34/TIMING_ONLY）待 2号位 修写后并入（R5），当前不包含、不造行。
+    /// </summary>
+    public async Task<LPS.APS.Core.Dto.StagePlanResultDto> GetStagePlanAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        CancellationToken ct = default)
+    {
+        var hasD = allowedDomains is { Count: > 0 };
+        var hasF = allowedFactories is { Count: > 0 };
+        var header = await _connectionManager.QueryFirstOrDefaultAsync<TreeHeaderRow>(
+            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.CustomerDueDate, o.Status,
+                     o.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime, f.Code AS FactoryCode
+              FROM [Order] o
+              INNER JOIN PlanVersion pv ON pv.Id = o.PlanVersionId
+              LEFT JOIN ScheduleRun sr ON sr.Id = pv.SourceScheduleRunId
+              LEFT JOIN Factory f ON f.Id = o.FactoryId
+              WHERE o.PlanVersionId = @Pv AND o.Id = @Or",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
+        if (header is null || header.Id == 0)
+            return new LPS.APS.Core.Dto.StagePlanResultDto { PlanVersionId = planVersionId, OrderId = orderId, Found = false };
+        if ((hasD && allowedDomains!.Contains(header.DomainKey ?? "") is false)
+            || (hasF && header.FactoryCode is not null && allowedFactories!.Contains(header.FactoryCode) is false))
+            return new LPS.APS.Core.Dto.StagePlanResultDto { PlanVersionId = planVersionId, OrderId = orderId, Found = true, ScopeDenied = true };
+
+        var aggs = (await _connectionManager.QueryAsync<StageAggRow>(
+            @"SELECT t.StageCode, t.ProductionDepartmentId, pd.DeptName AS ProductionDepartmentName,
+                     MIN(t.PlannedStartTime) AS PlannedStart, MAX(t.PlannedEndTime) AS PlannedEnd,
+                     COUNT(*) AS TaskCount
+              FROM [Task] t
+              LEFT JOIN ProductionDepartment pd ON pd.Id = t.ProductionDepartmentId
+              WHERE t.PlanVersionId = @Pv AND t.OrderId = @Or
+              GROUP BY t.StageCode, t.ProductionDepartmentId, pd.DeptName
+              ORDER BY t.StageCode, t.ProductionDepartmentId",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+        var ins = (await _connectionManager.QueryAsync<StageInsRow>(
+            @"SELECT t.StageCode, t.ProductionDepartmentId, t.MTS_InstructionNo
+              FROM [Task] t
+              WHERE t.PlanVersionId = @Pv AND t.OrderId = @Or
+                AND t.MTS_InstructionNo IS NOT NULL AND t.MTS_InstructionNo <> ''
+              GROUP BY t.StageCode, t.ProductionDepartmentId, t.MTS_InstructionNo",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+        var insByStage = ins.GroupBy(x => (x.StageCode, x.ProductionDepartmentId))
+            .ToDictionary(g => g.Key, g => g.Select(x => x.MTS_InstructionNo!).OrderBy(x => x, StringComparer.Ordinal).ToList());
+
+        // R2/R3（11-30 4号位件）：Stage 表=本单**完整工艺链**。
+        // 已排 Stage 来自 Task 聚合；链上**未排 Stage**来自 demand-stage 事实（ScheduleExplanationFact，
+        // 谓词与 demand-reconciliation 的 ReconWhere **同一三族** UnscheduledSource）。
+        // 实测 Task 阶段集 ⊆ 该族阶段集（PV 999679：156/156、PV 999473：5,706/5,706）⇒ 并集可不重不漏。
+        // **不取 RoutingStage 作链源**：该族 614 组(单,Stage)中 138 组不在物料生效 RoutingStage（RoutingStage 另有 10 组该族没有）。
+        var chainRows = (await _connectionManager.QueryAsync<StageChainRow>(
+            @"SELECT f.StageCode,
+                     JSON_VALUE(f.EvidenceJson, '$.LogicalDemandKey') AS LogicalDemandKey
+              FROM ScheduleExplanationFact f
+              WHERE f.PlanVersionId = @Pv AND f.OrderId = @Or
+                AND JSON_VALUE(f.EvidenceJson, '$.UnscheduledSource')
+                    IN ('UNSCHEDULED_TASK', 'RECONCILIATION_REMAINDER', 'RECONCILIATION_FULLY_SCHEDULED')
+                AND f.StageCode IS NOT NULL
+              GROUP BY f.StageCode, JSON_VALUE(f.EvidenceJson, '$.LogicalDemandKey')",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+        var demandKeysByStage = chainRows
+            .Where(r => r.StageCode is not null)
+            .GroupBy(r => r.StageCode!, StringComparer.Ordinal)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(x => x.LogicalDemandKey).Where(k => !string.IsNullOrEmpty(k)).Select(k => k!)
+                      .Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToList(),
+                StringComparer.Ordinal);
+        var stageCodesWithTasks = aggs.Where(a => a.StageCode is not null)
+            .Select(a => a.StageCode!).ToHashSet(StringComparer.Ordinal);
+        var chainOnlyStages = demandKeysByStage.Keys.Where(s => !stageCodesWithTasks.Contains(s)).ToList();
+
+        // 未排 Stage 的生产部门：物料×Stage 默认映射（MaterialStageDeptContext.IsCurrent=1；
+        // 实测无重复键、1,314,291 生效行 DefaultProductionDepartmentId 零空；取不到=null 不猜）。
+        var chainDeptByStage = new Dictionary<string, (int? Id, string? Name)>(StringComparer.Ordinal);
+        if (chainOnlyStages.Count > 0)
+        {
+            var deptRows = (await _connectionManager.QueryAsync<StageDeptRow>(
+                @"SELECT c.StageCode, c.DefaultProductionDepartmentId AS ProductionDepartmentId, pd.DeptName AS ProductionDepartmentName
+                  FROM [Order] o
+                  JOIN MaterialStageDeptContext c ON c.MaterialId = o.MaterialId AND c.IsCurrent = 1
+                  LEFT JOIN ProductionDepartment pd ON pd.Id = c.DefaultProductionDepartmentId
+                  WHERE o.PlanVersionId = @Pv AND o.Id = @Or",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+            foreach (var r in deptRows.Where(r => r.StageCode is not null))
+                if (!chainDeptByStage.ContainsKey(r.StageCode!))
+                    chainDeptByStage[r.StageCode!] = (r.ProductionDepartmentId, r.ProductionDepartmentName);
+        }
+
+        var rows = aggs.Where(a => a.StageCode is not null).Select(a =>
+        {
+            var status = a.PlannedEnd is null ? "UNSCHEDULED"
+                : header.CustomerDueDate is null || a.PlannedEnd.Value.Date <= header.CustomerDueDate.Value.Date ? "SCHEDULED"
+                : "DELAYED";
+            insByStage.TryGetValue((a.StageCode, a.ProductionDepartmentId), out var nos);
+            demandKeysByStage.TryGetValue(a.StageCode!, out var keys);
+            return new LPS.APS.Core.Dto.StagePlanRowDto
+            {
+                StageCode = a.StageCode,
+                ProductionDepartmentId = a.ProductionDepartmentId,
+                ProductionDepartmentName = a.ProductionDepartmentName,
+                InstructionNos = nos ?? new List<string>(),
+                PlannedStart = a.PlannedStart,
+                PlannedEnd = a.PlannedEnd,
+                ScheduleStatus = status,
+                TaskCount = a.TaskCount,
+                StageSource = "TASK",
+                DepartmentSource = "TASK",
+                DemandKeys = keys ?? new List<string>()
+            };
+        }).ToList();
+
+        // 链上未排 Stage 出行：计划起止留空＋scheduleStatus=UNSCHEDULED＋taskCount=0（稿第 4 条末句要求完整链）
+        foreach (var stage in chainOnlyStages)
+        {
+            chainDeptByStage.TryGetValue(stage, out var dept);
+            demandKeysByStage.TryGetValue(stage, out var keys);
+            rows.Add(new LPS.APS.Core.Dto.StagePlanRowDto
+            {
+                StageCode = stage,
+                ProductionDepartmentId = dept.Id,
+                ProductionDepartmentName = dept.Name,
+                InstructionNos = new List<string>(),
+                PlannedStart = null,
+                PlannedEnd = null,
+                ScheduleStatus = "UNSCHEDULED",
+                TaskCount = 0,
+                StageSource = "DEMAND_CHAIN",
+                DepartmentSource = dept.Id is null ? null : "MATERIAL_STAGE_CONTEXT",
+                DemandKeys = keys ?? new List<string>()
+            });
+        }
+        rows = rows.OrderBy(r => r.StageCode, StringComparer.Ordinal)
+                   .ThenBy(r => r.ProductionDepartmentId ?? int.MinValue)
+                   .ToList();
+
+        return new LPS.APS.Core.Dto.StagePlanResultDto
+        { PlanVersionId = planVersionId, OrderId = orderId, Found = true, Rows = rows };
+    }
+
     private sealed class TreeHeaderRow
     {
         public long Id { get; set; }
         public string? OrderNo { get; set; }
         public string? OrderType { get; set; }
         public string? MaterialCode { get; set; }
+        public int? MaterialId { get; set; }
         public DateTime? CustomerDueDate { get; set; }
         public string? Status { get; set; }
         public string? DomainKey { get; set; }
@@ -1160,9 +1524,11 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
     {
         public long TaskId { get; set; }
         public string? TaskNo { get; set; }
+        public string? InstructionNo { get; set; }
         public int MaterialId { get; set; }
         public string? MaterialCode { get; set; }
         public string? MaterialName { get; set; }
+        public string? MaterialType { get; set; }
         public string? StageCode { get; set; }
         public int OperationSeq { get; set; }
         public string? OperationName { get; set; }
@@ -1205,6 +1571,19 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
     }
 
     /// <summary>两段式富化行：订单主要原因码（15 码白名单内 ImpactHours 最大者）</summary>
+    private sealed class OrderSupplyGapRow
+    {
+        public long OrderId { get; set; }
+        public int GapCount { get; set; }
+        public decimal GapQty { get; set; }
+    }
+
+    private sealed class OrderStagePairRow
+    {
+        public long OrderId { get; set; }
+        public string? StageCode { get; set; }
+    }
+
     private sealed class OrderExecDeptRow
     {
         public long OrderId { get; set; }
@@ -1216,4 +1595,43 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public long OrderId { get; set; }
         public string ReasonCode { get; set; } = string.Empty;
     }
+    private sealed class StageAggRow
+    {
+        public string? StageCode { get; set; }
+        public int? ProductionDepartmentId { get; set; }
+        public string? ProductionDepartmentName { get; set; }
+        public DateTime? PlannedStart { get; set; }
+        public DateTime? PlannedEnd { get; set; }
+        public int TaskCount { get; set; }
+    }
+
+    private sealed class StageInsRow
+    {
+        public string? StageCode { get; set; }
+        public int? ProductionDepartmentId { get; set; }
+        public string? MTS_InstructionNo { get; set; }
+    }
+
+    /// <summary>R8（11-30）：分组键映射行（闭包全量 TaskId → 分组属性原值）。</summary>
+    private sealed class NodeGroupRow
+    {
+        public long TaskId { get; set; }
+        public string? GroupKey { get; set; }
+    }
+
+    /// <summary>R3（11-30）：demand-stage 事实行（一 Stage 可对应多个 LogicalDemandKey）。</summary>
+    private sealed class StageChainRow
+    {
+        public string? StageCode { get; set; }
+        public string? LogicalDemandKey { get; set; }
+    }
+
+    /// <summary>R2（11-30）：物料×Stage 默认部门（MaterialStageDeptContext.IsCurrent=1）。</summary>
+    private sealed class StageDeptRow
+    {
+        public string? StageCode { get; set; }
+        public int? ProductionDepartmentId { get; set; }
+        public string? ProductionDepartmentName { get; set; }
+    }
+
 }
