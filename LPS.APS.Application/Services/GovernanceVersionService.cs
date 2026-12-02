@@ -1602,6 +1602,19 @@ public class GovernanceVersionService : IGovernanceVersionService
                     FieldName = "LockJson"
                 });
             }
+
+            // 必须前置门槛（2026-12-02 用户令）：ProtectedOrderTypes 为订单类型**必要门槛**（AND），
+            // 与其余触发（剩余时间阈值/延期/VIP/成熟度）的 OR 关系共同构成 DNF 触发语义。
+            // 门槛为空 ⇒ 无任何订单类型可被保护 ⇒ 发布拦截（fail-closed，不让"看着配置、实际恒不保护"的包上架）。
+            if (block.Trigger.ProtectedOrderTypes is not { Count: > 0 })
+            {
+                result.Errors.Add(new ValidationError
+                {
+                    Code = "INVALID_LOCK_ORDERTYPES",
+                    Message = "LockJson 必须配置 ProtectedOrderTypes（订单类型必要门槛，非空）——需求保护只有在订单类型属于该集合时才可能被触发（其余触发为 OR 关系）",
+                    FieldName = "LockJson"
+                });
+            }
         }
         catch (System.Text.Json.JsonException ex)
         {

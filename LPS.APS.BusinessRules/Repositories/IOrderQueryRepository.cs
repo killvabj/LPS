@@ -159,6 +159,16 @@ public interface IOrderQueryRepository
         IReadOnlySet<string>? allowedDomains = null,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// 0号位 12-01 裁定·**层①受控只读**：BOM 结构树（当前计划版本采用）——唯一绑定链
+    /// `PV+OrderCanonicalId→OrderBomRequestLink(RESOLVED)→BatchNo/ResolvedBOMNO/RepWorksetId/RequestDetailId→Workset 结构边`；
+    /// 状态 OK/NO_LINK/NO_BOM/AMBIGUOUS/QUERY_ERROR；节点键=Path（结构行定位键，非需求身份）。
+    /// </summary>
+    Task<LPS.APS.Core.Dto.OrderBomStructureResultDto> GetBomStructureAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        int skipNodes = 0, int takeNodes = 500, CancellationToken ct = default);
+
     /// <summary>④（11-30）：Stage 级计划行（后端聚合；不含无 Routing 的 Stage，待 R5 源修复）。</summary>
     Task<LPS.APS.Core.Dto.StagePlanResultDto> GetStagePlanAsync(
         int planVersionId, long orderId,

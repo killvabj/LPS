@@ -7,7 +7,7 @@ namespace LPS.APS.Application.Services;
 ///
 /// 【为什么必须有这个类】`ParameterSetVersion.*.$.Lock`（<see cref="LockBlock"/>）自 2026-08-27 起
 /// 就随冻结快照装进 <c>snapshot.Lock</c>，但**全仓零读者**：装进去、没人用。于是「需求保护」在配置面
-/// 一直是「已配置、有实值、不生效」。本类把 <see cref="ProtectionTriggerParams"/> 的触发条件
+/// 一直是「已配置、有实值、不生效」。本类把 <see cref="ProtectionTriggerParams"/> 的触发条件  
 /// 落成 <see cref="UpstreamDemand.ProtectionStatus"/>（`PROTECTED` / `UNPROTECTED`），
 /// 使其在<b>排序之前</b>成为需求的真实属性（B4 §1.5 / §3.1）。
 ///

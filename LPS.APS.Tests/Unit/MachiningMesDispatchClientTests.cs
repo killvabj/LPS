@@ -91,7 +91,9 @@ public class MachiningMesDispatchClientTests
         await stub.CreateWorkOrderAsync(Req(), CancellationToken.None);
 
         using var doc = JsonDocument.Parse(stub.Calls[0].Json);
-        var root = doc.RootElement;
+        Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+        Assert.Equal(1, doc.RootElement.GetArrayLength());
+        var root = doc.RootElement[0];
         Assert.Equal("17367276", root.GetProperty("productionInstructionNo").GetString());
         Assert.Equal("BJ_MACH", root.GetProperty("stageCode").GetString());
         Assert.Equal(999692, root.GetProperty("sourcePlanVersionId").GetInt32());

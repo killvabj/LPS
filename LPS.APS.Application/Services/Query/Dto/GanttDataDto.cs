@@ -301,6 +301,16 @@ public class GanttTaskDto
     /// <summary>生产指示号（Task.MTS_InstructionNo，A 桶关联 PI）。⚠ JSON 键=**`mtS_InstructionNo`**（同订单列表规律）。</summary>
     public string? MTS_InstructionNo { get; set; }
 
+    /// <summary>R1（12-02 4号位件）：**工序名**（`Task.OperationName` 直读；与 P05 清单同名同义）。JSON: operationName</summary>
+    public string? OperationName { get; set; }
+    /// <summary>R1：**大工艺中文名**（`ext_MES_StageDict.StageName`；字典缺码=null，不自造译名）。JSON: stageName</summary>
+    public string? StageName { get; set; }
+    /// <summary>R3：**根（顶层）订单号**——来自 `AllocationTaskShare.RootOrderId → [Order].OrderNo`（页内富化）；
+    /// 唯一根=有值；**多根/无份额行=null**（并用 `rootOrderCount` 区分 0/多）。JSON: rootOrderNo</summary>
+    public string? RootOrderNo { get; set; }
+    /// <summary>R3：该 Task 被几个根订单引用（0=无份额行；&gt;1=共享 Task，此时 rootOrderNo 为 null）。JSON: rootOrderCount</summary>
+    public int RootOrderCount { get; set; }
+
     /// <summary>执行批内部键（Task.StageExecutionBatchDraftKey，GUID 句柄，供追溯非展示）。JSON: stageExecutionBatchKey</summary>
     public string? StageExecutionBatchKey { get; set; }
 

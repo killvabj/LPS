@@ -36,6 +36,8 @@ public class TaskListItemDto
     /// <summary>主数据缺行 ⇒ null，前端回退编码，不编造。</summary>
     public string? MaterialName { get; init; }
 
+    /// <summary>R3（12-02）：任务自身所属订单 Id（A5 读订单侧数量/型号的键；不是根订单）。JSON: orderId</summary>
+    public long? OrderId { get; init; }
     public string? StageCode { get; init; }
     /// <summary>大工艺中文名（B1，11-20 4号位件）：`ext_MES_StageDict.StageName`（ODS 同义词，29 行主数据），
     /// 字典缺该码 ⇒ null=未提供（**不自造译名**）。</summary>
@@ -45,6 +47,16 @@ public class TaskListItemDto
     public string OperationCode { get; init; } = string.Empty;
     /// <summary>工序名（D05：99.07% 填充；null=未判定）。</summary>
     public string? OperationName { get; init; }
+
+    /// <summary>R2（12-02 4号位件）：**执行批内部键**（`Task.StageExecutionBatchDraftKey`；同键多行=同批多工序）。
+    /// 键名与甘特读面逐字一致。JSON: stageExecutionBatchKey</summary>
+    public string? StageExecutionBatchKey { get; init; }
+    /// <summary>R2：**执行批量**（`Task.StageExecutionBatchQty`）。JSON: stageExecutionBatchQty</summary>
+    public decimal? StageExecutionBatchQty { get; init; }
+    /// <summary>R3：**根（顶层）订单号**（页内富化 `AllocationTaskShare→[Order]`）：唯一根=有值，多根/无份额=null。JSON: rootOrderNo</summary>
+    public string? RootOrderNo { get; set; }
+    /// <summary>R3：该 Task 的根订单个数（0=无份额行；&gt;1=共享 Task）。JSON: rootOrderCount</summary>
+    public int RootOrderCount { get; set; }
 
     /// <summary>设备（与人工槽互斥补全：每行二者其一，999473 实测 16,303+11,718=28,021）。</summary>
     public int? ResourceId { get; init; }
@@ -97,6 +109,16 @@ public sealed class TaskDetailResultDto
     public bool Found { get; init; }
     public bool ScopeDenied { get; init; }
     public TaskListItemDto? Task { get; init; }
+
+    // ── R3（12-02 4号位件）：**订单侧**身份（`[Order]` 直读；任务侧物料≠订单侧型号，两者分别给）──
+    /// <summary>任务所属订单的数量（`[Order].Quantity`；不可关联=null）。JSON: orderQuantity</summary>
+    public decimal? OrderQuantity { get; init; }
+    /// <summary>订单侧物料编码（`[Order].MaterialCode`——**订单要产出的型号**，非任务侧物料）。JSON: orderMaterialCode</summary>
+    public string? OrderMaterialCode { get; init; }
+    /// <summary>订单侧物料名（同上；不可关联=null）。JSON: orderMaterialName</summary>
+    public string? OrderMaterialName { get; init; }
+    /// <summary>订单号（任务所属订单，`[Order].OrderNo`）。JSON: orderNo</summary>
+    public string? OrderNo { get; init; }
 
     // ── 版本身份（统一跳转上下文，v0.2 §5）──
     public string? VersionCode { get; init; }

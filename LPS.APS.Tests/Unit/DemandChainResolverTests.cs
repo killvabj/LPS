@@ -333,6 +333,31 @@ public class DemandChainResolverTests
     // 2026-11-25（0号位 v1.3 §4.5 剩余组合）：错误 ROOT/EDGE、悬空+多父边、部分合法/部分非法
     // ────────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// **2026-12-02（响应 2号位 段字段答复 §1.3）**：同需求多行角色**不一致**时，
+    /// 旧实现只比对 `rows[0]`（按 `BindingKey` 定序后的第一条）⇒ 只要首条角色与链一致就放行，
+    /// 另一条的错角色被静默吞掉。2号位 已确认「装载侧同需求 ScopeType 恒一致、不会发生」，
+    /// 并同意我方改为 fail-closed：**任一行不一致即拒**。
+    /// <para>本用例故意让**匹配的那条排在前面**（`A-ROOT` &lt; `B-EDGE`），以复现旧实现的放行路径。</para>
+    /// </summary>
+    [Fact]
+    public void 同需求多行角色不一致_即使首行匹配也拒_不静默吞掉错角色()
+    {
+        var idx = Index(
+            defs: new[] { Def("A", Steps((10, "A1")), scopeType: "ROOT") },
+            binds: new[]
+            {
+                Binding("D1", "A", bindingKey: "A-ROOT", scopeType: "ROOT"),   // 首行：与链一致
+                Binding("D1", "A", bindingKey: "B-EDGE", scopeType: "EDGE")    // 次行：角色错误
+            });
+
+        var ok = DemandChainResolver.TryResolve(idx, Demand("D1", MatA), out var stages, out var src);
+
+        Assert.False(ok);
+        Assert.Equal(DemandChainResolver.ChainSource.BindingRoleMismatch, src);
+        Assert.Empty(stages);
+    }
+
     [Fact]
     public void EDGE绑定指向ROOT链_同样判角色不匹配_不借链()
     {

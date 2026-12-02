@@ -134,7 +134,31 @@ public static class EffectiveStageChainResolver
         bool BomNoFilterApplied,
         bool WorksetIdFilterApplied,
         RequestIdentityState IdentityState,
-        bool IdentityAmbiguous = false);
+        bool IdentityAmbiguous = false)
+    {
+        /// <summary>
+        /// 首选 scope 内的**真实边实例**清单（scope ＋ 父件 ＋ WorksetId ＋ BOMNO ＋ 链签名）。
+        ///
+        /// 【为什么必须给出来（0号位 2026-11-27 G4 FRZ-05／v1.2 §3）】
+        ///   旧实现只在内部按 `InstanceKey` 分组、对外只回**链签名**：链内容相同的两条不同父边被合并成一个签名，
+        ///   调用方拿不到「是哪两条真实边」⇒ A35 边级 Issue 只能按形状键合并登记，正是 G4 明令禁止的形态。
+        ///   `ChainRefId` 也帮不上：它 = `scope:链签名`（不含父件），证明不了边身份。
+        ///   ⇒ 本清单是**唯一**可外传的真实边身份来源；`IsChosen` 标出实际选用的那一条。
+        ///
+        /// 【确定性】按 (父件, WorksetId, BOMNO) ordinal 升序；同签名多边时**首条**为 Chosen。
+        /// </summary>
+        public IReadOnlyList<ChainInstanceIdentity> CandidateInstances { get; init; }
+            = Array.Empty<ChainInstanceIdentity>();
+    }
+
+    /// <summary>一条**真实边实例**的身份（见 <see cref="Resolution.CandidateInstances"/>）。</summary>
+    public sealed record ChainInstanceIdentity(
+        string ScopeType,
+        string? ParentMaterialCode,
+        long? WorksetId,
+        string? BomNo,
+        string ChainKey,
+        bool IsChosen);
 
     /// <summary>
     /// 把**一个需求**在本批 StagePath 的候选行收敛为**唯一一条**有序链。
@@ -216,9 +240,14 @@ public static class EffectiveStageChainResolver
         // ① 行 → 实例链：实例 = (scope, 父件, WorksetId, BOMNO)；实例内同 StageCode 取 MIN(StageSeq)
         //    ⚠ 绝不跨实例合并 —— 跨实例合并就是「静默并集」本身。
         var byScope = new Dictionary<string, List<(string ChainKey, List<StageSequenceStep> Stages)>>(StringComparer.Ordinal);
+        // 真实边实例清单（G4 FRZ-05）：分组键直接取实例四元组，**不再**先压成 `InstanceKey` 字符串后丢弃分量。
+        var instanceList = new List<(string Scope, string? Parent, long? Workset, string? Bom, string ChainKey)>();
         foreach (var group in scoped
                      .Where(r => !string.IsNullOrEmpty(r.StageCode))
-                     .GroupBy(r => (Scope: NormalizeScope(r.ScopeType), Instance: InstanceKey(r))))
+                     .GroupBy(r => (Scope: NormalizeScope(r.ScopeType),
+                                    Parent: r.ParentMaterialCode,
+                                    Workset: r.WorksetId,
+                                    Bom: r.BomNo)))
         {
             var steps = group
                 .GroupBy(r => r.StageCode!, StringComparer.Ordinal)
@@ -234,9 +263,33 @@ public static class EffectiveStageChainResolver
             if (steps.Count == 0)
                 continue;
 
+            var chainKey = BuildChainKey(steps);
             if (!byScope.TryGetValue(group.Key.Scope, out var list))
                 byScope[group.Key.Scope] = list = new List<(string, List<StageSequenceStep>)>();
-            list.Add((BuildChainKey(steps), steps));
+            list.Add((chainKey, steps));
+            instanceList.Add((group.Key.Scope, group.Key.Parent, group.Key.Workset, group.Key.Bom, chainKey));
+        }
+
+        // 对外暴露的实例清单：只给首选 scope，按 (父件, WorksetId, BOMNO) 定序保证同输入同输出。
+        IReadOnlyList<ChainInstanceIdentity> InstancesOf(string scope, string? chosenKey)
+        {
+            var ordered = instanceList
+                .Where(x => string.Equals(x.Scope, scope, StringComparison.Ordinal))
+                .OrderBy(x => x.Parent ?? "￿", StringComparer.Ordinal)
+                .ThenBy(x => x.Workset?.ToString("D") ?? "￿", StringComparer.Ordinal)
+                .ThenBy(x => x.Bom ?? "￿", StringComparer.Ordinal)
+                .ToList();
+
+            // 同签名可能对多条真实边：按定序**首条**标 Chosen（与 ⑤「取首条」同一确定性口径）。
+            var chosenIdx = chosenKey is null
+                ? -1
+                : ordered.FindIndex(x => string.Equals(x.ChainKey, chosenKey, StringComparison.Ordinal));
+
+            return ordered
+                .Select((x, i) => new ChainInstanceIdentity(
+                    x.Scope, x.Parent, x.Workset, x.Bom, x.ChainKey,
+                    IsChosen: i == chosenIdx))
+                .ToList();
         }
 
         // ② 首选 scope 无行 ⇒ 无链（J14-01：删除跨 scope 回退）。
@@ -272,7 +325,11 @@ public static class EffectiveStageChainResolver
         {
             return new Resolution(preferredScope, false, Array.Empty<StageSequenceStep>(),
                 picked.Select(c => c.ChainKey).ToList(), otherLongest, otherCount,
-                bomNoFilterApplied, worksetIdFilterApplied, identityState, IdentityAmbiguous: true);
+                bomNoFilterApplied, worksetIdFilterApplied, identityState, IdentityAmbiguous: true)
+            {
+                // G4 FRZ-05：歧义必须能逐**真实边**登记，不能只回签名（同签名多父边会被合并）。
+                CandidateInstances = InstancesOf(preferredScope, chosenKey: null)
+            };
         }
 
         // ④' **身份未验证不得因「候选唯一」放行**（0号位 2026-11-26 v1.20 口径：
@@ -285,7 +342,10 @@ public static class EffectiveStageChainResolver
         {
             return new Resolution(preferredScope, false, Array.Empty<StageSequenceStep>(),
                 picked.Select(c => c.ChainKey).ToList(), otherLongest, otherCount,
-                bomNoFilterApplied, worksetIdFilterApplied, identityState, IdentityAmbiguous: true);
+                bomNoFilterApplied, worksetIdFilterApplied, identityState, IdentityAmbiguous: true)
+            {
+                CandidateInstances = InstancesOf(preferredScope, chosenKey: null)
+            };
         }
 
         // ⑤ 同 scope 内去重后「取最长」；条数相同时按链签名 ordinal 降序取定（**确定性**，不随机、不按行序）
@@ -294,7 +354,11 @@ public static class EffectiveStageChainResolver
         var rejected = picked.Skip(1).Select(c => c.ChainKey).ToList();
 
         return new Resolution(preferredScope, false, chosen.Stages, rejected, otherLongest, otherCount,
-            bomNoFilterApplied, worksetIdFilterApplied, identityState);
+            bomNoFilterApplied, worksetIdFilterApplied, identityState)
+        {
+            // 成功出链同样带实例身份：A34 `BindingRefs` 要用它写真实边，A35 要用它区分同签名多父边。
+            CandidateInstances = InstancesOf(preferredScope, chosen.ChainKey)
+        };
     }
 
     /// <summary>一条链的稳定签名：`StageSeq:StageCode` 按升序 `|` 连接（用于去重比较与告警输出）。</summary>
@@ -323,6 +387,9 @@ public static class EffectiveStageChainResolver
 
     /// <summary>
     /// 「请求＋边实例」隔离键（J12-02）。`WorksetId` 缺失（旧批次）时退化为 `BOMNO`。
+    ///
+    /// <para>2026-12-02：分组已改为直接用实例四元组（scope／父件／WorksetId／BOMNO），
+    /// 本方法不再参与分组，仅作为**语义说明与既有单测的对照**保留（删除会改变对外可读口径）。</para>
     /// </summary>
     private static string InstanceKey(InstanceRow r) =>
         string.Join("~",

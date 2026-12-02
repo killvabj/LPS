@@ -77,7 +77,8 @@ public static class DemandStageTimingProjector
         string? inputDigest = null,
         DateTime? createdAt = null,
         IReadOnlyDictionary<long, long?>? orderCanonicalById = null,
-        IReadOnlyDictionary<string, IReadOnlyList<StageSequenceStep>?>? chainByDemandKey = null)
+        IReadOnlyDictionary<string, IReadOnlyList<StageSequenceStep>?>? chainByDemandKey = null,
+        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey = null)
     {
         var rows = new List<DemandStageTimingResultRow>();
         if (demands is null || demands.Count == 0)
@@ -161,7 +162,7 @@ public static class DemandStageTimingProjector
                 //   **没有任何段时落 null**，不写空数组冒充「已产出」。
                 StageSegmentsJson    = segmentsJson,
                 InputDigest          = inputDigest,
-                EvidenceJson         = BuildEvidence(fact, d),
+                EvidenceJson         = BuildEvidence(fact, d, key, bindingsByDemandKey),
                 CreatedAt            = createdAt ?? DateTime.Now
             });
         }
@@ -217,6 +218,9 @@ public static class DemandStageTimingProjector
                 StageCode   = t.StageCode,
                 // 顺序只从链上取；链上没有就 null，不按到达顺序臆造
                 StageSeq    = step?.StageSeq,
+                // G4 07 v5.1.18 §A34 段字段点名 `ProductionDepartmentId`（v1.2 §3.1 已列）：链步现成有值，
+                //   链上查不到该 Stage 就留 null（OUTS/FINAL 等无部门阶段本就为空，不猜）。
+                ProductionDepartmentId = step?.ProductionDepartmentId,
                 // 执行厂同理：`StageDict.FactoryCode` → `Factory.Id`
                 StageFactoryId   = step?.StageFactoryId,
                 StageFactoryCode = step?.StageFactoryCode,
@@ -224,15 +228,73 @@ public static class DemandStageTimingProjector
                 EndTime     = t.EndTime,
                 LeadTimeHours = t.LeadTimeHours,
                 // Calendar/LT 命中层级（`DEPT_EXACT`／`FACTORY_STAGE_DEFAULT`／`GLOBAL_STAGE_DEFAULT`／`STAGE_LEADTIME_MISSING`）
-                LeadTimeMatchLevel = t.MatchLevel
+                LeadTimeMatchLevel = t.MatchLevel,
+                // ── 2026-12-02（0号位 11-24 v1.2 §3.1／G4 07 §A34；1号位 12-02 回执已确认口径）──
+                //   适用量＝**投入侧**（含良率放大），与主表 `DemandNetQty`（净量）不同口径，读侧不得相加。
+                ApplicableInputQty = t.ApplicableInputQty,
+                // 本段是否可信；false 时必须给原因，下游据此区分「段自己不可信」与「前面断了」
+                IsTrusted          = t.IsTrusted,
+                UntrustedReason    = t.UntrustedReason,
+                // G4 字段名 `CalendarEvidenceRef`：实际占用的日历片（列表，一个 Stage 常跨多片）
+                CalendarEvidenceRef = t.CalendarEvidence is null ? null : new
+                {
+                    t.CalendarEvidence.Level,
+                    t.CalendarEvidence.FactoryId,
+                    t.CalendarEvidence.DepartmentId,
+                    Segments = t.CalendarEvidence.Segments.Select(s => new
+                    {
+                        s.Start, s.End, s.Hours
+                    })
+                },
+                // G4 字段名 `SourceLeadTimeRef`：命中的参数行 Id（未命中为 null）
+                SourceLeadTimeRef  = t.SourceLeadTimeRowId,
+                // 交接等待命中证据；未命中为 null（不填 0）
+                HandoffWait        = t.HandoffWait is null ? null : new
+                {
+                    t.HandoffWait.FactoryCode,
+                    t.HandoffWait.FromStageCode,
+                    t.HandoffWait.ToStageCode,
+                    t.HandoffWait.WaitMinutes,
+                    t.HandoffWait.TimeBasis
+                }
             });
         }
 
         return System.Text.Json.JsonSerializer.Serialize(segments);
     }
 
-    private static string BuildEvidence(DemandCompletionFact fact, LogicalProductionDemand demand)
+    /// <summary>
+    /// 证据 JSON。
+    ///
+    /// <para><b>`BindingRefs` 是 G4 明文要求</b>（07 v5.1.18 §A34／0号位 11-24 裁决 v1.2 §3 逐字）：
+    /// 「`EvidenceJson.BindingRefs` 保留 `BindingKey/ParentDemandKey或真实边/Scope/BOMNO/WorksetId/NeedBy/Qty`，
+    /// 不得仅凭 JSON 生成第二需求身份。」
+    ///   ⇒ 这里逐条**真实边**列（`BindingKey` 已编入父件与边 Workset），**只做引用与追溯**，
+    ///     不参与任何身份判定、不复制权威数量。</para>
+    ///
+    /// <para><b>数量只在「单边」时给</b>：我们手上只有需求级净量，没有逐边拆分；
+    ///   ⇒ 一个需求挂多条真实边时不填 `Qty`（填了就等于凭空拆分，正是 G4 禁止的「用 JSON 隐藏应核数量」），
+    ///   改以 `QtyScope=DEMAND_LEVEL`／`QtyRef` 标出数量出处，由读侧回到权威账取数。</para>
+    /// </summary>
+    private static string BuildEvidence(
+        DemandCompletionFact fact,
+        LogicalProductionDemand demand,
+        string logicalDemandKey,
+        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey)
     {
+        IReadOnlyList<DemandStageChainBinding>? bindings = null;
+        bindingsByDemandKey?.TryGetValue(logicalDemandKey, out bindings);
+
+        // 同需求内去重（同键同边重复输入不重复列），并按键定序 —— 保证同输入同输出。
+        var refs = (bindings ?? Array.Empty<DemandStageChainBinding>())
+            .Where(b => b is not null && !string.IsNullOrEmpty(b.BindingKey))
+            .GroupBy(b => b.BindingKey, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderBy(b => b.BindingKey, StringComparer.Ordinal)
+            .ToList();
+
+        var singleEdge = refs.Count == 1;
+
         var payload = new
         {
             AllocationSequence           = demand.AllocationSequence,
@@ -241,7 +303,33 @@ public static class DemandStageTimingProjector
             fact.RequiredStageCompletionTime,
             StartStageCode               = demand.StartStageCode,
             RequiredAvailableTime        = demand.RequiredAvailableTime,
-            demand.UOM
+            demand.UOM,
+            // G4 逐字字段名：BindingRefs
+            BindingRefs = refs.Select(b => new
+            {
+                b.BindingKey,
+                // 父需求键当前载体未提供（`ParentDemandKey` 恒 null）⇒ 以**真实边**满足要求：
+                //   父件物料码 + 边 Workset + BOMNO 三者可唯一定位一条 BOM 边。
+                ParentDemandKey    = b.ParentDemandKey,
+                ParentMaterialCode = b.ParentMaterialCode,
+                Scope              = b.StageScopeType,
+                BOMNO              = b.ResolvedBOMNO,
+                WorksetId          = b.RepWorksetId,
+                NeedBy             = demand.RequiredAvailableTime,
+                // 单边才给数量；多边不给（见方法注释，避免凭空拆分）
+                Qty                = singleEdge ? demand.NetOutputQty : (decimal?)null,
+                b.ChainRefId,
+                b.Status
+            }),
+            // 没有产段的 Stage（1号位 12-02 回执 §三.2）：**段数组里没有 ≠ 该 Stage 没发生**。
+            //   A34 段数组只承载「有合法时间的段」，失败段只能落这里；数量/原因均不复制权威账。
+            UntimedStages = (fact.UntimedStages ?? Array.Empty<UntimedStageFact>())
+                .Where(u => u is not null && !string.IsNullOrEmpty(u.StageCode))
+                .Select(u => new { u.StageCode, u.Reason })
+                .ToList(),
+            EdgeCount            = refs.Count,
+            QtyScope             = singleEdge ? "EDGE" : (refs.Count > 0 ? "DEMAND_LEVEL_NOT_SPLIT" : "NONE"),
+            QtyRef               = "LogicalProductionDemand.NetOutputQty（权威账不复制）"
         };
         return System.Text.Json.JsonSerializer.Serialize(payload);
     }

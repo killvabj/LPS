@@ -24,6 +24,66 @@ namespace LPS.APS.Scheduling.Solvers;
 public class FiniteCapacitySolver : IFiniteCapacityScheduler
 {
     /// <summary>
+    /// 测试/开发注入：覆盖 K07 只读探针开关（<c>null</c> ⇒ 读环境变量 <c>APS_K07_PROBE</c>）。
+    /// **只影响诊断正文，不影响排程判定**；不是生产参数、不落库。
+    /// </summary>
+    internal bool? K07ProbeOverride { get; set; }
+
+    /// <summary>测试/开发注入：直接指定 K07 探针模式（含 CompareAll）；优先级高于 <see cref="K07ProbeOverride"/>。</summary>
+    internal K07ProbeMode? K07ProbeModeOverride { get; set; }
+
+    /// <summary>
+    /// 测试/开发注入：开启跨物料数量闸（0号位 v2.8 §3 Q11）。
+    /// <c>null</c>/<c>false</c> ⇒ 保留改前行为（只按时间下界判齐套）。**不是生产参数、不落库、未正式启用**。
+    /// </summary>
+    internal bool? CrossMaterialQuantityGateOverride { get; set; }
+
+    /// <summary>
+    /// 测试/开发注入：K06 P4 受控入口（0号位 v2.9 §3）。
+    /// <c>null</c>/<see cref="K06P4Mode.Off"/> ⇒ 生产行为逐字不变。**不是正式启用授权、不落库**。
+    /// </summary>
+    internal K06P4Mode? K06P4ModeOverride { get; set; }
+
+    /// <summary>
+    /// 把 Phase2 的份额字典（`FinalDraftId → (DemandKey, ShareQty)`）转成 K06 事件所需的
+    /// `AllocationTaskShare`；`AllocationSequence` 从 `AllocationLineage` 按需求键回查，查不到填 0。
+    /// </summary>
+    private static List<AllocationTaskShare> BuildK06Shares(
+        InitialScheduleResult scheduleResult, DomainSolveRequest request)
+    {
+        if (scheduleResult.AllocationTaskShare is not { Count: > 0 } shareMap)
+        {
+            return new List<AllocationTaskShare>();
+        }
+
+        var seqByDemand = (request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+            .Where(l => !string.IsNullOrEmpty(l.DemandKey))
+            .GroupBy(l => l.DemandKey, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().AllocationSequence, StringComparer.Ordinal);
+
+        var shares = new List<AllocationTaskShare>();
+        foreach (var kv in shareMap)
+        {
+            foreach (var (demandKey, shareQty) in kv.Value)
+            {
+                shares.Add(new AllocationTaskShare
+                {
+                    FinalDraftId = kv.Key,
+                    AllocationSequence = seqByDemand.TryGetValue(demandKey, out var seq) ? seq : 0L,
+                    ComponentQty = shareQty
+                });
+            }
+        }
+        return shares;
+    }
+
+    /// <summary>
+    /// 测试/开发注入：把 P2 正排/倒排入口切到统一原语（v2.8 §2.2 生产候选适配器）。
+    /// <c>null</c> ⇒ <see cref="K07AdapterMode.Off"/>（旧路径逐字不变）。**不是生产参数、不落库、未正式启用**。
+    /// </summary>
+    internal K07AdapterMode? K07AdapterModeOverride { get; set; }
+
+    /// <summary>
     /// 执行单域有限产能排程（IFiniteCapacityScheduler接口实现）
     /// 文档：《APS_V1_1号位有限产能排程开发实施包_v1.2_20260906_PI_Position执行起点上下文冻结对齐版.md》§六 五阶段流程
     /// </summary>
@@ -136,12 +196,31 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
         }
         SolverDiagnostics.EndPhase(p1, 1);
 
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2「再 P4/P5」）──
+        //   模式经 `ConstraintContext` 下发：P4/P5 的静态找槽入口直接读，无需改 5 处调用签名。
+        //   Off（默认）⇒ 不建会话、不调原语，热路径零额外成本。
+        constraints.K07AdapterMode = K07AdapterModeOverride ?? K07AdapterMode.Off;
+        constraints.K07AdapterSession = constraints.K07AdapterMode == K07AdapterMode.Off
+            ? null
+            : new K07AdapterSession();
+
+        // 2026-12-02（v2.8 §3 Q11）：跨物料数量闸，默认关闭。
+        constraints.EnforceCrossMaterialQuantityGate = CrossMaterialQuantityGateOverride == true;
+
+        // 2026-12-02（v2.9 §3 K06）：P4 受控入口，默认 Off。
+        constraints.K06P4Mode = K06P4ModeOverride ?? K06P4Mode.Off;
+
         // ═══════════════════════════════════════════════
         // Phase 2: 初始有限产能排程
         // ═══════════════════════════════════════════════
         SolverDiagnostics.SetPhase("Phase2");
         cancellationToken.ThrowIfCancellationRequested();
-        var phase2 = new PhaseTwoInitialScheduler();
+        var phase2 = new PhaseTwoInitialScheduler
+        {
+            K07ProbeOverride = K07ProbeOverride,
+            K07ProbeModeOverride = K07ProbeModeOverride,
+            K07AdapterModeOverride = K07AdapterModeOverride
+        };
         var p2 = SolverDiagnostics.StartPhase();
         InitialScheduleResult scheduleResult;
         try
@@ -198,8 +277,59 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
         cancellationToken.ThrowIfCancellationRequested();
         var phase4 = new PhaseFourLocalRepair();
         var p4 = SolverDiagnostics.StartPhase();
+        // 2026-12-02（v2.9 §3.4）：Enforce 模式下先拍 P4 前基线，供被拦需求整体恢复。
+        IReadOnlyList<FinalTaskDraft>? preP4Tasks = constraints.K06P4Mode == K06P4Mode.Enforce
+            ? scheduleResult.ScheduledTasks.ToList()
+            : null;
         var repairResult = phase4.Repair(request, scheduleResult, diagnostics, constraints, cancellationToken);
         SolverDiagnostics.EndPhase(p4, 4);
+
+        // ── 2026-12-02（v2.9 §3 K06）：P4 受控入口闸 ──
+        //   默认 Off ⇒ 一段不执行、行为逐字不变。
+        //   Validate：只追加一条诊断（事件数/拒绝数），不改任务。
+        //   Enforce：缺 ATS 的**修复任务**不进入结果，其需求回落到未排（由 Phase5 按既有口径出原因）。
+        //   ⚠ 只拦「P4 新修出来的任务」；已由 Phase2 落定的任务不在此处回滚（回滚需完整事务，另批）。
+        if (constraints.K06P4Mode != K06P4Mode.Off)
+        {
+            var combinedTasks = new List<FinalTaskDraft>(
+                scheduleResult.ScheduledTasks.Count + repairResult.RepairedTasks.Count);
+            combinedTasks.AddRange(scheduleResult.ScheduledTasks);
+            combinedTasks.AddRange(repairResult.RepairedTasks);
+
+            var sharesForGate = BuildK06Shares(scheduleResult, request);
+            var gate = K06BatchLedger.EvaluateP4Gate(request, combinedTasks, sharesForGate);
+
+            if (constraints.K06P4Mode == K06P4Mode.Enforce && gate.BlockedDemandKeys.Count > 0)
+            {
+                // 恢复被拦需求的 P4 前基线（含 P4 移动过的 Phase2 任务），再标未排。
+                K06BatchLedger.RestoreDemandBaseline(
+                    scheduleResult.ScheduledTasks,
+                    preP4Tasks ?? Array.Empty<FinalTaskDraft>(),
+                    repairResult.RepairedTasks,
+                    gate.BlockedDemandKeys);
+
+                foreach (var key in gate.BlockedDemandKeys)
+                {
+                    if (!repairResult.StillUnscheduledKeys.Contains(key))
+                    {
+                        repairResult.StillUnscheduledKeys.Add(key);
+                    }
+                }
+            }
+
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(k06-p4-gate)",
+                ReasonCode = "K06_P4_GATE",
+                Level = "Info",
+                Message = $"K06 P4 受控入口（{constraints.K06P4Mode}）：事件 {gate.Events.Count} 条、"
+                          + $"拒绝 {gate.Rejections.Count} 条、涉及需求 {gate.BlockedDemandKeys.Count} 个"
+                          + (constraints.K06P4Mode == K06P4Mode.Enforce
+                              ? "；缺 ATS 的修复任务已挡在结果外（需求回落未排）"
+                              : "；仅诊断，不改任务")
+                          + "。供给身份按 AllocationLineage.SupplyType 判定，不用 TimeBasis。"
+            });
+        }
 
         // 2026-11-14 探针：Phase4 之后的合并结果（与 Phase5 入口同口径）
         //   —— Phase4 会**原地替换** `scheduleResult.ScheduledTasks` 并把新增批放进 `RepairedTasks`，
@@ -226,6 +356,21 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
         var finalResult = phase5.Compress(request, scheduleResult, repairResult, diagnostics, constraints, cancellationToken);
         SolverDiagnostics.EndPhase(p5, 5);
 
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：P4/P5 汇总只作诊断正文 ──
+        //   Off ⇒ 会话为 null ⇒ 不发任何 TraceNote。开启后也只追加一条 Info 痕迹。
+        //   ⚠ `DomainSolveResult` 是 class（非 record）⇒ 不在此处复制，缓存到下方重组装时追加。
+        SolveTraceNote? p45AdapterNote = constraints.K07AdapterSession is { Records: > 0 } p45Adapter
+            ? new SolveTraceNote
+            {
+                Key = "(k07-adapter-p45)",
+                ReasonCode = "K07_SLOT_ADAPTER_P4P5",
+                Level = "Info",
+                Message = "K07 生产候选适配器（P4/P5 受控启用，仅合成夹具验证）：" + p45Adapter.Summary()
+                          + "。P4/P5 同样恒不跨窗；跨窗救援仍由 AllowCrossWindowSlot + CrossWindowSlotLocator 承担。"
+                          + "未正式启用。"
+            }
+            : null;
+
         // 补充耗时统计
         var elapsed = (long)(DateTime.UtcNow - startTime).TotalMilliseconds;
         finalResult = new DomainSolveResult
@@ -239,7 +384,11 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
             PhysicalPeggingDrafts = finalResult.PhysicalPeggingDrafts,
             ExplanationFacts = finalResult.ExplanationFacts,
             // B.2：透传 Phase5 导出的求解过程追溯 —— 此前重组装漏拷，会静默丢弃 2号位 r13494 落地的 SolveTraceNotes 载体
-            SolveTraceNotes = finalResult.SolveTraceNotes,
+            // 2026-12-02（v2.8 §2.2）：P4/P5 适配器开启时追加一条 Info（关闭时 `p45AdapterNote == null` ⇒ 逐字不变）。
+            SolveTraceNotes = p45AdapterNote is null
+                ? finalResult.SolveTraceNotes
+                : (finalResult.SolveTraceNotes ?? Array.Empty<SolveTraceNote>())
+                  .Append(p45AdapterNote).ToArray(),
             // §④⑤⑨：透传 Phase5 构建的 Demand 级时间事实 —— **同一类漏拷缺陷的第二次实例**（与上一行
             //   SolveTraceNotes 同因）：`PhaseFiveCompression.cs:210` 已由 `StageTimingNodeBuilder.Build`
             //   构建 `DemandCompletions`，但本重组装未拷贝 ⇒ `SolveAsync`（唯一端到端入口）返回的

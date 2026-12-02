@@ -1891,6 +1891,37 @@ internal class ConstraintContext
     internal bool AllowCrossWindowSlot { get; set; }
 
     /// <summary>
+    /// **K07 生产候选适配器模式**（0号位 执行函 v2.8 §2.2）。
+    /// <para><see cref="K07AdapterMode.Off"/>（默认）⇒ P4/P5 的静态找槽走既有
+    /// `FindFirstAvailableSlot` + 日历循环，结果逐位不变。</para>
+    /// <para>非 Off ⇒ P4/P5 复用 <see cref="K07SlotAdapter.LocateForward"/> 产出的候选；
+    /// 跨窗救援仍由本类的 <see cref="AllowCrossWindowSlot"/> + `CrossWindowSlotLocator` 兜底。</para>
+    /// <para>**仅供内部注入**（测试/受控验证），无环境变量、无生产参数、不落库。</para>
+    /// </summary>
+    internal K07AdapterMode K07AdapterMode { get; set; } = K07AdapterMode.Off;
+
+    /// <summary>
+    /// P4/P5 入口的适配器计数会话（<see cref="K07AdapterMode"/> 为 Off 时恒为 <c>null</c>）。
+    /// 只作诊断正文；不改判定、不改 Task。
+    /// </summary>
+    internal K07AdapterSession? K07AdapterSession { get; set; }
+
+    /// <summary>
+    /// **K06 P4 受控入口模式**（0号位 v2.9 §3）。默认 <see cref="K06P4Mode.Off"/> ⇒ 生产行为逐字不变。
+    /// <para>`Validate` 只追加一条诊断；`Enforce` 把缺 ATS 的修复任务挡在结果外（需求回落到未排）。</para>
+    /// <para>仅内部注入（测试/受控验证），无环境变量、不落库。</para>
+    /// </summary>
+    internal K06P4Mode K06P4Mode { get; set; } = K06P4Mode.Off;
+
+    /// <summary>
+    /// **跨物料数量闸**（0号位 v2.8 §3 Q11）：开启后父件必须由「可信可用数量 ≥ 逐边必要量」才可排，
+    /// 多父不重复消费同一份可信量；不足则保留真实未满足量（不假齐套）。
+    /// <para><b>默认 false</b>：保留改前行为（只要子件有合法时间下界即可排）。
+    /// 由 <c>FiniteCapacitySolver.CrossMaterialQuantityGateOverride</c>（测试/受控）开启，不读环境变量、不落库。</para>
+    /// </summary>
+    internal bool EnforceCrossMaterialQuantityGate { get; set; }
+
+    /// <summary>
     /// 工序依赖图：MaterialId → <see cref="RoutePathKey"/>(RouteCode, PathId) → 工序依赖关系。
     /// 键升维依据见 <see cref="RoutePathKey"/>（v1.6 新增要求 + Q1「禁止跨 Path 连边」）。
     /// 旧键为 RouteCode 单键 ⇒ V2 多路径时把互斥备选路径并成一张图（跨 Path 连边）。
@@ -2571,6 +2602,23 @@ internal class ConstraintContext
     public ConcurrentDictionary<string, string> Phase2BlockedDetails { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// **Phase2 逐需求结构化出口诊断**（2026-12-02，0号位 v2.6 I-07「A-2 失败原因下沉」）。
+    ///
+    /// <para><b>与 <see cref="Phase2BlockedDetails"/> 的区别</b>：后者是一段人可读正文；
+    /// 本表是**产生出口时当场写入的机器可读字段**（第一拒绝条件 / 根因 / 级联来源 /
+    /// 候选多原因 / 技术预算退出 / 证据等级）。Phase5 直接读字段拼出口，
+    /// **不再事后按 Reason 码名或文本关键词猜根因** —— 0号位 明文禁止「按码名伪归因」。</para>
+    ///
+    /// <para><b>并发与候选隔离</b>：与 <see cref="Phase2BlockedDetails"/> 完全同口径 ——
+    /// `ConcurrentDictionary` + 候选试排各自一份（见 <see cref="ShallowCloneForTrial"/>）。</para>
+    ///
+    /// <para><b>值域</b>：`*Code` 是本方**内部诊断词表**（`P2_*` 出口名），
+    /// **不是**对外冻结 15 码；对外 `UnscheduledTasks.Reason` 一个字不改。</para>
+    /// </summary>
+    public ConcurrentDictionary<string, Phase2BlockDiagnostic> Phase2BlockDiagnostics { get; set; }
+        = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// 2026-10-27 四十三刀：**候选试排用的浅拷贝上下文**（候选并行的前置条件）。
     ///
     /// 【为什么需要】候选试排会往上下文里写两个成员：`ProductTimeline`（逐候选 `realTimeline.Clone()` 后
@@ -2597,6 +2645,8 @@ internal class ConstraintContext
         // 2026-11-26：Phase2 自报出口正文同样「每候选一份」——否则后写候选的批数/工时
         //   会覆盖选中方案的，最终报文出现「2 批的批数 + 3 批的工时」（999634_191332 实测 1.5 倍差）。
         clone.Phase2BlockedDetails = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        // 2026-12-02：结构化出口诊断同样「每候选一份」——不许后写候选覆盖选中方案的根因。
+        clone.Phase2BlockDiagnostics = new ConcurrentDictionary<string, Phase2BlockDiagnostic>(StringComparer.Ordinal);
         // 0号位 v1.7：原始净量登记是「候选试排可写」状态 ⇒ 各候选一份副本（并行候选不得互相污染）。
         clone.RawBatchNetByExecutionBatchKey = new Dictionary<string, decimal>(RawBatchNetByExecutionBatchKey, StringComparer.Ordinal);
         // 2026-11-20：失败批候选路径表在候选试排里也会被写（同一批可能多次试排）⇒ 各候选各一份，不互相污染。
@@ -3025,4 +3075,74 @@ internal class ResourceBlockInfo
     public DateTime StartTime { get; set; }
     public DateTime EndTime { get; set; }
     public string Reason { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// **Phase2 出口的机器可读诊断**（2026-12-02，0号位 v2.6 §2 I-07 落码）。
+///
+/// <para><b>为什么不能只用文本</b>：0号位 明确「不得按码名伪归因」「NO_SLOT 不等于产能不足、
+/// NO_ROUTING 不等于工艺坏、预算耗尽不等于无解」。文本正文用于人读；
+/// 本类用于**判定与导出**：字段在产生出口时写入，Phase5 只读不改写、不推断。</para>
+///
+/// <para><b>证据等级（<see cref="EvidenceLevel"/>）</b>：
+/// <list type="table">
+///   <item><term>`FACT_INPUT`</term><description>输入载荷直接可证（无路由行 / 无资格行 / 空工序 / 路径缺失）</description></item>
+///   <item><term>`FACT_CALENDAR`</term><description>真实资源日历/工作窗可证（无窗、窗长不足）</description></item>
+///   <item><term>`FACT_OCCUPANCY`</term><description>本 Run 已落定占用可证（被占满）</description></item>
+///   <item><term>`TECHNIQUE`</term><description>技术未求解（找槽全失败/候选全失败/预算停止）——**不等于业务不可行**</description></item>
+///   <item><term>`UNKNOWN`</term><description>缺证，**不得猜**</description></item>
+/// </list></para>
+///
+/// <para><b>值域</b>：`*Code` 为内部诊断词表（`P2_*`），不进冻结 15 码。</para>
+/// </summary>
+internal sealed class Phase2BlockDiagnostic
+{
+    /// <summary>第一条真实拒绝条件（哪道门先拦下），如 `P2_NO_ROUTING`。</summary>
+    public string FirstRejectionCode { get; init; } = Phase2BlockCodes.Unknown;
+
+    /// <summary>最终根因（可能是第一拒绝，也可能是其后的更深层原因）。</summary>
+    public string RootCauseCode { get; init; } = Phase2BlockCodes.Unknown;
+
+    /// <summary>级联来源需求键（如父件因哪个子件未排）；无级联为 null。</summary>
+    public string? CascadeSourceDemandKey { get; init; }
+
+    /// <summary>同一需求被多条候选路径拒绝时的逐候选原因（去重后）。</summary>
+    public IReadOnlyList<string> CandidateRejectionCodes { get; init; } = Array.Empty<string>();
+
+    /// <summary>技术预算/上限退出（**不等于无解**，只表示本轮停止搜索）。</summary>
+    public bool BudgetExhausted { get; init; }
+
+    /// <summary>证据等级：FACT_INPUT / FACT_CALENDAR / FACT_OCCUPANCY / TECHNIQUE / UNKNOWN。</summary>
+    public string EvidenceLevel { get; init; } = Phase2BlockEvidence.Unknown;
+
+    /// <summary>原始人可读正文（与 `Phase2BlockedDetails` 同一条；保留供定位）。</summary>
+    public string Detail { get; init; } = string.Empty;
+}
+
+/// <summary>Phase2 内部诊断码（**非**冻结 15 码；仅用于本方出口根因与审计）。</summary>
+internal static class Phase2BlockCodes
+{
+    public const string Unknown = "P2_UNKNOWN";
+    public const string ContinuationInputIncomplete = "P2_CONTINUATION_INPUT_INCOMPLETE";
+    public const string NoRouting = "P2_NO_ROUTING";
+    public const string FixedPathMissing = "P2_FIXED_PATH_MISSING";
+    public const string FixedPathModeInvalid = "P2_FIXED_PATH_MODE_INVALID";
+    public const string NoOperations = "P2_NO_OPERATIONS";
+    public const string RoutingCycle = "P2_ROUTING_CYCLE";
+    public const string CrossMaterialCycle = "P2_CROSS_MATERIAL_CYCLE";
+    public const string NoMaterial = "P2_NO_MATERIAL";
+    public const string NoEligibleResource = "P2_NO_ELIGIBLE_RESOURCE";
+    public const string NoSlot = "P2_NO_SLOT";
+    public const string ChildUnavailable = "P2_CHILD_UNAVAILABLE";
+    public const string BatchNotLanded = "P2_BATCH_NOT_LANDED";
+}
+
+/// <summary>Phase2 出口的证据等级取值（见 <see cref="Phase2BlockDiagnostic"/>）。</summary>
+internal static class Phase2BlockEvidence
+{
+    public const string FactInput = "FACT_INPUT";
+    public const string FactCalendar = "FACT_CALENDAR";
+    public const string FactOccupancy = "FACT_OCCUPANCY";
+    public const string Technique = "TECHNIQUE";
+    public const string Unknown = "UNKNOWN";
 }

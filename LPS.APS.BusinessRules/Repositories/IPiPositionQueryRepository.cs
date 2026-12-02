@@ -34,5 +34,13 @@ public interface IPiPositionQueryRepository
     Task<List<PiPositionDto>> GetByProductionInstructionAsync(
         int planVersionId,
         string productionInstructionNo,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null);
+
+    /// <summary>P07（12-01）：**单 PI 位置总量**（服务端聚合，供 P07 展开行「PI 剩余总量」列）。</summary>
+    Task<PiPositionTotalDto> GetTotalAsync(
+        int planVersionId,
+        string productionInstructionNo,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null);
 }

@@ -131,24 +131,23 @@ public class DemandTechnicalIssueProjectorTests
         r.ConflictDemandCount.Should().Be(2, "冲突计数按绑定条数，不因去重而少报");
     }
 
-    // ── ⑤c 共享供给批：同需求两条父边同形状键 ⇒ 一行保住、两条边全在证据里 ──────
+    // ── ⑤c 逐真实边一行（0号位 2026-11-27 G4 FRZ-05）─────────────────────────
     //
-    // 0号位 v1.20 §二十五.3 场景：同一合法供给批、相同阈值与到达时点，
-    // 父件 A 承接 100、父件 B 承接 200 —— 两条边必须**都可追溯**，不能因形状键相同而丢一条。
+    // G4 逐字：「A35 边级 Issue 按真实 BindingKey 登记，不能统一降为 NULL、冒充解析成功或以另一边覆盖；
+    // 不同真实边不得合并覆盖。」⇒ BindingKey 现编入父件与边 Workset，同一需求两条父边 = 两行。
     [Fact]
-    public void 同需求两条父边同形状键_不丢边_两条ChainRefId都在证据里()
+    public void 同需求两条真实父边_逐边一行_各自带自己的父件键()
     {
-        // 形状键相同（同 scope|BOMNO|workset），但父件不同 ⇒ ChainRefId 不同
-        var b1 = Binding("K1", StageChainBindingStatus.Conflict, "ROOT|B1|11", new[] { "10:A|20:B" });
+        var b1 = Binding("K1", StageChainBindingStatus.Conflict, "ROOT|B1|PA|11", new[] { "10:A|20:B" });
         var b2 = new DemandStageChainBinding
         {
             LogicalDemandKey = "K1",
-            BindingKey = "ROOT|B1|11",          // ← 与 b1 同形状键（不含父件）
+            BindingKey = "ROOT|B1|PB|11",        // ← 父件进键 ⇒ 与 b1 不同边
+            ParentMaterialCode = "PB",
             Status = StageChainBindingStatus.Conflict,
             StageScopeType = "ROOT",
             ResolvedBOMNO = "B1",
             RepWorksetId = 11,
-            ChainRefId = "ROOT:~PA~11~B1",      // ← 父件进实例键 ⇒ 与 b1 不同
             CandidateChainSignatures = new[] { "10:A|20:C" },
             CandidateChainCount = 1
         };
@@ -156,23 +155,36 @@ public class DemandTechnicalIssueProjectorTests
         var r = DemandTechnicalIssueProjector.Project(
             Pv, Run, Domain, new[] { Demand("K1") }, new[] { b1, b2 });
 
-        r.Rows.Should().ContainSingle("唯一键不含父件，拆两行会插入失败 ⇒ 必须一行");
-        var ev = r.Rows.Single().EvidenceJson!;
-        ev.Should().Contain("ROOT:~PA~11~B1", "第二条边的 ChainRefId 不得丢");
-        ev.Should().Contain("\"EdgeCount\":2", "合并了几条边必须写进证据");
-        r.MultiEdgeCollapsedCount.Should().Be(1, "发生合并要可察觉");
-        r.CollapsedEdgeTotal.Should().Be(2, "合并的边总数=2，证明没丢");
+        r.Rows.Should().HaveCount(2, "两条真实边各一行，不得合并覆盖");
+        r.Rows.Select(x => x.BindingKey).Should().BeEquivalentTo(new[] { "ROOT|B1|PA|11", "ROOT|B1|PB|11" });
+        r.Rows.All(x => x.BindingKey is not null).Should().BeTrue("边级 Issue 的 BindingKey 不得降为 NULL");
+        r.MultiEdgeDemandCount.Should().Be(1);
+        r.MultiEdgeTotal.Should().Be(2);
+        r.Rows.Should().OnlyContain(x => x.EvidenceJson!.Contains("\"ParentMaterialCode\""));
     }
 
     [Fact]
-    public void 单边场景_不产生合并计数()
+    public void 单边场景_不产多边计数()
     {
         var r = DemandTechnicalIssueProjector.Project(
             Pv, Run, Domain, new[] { Demand("K1") },
             new[] { Binding("K1", StageChainBindingStatus.Conflict) });
 
-        r.MultiEdgeCollapsedCount.Should().Be(0);
-        r.Rows.Single().EvidenceJson.Should().Contain("\"EdgeCount\":1");
+        r.MultiEdgeDemandCount.Should().Be(0);
+        r.Rows.Single().EvidenceJson.Should().Contain("\"ParentMaterialCode\"");
+    }
+
+    [Fact]
+    public void 同一绑定重复输入_只落一行且可察觉()
+    {
+        // 键完全相同 = 同一条边的重复输入，不是两条边；唯一键会拦，故显式去重并计数。
+        var b = Binding("K1", StageChainBindingStatus.Conflict);
+        var r = DemandTechnicalIssueProjector.Project(
+            Pv, Run, Domain, new[] { Demand("K1") }, new[] { b, b });
+
+        r.Rows.Should().ContainSingle();
+        r.DuplicateBindingRows.Should().Be(1);
+        r.MultiEdgeDemandCount.Should().Be(0, "同键重复不算多边");
     }
 
     // ── ⑤b 证据里必须带 ChainRefId（BindingKey 不含父件，单独它追溯不到边）────

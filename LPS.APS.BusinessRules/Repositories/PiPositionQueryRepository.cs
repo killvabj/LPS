@@ -126,11 +126,21 @@ ORDER BY COUNT(*) DESC";
         };
     }
 
+    /// <summary>
+    /// 单 PI 的全部 Position 行。
+    /// ⚠12-01 顺修同族 Scope 洞：旧版**完全不过 Data Scope**（受限账号凭一个 PI 号即可拿到他厂位置行，
+    /// 与 11-14 供需追溯 `order/{id}` 同型）——现补 `[Order]` LEFT JOIN + `SourceFactoryId` IN 授权集（空集 fail-closed）。
+    /// </summary>
     public async Task<List<PiPositionDto>> GetByProductionInstructionAsync(
         int planVersionId,
         string productionInstructionNo,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
     {
+        if (allowedFactories is { Count: 0 })
+            return new List<PiPositionDto>();
+        var hasFactories = allowedFactories is { Count: > 0 };
+
         var sql = @"
 SELECT
     p.Id,
@@ -150,19 +160,86 @@ SELECT
     p.Confidence,
     p.CreatedAt
 FROM ProductionInstructionPositionSnapshot p
+LEFT JOIN [Order] o
+    ON o.PlanVersionId = p.PlanVersionId
+   AND o.MTS_InstructionNo = p.ProductionInstructionNo
 WHERE p.PlanVersionId = @PlanVersionId
     AND p.ProductionInstructionNo = @ProductionInstructionNo
-ORDER BY p.PositionType";
+    AND (@HasFactories = 0 OR o.SourceFactoryId IN @AllowedFactories)
+ORDER BY p.PositionType, p.Id";
 
         var parameters = new
         {
             PlanVersionId = planVersionId,
-            ProductionInstructionNo = productionInstructionNo
+            ProductionInstructionNo = productionInstructionNo,
+            HasFactories = hasFactories,
+            AllowedFactories = allowedFactories
         };
 
         var results = await _connectionManager.QueryAsync<PiPositionDto>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
 
         return results.ToList();
+    }
+
+    /// <summary>P07（12-01）：**单 PI 位置总量**——同一 Scope 谓词；一行总量 + 按 PositionType 分组。</summary>
+    public async Task<PiPositionTotalDto> GetTotalAsync(
+        int planVersionId,
+        string productionInstructionNo,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return new PiPositionTotalDto { PlanVersionId = planVersionId, ProductionInstructionNo = productionInstructionNo };
+        var hasFactories = allowedFactories is { Count: > 0 };
+        var parameters = new
+        {
+            PlanVersionId = planVersionId,
+            ProductionInstructionNo = productionInstructionNo,
+            HasFactories = hasFactories,
+            AllowedFactories = allowedFactories
+        };
+
+        var totalSql = @"
+SELECT COUNT(*) AS PositionCount, ISNULL(SUM(p.Quantity), 0) AS TotalQuantity
+FROM ProductionInstructionPositionSnapshot p
+LEFT JOIN [Order] o
+    ON o.PlanVersionId = p.PlanVersionId
+   AND o.MTS_InstructionNo = p.ProductionInstructionNo
+WHERE p.PlanVersionId = @PlanVersionId
+    AND p.ProductionInstructionNo = @ProductionInstructionNo
+    AND (@HasFactories = 0 OR o.SourceFactoryId IN @AllowedFactories)";
+
+        var typeSql = @"
+SELECT p.PositionType, COUNT(*) AS Count, ISNULL(SUM(p.Quantity), 0) AS TotalQuantity
+FROM ProductionInstructionPositionSnapshot p
+LEFT JOIN [Order] o
+    ON o.PlanVersionId = p.PlanVersionId
+   AND o.MTS_InstructionNo = p.ProductionInstructionNo
+WHERE p.PlanVersionId = @PlanVersionId
+    AND p.ProductionInstructionNo = @ProductionInstructionNo
+    AND (@HasFactories = 0 OR o.SourceFactoryId IN @AllowedFactories)
+GROUP BY p.PositionType
+ORDER BY COUNT(*) DESC";
+
+        var head = (await _connectionManager.QueryAsync<PiPositionTotalHeadRow>(
+            totalSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10)).FirstOrDefault();
+        var types = (await _connectionManager.QueryAsync<PositionTypeCountDto>(
+            typeSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10)).ToList();
+
+        return new PiPositionTotalDto
+        {
+            PlanVersionId = planVersionId,
+            ProductionInstructionNo = productionInstructionNo,
+            TotalQuantity = head?.TotalQuantity ?? 0m,
+            PositionCount = head?.PositionCount ?? 0,
+            PositionTypes = types
+        };
+    }
+
+    private sealed class PiPositionTotalHeadRow
+    {
+        public int PositionCount { get; set; }
+        public decimal TotalQuantity { get; set; }
     }
 }

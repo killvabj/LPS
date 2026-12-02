@@ -608,9 +608,12 @@ public class StageTimingNodeBuilderTests
         Assert.Equal(Start.AddHours(14), fact.CompletionTime);   // 有依据（自起点累计 10 + 4）
         Assert.Empty(completionTimeUnavailable);                 // **不得**误报 —— 本用例的唯一主张
 
-        // 本夹具**无末端真实 Task** ⇒ 无从取 RouteCode/PathId ⇒ S2-01 的「候选口径」留痕**照常成立**
-        //   （与 `StrictRoutelessStagesAndErrorMessageTests` §② 同口径）。
-        Assert.Equal(new[] { "D1" }, pathUndetermined.ToArray());
+        // ── 2026-12-02 更新（0号位 执行函 v2.7 §4 逐字「**合法无Routing true正例继续通过**」）──
+        //   原断言「无末端 Task ⇒ 无从取 RouteCode ⇒ 候选口径 ⇒ 必须留痕」已按新指令收窄：
+        //   **纯无 Routing**（`HasRoutingInScope == false`）不存在「候选路径并集」，
+        //   其 LT 来自唯一权威链 + 已证 WORK 窗 ⇒ 不再进 `pathUndetermined`。
+        //   ⚠ 有 Routing 但未排下的支路**仍照旧**进该留痕（见 `S2_01`），本项只影响纯无 Routing。
+        Assert.Empty(pathUndetermined);
     }
 
     /// <summary>

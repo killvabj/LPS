@@ -231,6 +231,19 @@ public class SupplyAllocationItem
     public string? SourceReference { get; set; }
 
     /// <summary>
+    /// 供给仓库码（`PeggingSupplyAllocation.SupplyWarehouseCode`）。
+    /// 源＝供给池台账 `SupplyLedgerEntry.WarehouseCode`：库存/管道有值，WIP/厂间 SH 天然无仓 ⇒ NULL。
+    /// </summary>
+    public string? WarehouseCode { get; set; }
+
+    /// <summary>
+    /// 供给单据类型（`PeggingSupplyAllocation.SupplyDocumentType`，冻结五值：
+    /// `STOCK / SHIPPING_INSTRUCTION / PURCHASE_ORDER / PRODUCTION_INSTRUCTION / PIPELINE`）。
+    /// 源＝供给入池时按来源事实映射，不是按 PSA `SupplyType` 反推。
+    /// </summary>
+    public string? SourceDocumentType { get; set; }
+
+    /// <summary>
     /// 出荷指示号（PRODUCTION_INSTRUCTION 类型专用，经5号位 ValidateZpBpDocumentMatch 校验）
     /// </summary>
     public string? ShippingInstructionNo { get; set; }
@@ -277,6 +290,20 @@ public class SupplyAllocationItem
     public string SupplyKey { get; set; } = string.Empty;
 
     public DateTime? AvailableAt { get; set; }
+
+    /// <summary>
+    /// **原预计到达时间**（PSA.`ETA`；仅采购在途类供给有源，其余为 null）。
+    ///
+    /// <para>【与 <see cref="AvailableAt"/> 的区别】`AvailableAt` 是**归一后可用时点**
+    /// （ETA ＋ Arrival-to-Usable Offset，逾期时按重估后 `ETA*` 计算）；本字段是**三级链选中的原预计到达**
+    /// （Manual &gt; ERP &gt; ReleaseDate＋DefaultPurchaseLt），**不做重估、不加 Offset**。
+    /// 两者成对：一个回答「供应商说什么时候到」，一个回答「我们按什么时间算可用」。</para>
+    ///
+    /// <para>【来源】`AvailableTimeCalculator.Explain(...).SelectedEta`——装载时已算出，此前在 `pool.Add` 处被丢弃，
+    /// 导致 `PeggingSupplyAllocation.ETA` 全表 0/4,058,382（2026-12-02 5号位 核实）。
+    /// 只对 `PIPELINE` 赋值；库存/在制/SH/跨域上游生产**无到货语义**，保持 NULL，不拿别的时点顶替。</para>
+    /// </summary>
+    public DateTime? Eta { get; set; }
 
     /// <summary>
     /// 是否在系统滑动冻结窗口内（MES_DISPATCHED，由2号位判断）

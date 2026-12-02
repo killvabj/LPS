@@ -9,6 +9,19 @@ using LPS.APS.Shared.Models;
 namespace LPS.APS.Scheduling.Solvers;
 
 /// <summary>
+/// **LT-only 可信可用事件**（0号位 执行函 v2.8 §3 Q11）：时间 + 可信数量。
+/// <para>「可信」= `CompletionTimeCertain == true`（S-008）；`CertainQty` 为该需求本条事实的可信数量。
+/// 只有可信条目才会进入本映射；未证条目**不入表**（父件按 `childUnavailable` fail-closed）。</para>
+/// </summary>
+internal sealed class LeadTimeOnlyAvailability
+{
+    internal required DateTime CompletionTime { get; init; }
+
+    /// <summary>本条事实对应的可信数量（时间已证 ⇒ 需求数量；供数量闸比较逐边必要量）。</summary>
+    internal required decimal CertainQty { get; init; }
+}
+
+/// <summary>
 /// Phase 2: 初始有限产能排程
 /// 文档：《APS_V1_1号位有限产能排程开发实施包_v1.2_20260906_PI_Position执行起点上下文冻结对齐版.md》§六 Phase 2
 ///
@@ -125,6 +138,38 @@ internal class PhaseTwoInitialScheduler
     ///   求解期间不会开/关作用域，故缓存一次与每次现读等价。
     /// </summary>
     private SolverDiagnostics.Counters? _diag;
+
+    /// <summary>
+    /// **K07 只读探针会话**（0号位 v2.7 §3.2 第一个生产接入点）。
+    /// 生命周期 = 一次 <see cref="Schedule"/> 调用；<c>null</c> ⇒ 探针关闭（默认）。
+    /// 只在<b>旧正排找槽返回 null 之后</b>复核统一原语，**不改任何判定**。
+    /// </summary>
+    private K07ProbeSession? _k07Probe;
+    private K07ProbeMode _k07ProbeMode = K07ProbeMode.Off;
+
+    /// <summary>
+    /// 测试/开发注入：覆盖 K07 探针开关（布尔简写 → 开 = FailuresOnly）。
+    /// <c>null</c> ⇒ 读 <see cref="K07ProbeModeOverride"/> 或环境变量 <c>APS_K07_PROBE</c>。
+    /// **不是**生产参数、不落库、不进冻结 DDL。
+    /// </summary>
+    internal bool? K07ProbeOverride { get; set; }
+
+    /// <summary>测试/开发注入：直接指定探针模式（含 CompareAll）；优先级高于 <see cref="K07ProbeOverride"/>。</summary>
+    internal K07ProbeMode? K07ProbeModeOverride { get; set; }
+
+    /// <summary>
+    /// **K07 生产候选适配器会话**（0号位 v2.8 §2.2）。
+    /// 生命周期 = 一次 <see cref="Schedule"/> 调用；<c>null</c> ⇒ 适配器关闭（默认，走旧路径）。
+    /// </summary>
+    private K07AdapterSession? _k07Adapter;
+    private K07AdapterMode _k07AdapterMode = K07AdapterMode.Off;
+
+    /// <summary>
+    /// 测试/开发注入：把 P2 正排/倒排入口切到统一原语路径（v2.8 §2.2）。
+    /// <c>null</c> / <see cref="K07AdapterMode.Off"/> ⇒ 旧路径逐字不变。
+    /// **不是生产参数、无环境变量开关、不落库**；v2.8 明确「仍不授权正式启用」。
+    /// </summary>
+    internal K07AdapterMode? K07AdapterModeOverride { get; set; }
 
     /// <summary>
     /// 2026-10-25 性能（响应 2号位《真实域 Phase2 性能定位》请求 1）：占用表**键集基线**改为在 Phase2 入口拍**一次**。
@@ -456,6 +501,42 @@ internal class PhaseTwoInitialScheduler
     }
 
     /// <summary>
+    /// **结构化出口登记**（2026-12-02，0号位 v2.6 §2 I-07「A-2 失败原因下沉」）。
+    ///
+    /// <para>与只写文本的重载并存：文本仍写（人读/既有消费点零变化），
+    /// 同时把**产生出口当下就已知的**第一拒绝条件、根因、级联来源、证据等级写进
+    /// <see cref="ConstraintContext.Phase2BlockDiagnostics"/>，供 Phase5 直接读字段。</para>
+    ///
+    /// <para>⚠ <b>不是按码名事后推断</b>：这里的 code 是**该出口自己传入**的，
+    /// 各调用点按自己的真实判据选择；Phase5 不做文本解析、不做关键词匹配。</para>
+    /// </summary>
+    private static void RecordPhase2Block(
+        ConstraintContext constraints,
+        string? demandKey,
+        string firstRejectionCode,
+        string rootCauseCode,
+        string evidenceLevel,
+        string text,
+        string? cascadeSourceDemandKey = null,
+        IReadOnlyList<string>? candidateRejectionCodes = null,
+        bool budgetExhausted = false)
+    {
+        if (string.IsNullOrEmpty(demandKey)) return;
+
+        constraints.Phase2BlockedDetails[demandKey!] = text;
+        constraints.Phase2BlockDiagnostics[demandKey!] = new Phase2BlockDiagnostic
+        {
+            FirstRejectionCode = firstRejectionCode,
+            RootCauseCode = string.IsNullOrEmpty(rootCauseCode) ? firstRejectionCode : rootCauseCode,
+            CascadeSourceDemandKey = cascadeSourceDemandKey,
+            CandidateRejectionCodes = candidateRejectionCodes ?? Array.Empty<string>(),
+            BudgetExhausted = budgetExhausted,
+            EvidenceLevel = string.IsNullOrEmpty(evidenceLevel) ? Phase2BlockEvidence.Unknown : evidenceLevel,
+            Detail = text
+        };
+    }
+
+    /// <summary>
     /// 2026-10-27 四十四刀：批分组增量缓存的**全部可变状态**打包成一个对象。
     ///
     /// 【为什么要打包】原先这 12 个成员直接挂在调度器实例上 ⇒ `SelectBestBatchPlan` 的两个批方案候选
@@ -640,6 +721,18 @@ internal class PhaseTwoInitialScheduler
         // 2026-10-20 十九刀：计数器缓存（见字段注释）。取的是当前作用域那个实例，重载的计数口径与无参版本逐字相同。
         _diag = SolverDiagnostics.Active;
 
+        // 2026-12-02（K07 只读接入，v2.7 §3.2）：默认关闭；开启后只在旧找槽返回 null 时复核统一原语。
+        //   ⚠ 本会话**不改变任何判定**：不产 Task、不动占用、不改执行批身份。
+        //   CompareAll 模式额外在**成功**时复核，量化新旧差异（供替换决策用证据）。
+        _k07ProbeMode = K07ProbeModeOverride
+                        ?? K07SlotProbe.ResolveMode(K07ProbeOverride);
+        _k07Probe = _k07ProbeMode == K07ProbeMode.Off ? null : new K07ProbeSession();
+
+        // 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：默认走旧路径；仅内部注入可切到统一原语。
+        //   ⚠ Off ⇒ 不构造会话、不调原语 ⇒ 程序集行为与热路径**逐字不变**。
+        _k07AdapterMode = K07AdapterModeOverride ?? K07AdapterMode.Off;
+        _k07Adapter = _k07AdapterMode == K07AdapterMode.Off ? null : new K07AdapterSession();
+
         var result = new InitialScheduleResult();
 
         // 2026-10-25：未排原因自报的**本轮快照起点** —— Phase4 Fallback 会重跑本方法，
@@ -680,6 +773,31 @@ internal class PhaseTwoInitialScheduler
         // P1-02（StageOverlap）：读冻结大工艺重叠参数（AllowOverlap 开关 + TransferBatchQty 转运批量）
         var stageOverlap = request.StrategySnapshot.SolverStrategy.StageOverlap;
 
+        // ── 2026-12-02（AE-005 / O-049 冻结红线）：**V1 全局不允许 Stage 部分重叠 / Transfer Batch 提前放行** ──
+        //   冻结逐字：「V1全局`AllowOverlap=false`，上游Stage整批完成后方可依合法有向关系交接；
+        //   Stage Overlap/Transfer Batch提前放行不属于可开启能力」。
+        //   ⇒ 即使输入带 `AllowOverlap=true`，Solver 也**不得据此放宽**（不产部分重叠、不提前放行下游）；
+        //     本次按 `false` 求解并留痕。**不改入参对象本身**（新建副本，避免污染调用方共享快照）。
+        if (stageOverlap is { AllowOverlap: true })
+        {
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(p2-stage-overlap)",
+                ReasonCode = "STAGE_OVERLAP_FORCED_OFF",
+                Level = "Warning",
+                Message = "输入 `StrategySnapshot.SolverStrategy.StageOverlap.AllowOverlap=true`；"
+                        + "AE-005/O-049 冻结规定 V1 全局不允许 Stage 部分重叠 / Transfer Batch 提前放行 "
+                        + "⇒ 本次按 `AllowOverlap=false` 求解（Stage 整批串行），未按输入开关放宽。"
+            });
+            stageOverlap = new StageOverlapParams
+            {
+                AllowOverlap = false,
+                TransferBatchQty = stageOverlap.TransferBatchQty,
+                ThresholdQty = stageOverlap.ThresholdQty,
+                ThresholdPercent = stageOverlap.ThresholdPercent
+            };
+        }
+
         // P1-02（OnTimeTarget，0号位 20260916 裁决）：整单按期率是冻结的 Level 2 目标——TargetPercent 是「整单按期率保护门槛」而非权重，
         // 达标前禁止 Setup/WIP/利用率等次级目标反压；IsPrimaryObjective 在 V1 恒按 true 语义、不用于开关目标层级。
         // ⚠ 2026-10-26 **撤回本处原口径**：原文写「以 RequiredAvailableTime（EDD）排序作为『先保按期』的贪心近似」，
@@ -716,6 +834,9 @@ internal class PhaseTwoInitialScheduler
             {
                 result.UnscheduledDemandKeys.Add(cycleKey);
                 RecordPhase2Block(constraints, cycleKey,
+                    Phase2BlockCodes.CrossMaterialCycle,
+                    Phase2BlockCodes.CrossMaterialCycle,
+                    Phase2BlockEvidence.FactInput,
                     "Phase2 出口=P2_CROSS_MATERIAL_CYCLE：该需求处在跨物料依赖环上（子件→父件成环），"
                     + "本需求不排；环外需求照常排程。属技术性原因，非业务短缺，不写入 15 码业务原因。");
             }
@@ -1087,7 +1208,7 @@ internal class PhaseTwoInitialScheduler
         //     **同输入对拍验证尚未执行**；一旦出现同类爆炸，用 `APS_P2_STAGETIMING_FLOOR=0` 即可回滚到旧行为。
         var leadTimeOnlyCompletion = Environment.GetEnvironmentVariable("APS_P2_STAGETIMING_FLOOR") == "0"
             ? null
-            : (IReadOnlyDictionary<string, DateTime>?)BuildLeadTimeOnlyCompletion(request, constraints);
+            : (IReadOnlyDictionary<string, LeadTimeOnlyAvailability>?)BuildLeadTimeOnlyCompletion(request, constraints);
 
         // ── 2026-11-24 CF-T（0号位 §一.4「`P2_CHILD_UNAVAILABLE` 必须溯到每条最早阻断，
         //   **不能只出父件失败码**」）──
@@ -1096,6 +1217,10 @@ internal class PhaseTwoInitialScheduler
         //   的「未轮到」样例子件 **100%** 是这类已放行需求（1,809/1,809），纯属**假分类**。
         //   本集合只用于**归因文案**，不参与任何判定。
         var processedDemandKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        // 2026-12-02（v2.8 §3 Q11）：多父不重复消费 —— 本 Run 内「每个子件已被父件承诺的逐边必要量」累计。
+        //   仅在 `EnforceCrossMaterialQuantityGate` 开启时被读写；关闭时恒为空字典、零影响。
+        var childConsumedByParents = new Dictionary<string, decimal>(StringComparer.Ordinal);
 
         foreach (var demand in sortedDemands)
         {
@@ -1273,6 +1398,9 @@ internal class PhaseTwoInitialScheduler
                     // 不产 Task、不写 TraceNotes**（TraceNotes 会经 SolveTraceNote 落库给 2号位，不得自造码）。
                     result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                     RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                        Phase2BlockCodes.ContinuationInputIncomplete,
+                        Phase2BlockCodes.ContinuationInputIncomplete,
+                        Phase2BlockEvidence.FactInput,
                         $"Phase2 出口=P2_CONTINUATION_INPUT_INCOMPLETE：`IsContinuation=true` 但缺 "
                         + $"{string.Join("/", missing)}（A/B 连续份额输入完整性 Fail Closed）"
                         + " ⇒ 不产计划，未进入任何资源/槽位检索。");
@@ -1304,6 +1432,9 @@ internal class PhaseTwoInitialScheduler
 
                 result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                 RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                    Phase2BlockCodes.NoRouting,
+                    Phase2BlockCodes.NoRouting,
+                    Phase2BlockEvidence.FactInput,
                     $"Phase2 出口=P2_NO_ROUTING：物料 {actualDemand.MaterialId} 在本次输入里**一条 Routing 图都没有**"
                     + "（`ConstraintContext.TryGetRoutingGraphs` 未命中）⇒ 不产计划，未进入任何资源/槽位检索。"
                     // 2026-11-02（纯观测）：分清「输入里没有」与「有行但图没建出来」——前者归上游装载，
@@ -1329,6 +1460,9 @@ internal class PhaseTwoInitialScheduler
                     // Fail Closed：需求声明了固定路径但图缺失 ⇒ 不排（不猜、不跨 Path 找替代节点）
                     result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                     RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                        Phase2BlockCodes.FixedPathMissing,
+                        Phase2BlockCodes.FixedPathMissing,
+                        Phase2BlockEvidence.FactInput,
                         $"Phase2 出口=P2_FIXED_PATH_MISSING：需求声明了固定路径 "
                         + $"RouteCode='{actualDemand.RouteCode}' PathId={actualDemand.PathId?.ToString() ?? "null"}，"
                         + $"但物料 {actualDemand.MaterialId} 的图里**没有这条路径**（不猜、不跨 Path 找替代节点）"
@@ -1344,6 +1478,9 @@ internal class PhaseTwoInitialScheduler
                 {
                     result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                     RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                        Phase2BlockCodes.FixedPathModeInvalid,
+                        Phase2BlockCodes.FixedPathModeInvalid,
+                        Phase2BlockEvidence.FactInput,
                         $"Phase2 出口=P2_FIXED_PATH_MODE_INVALID：需求固定的路径 "
                         + $"RouteCode='{actualDemand.RouteCode}' PathId={actualDemand.PathId?.ToString() ?? "null"} "
                         + "因 `OperationPlanningMode` 越域被整条排除（详见 Phase1 的 Error 级输入契约 Issue）"
@@ -1405,6 +1542,9 @@ internal class PhaseTwoInitialScheduler
                     result.TechnicalFailure = true;
                     result.TechnicalFailureReason ??= $"Routing图非法或存在环：MaterialId={actualDemand.MaterialId}, Route={pathKey}";
                     RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                        Phase2BlockCodes.RoutingCycle,
+                        Phase2BlockCodes.RoutingCycle,
+                        Phase2BlockEvidence.FactInput,
                         $"Phase2 出口=P2_ROUTING_CYCLE：MaterialId={actualDemand.MaterialId} RouteCode='{pathKey.RouteCode}' "
                         + $"PathId={pathKey.PathId} 的 Routing 图存在环（拓扑序未覆盖全部工序）⇒ **该候选 Path** 不产计划；"
                         + "其余候选 Path 与其余需求照常求解（2026-10-27：改前此处 `return` 会中止整个 Phase2）。");
@@ -1449,6 +1589,9 @@ internal class PhaseTwoInitialScheduler
                 // S26：全部候选的 StartStage/StartOperation 均非法 ⇒ 业务 Unscheduled（非技术失败，不静默回退）
                 result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                 RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                    Phase2BlockCodes.NoOperations,
+                    Phase2BlockCodes.NoOperations,
+                    Phase2BlockEvidence.FactInput,
                     $"Phase2 出口=P2_NO_OPERATIONS：物料 {actualDemand.MaterialId} 的 "
                     + $"{plannedCandidates.Count} 条候选路径**全部**裁出空工序列表"
                     + $"（StartStageCode='{actualDemand.StartStageCode}' "
@@ -1464,7 +1607,8 @@ internal class PhaseTwoInitialScheduler
             var dynamicMaterialFloor = GetDynamicMaterialFloor(
                 demand.LogicalDemandKey, constraints, demandCompletion, out bool childUnavailable, missingChildren,
                 leadTimeOnlyCompletion, demandLandedNet: demandLandedNet, missingByQuantity: missingByQuantity,
-                parentNetOutputQty: demand.NetOutputQty);
+                parentNetOutputQty: demand.NetOutputQty,
+                childConsumedByParents: childConsumedByParents);
 
             // 2026-11-30 诊断探针（APS_CHAIN_TRACE_DEMANDS 白名单；未设环境变量 ⇒ 恒 false，零开销）：
             //   跨物料下界「算出来」这一刻的值 + 子件表规模 + 是否判缺料 —— 用于定位 DEPORD
@@ -1557,6 +1701,11 @@ internal class PhaseTwoInitialScheduler
 
                 result.UnscheduledDemandKeys.Add(demand.LogicalDemandKey);
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.ChildUnavailable,
+                    Phase2BlockCodes.ChildUnavailable,
+                    Phase2BlockEvidence.FactInput,
+                    cascadeSourceDemandKey: missingChildren.Count > 0 ? missingChildren[0] : null,
+                    text:
                     $"Phase2 出口=P2_CHILD_UNAVAILABLE：跨物料子件未排成功 ⇒ 父件拿不到动态物料下界"
                     + $"（物料 {demand.MaterialId}）⇒ 不产计划，未进入任何资源/槽位检索。"
                     + $"［评估序 {(processedDemandKeys.Count)}；缺子件 {missingChildren.Count}"
@@ -2189,7 +2338,17 @@ internal class PhaseTwoInitialScheduler
                 //   （物料不足 / 无合格资源 / 无可用时间槽 / 空工序），此处把它接在本条之后；
                 //   没有则说明批在进工序循环之前就被否（路径/批策略层）。
                 constraints.Phase2BlockedDetails.TryGetValue(demand.LogicalDemandKey, out var batchInnerBlock);
+                // 2026-12-02（I-07）：批外层不是根因，**批内第一拒绝+证据等级**才是最终根因；
+                //   批内无登记时按技术未求解（不等于产能不足/业务无解）。
+                constraints.Phase2BlockDiagnostics.TryGetValue(demand.LogicalDemandKey, out var batchInnerDiag);
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.BatchNotLanded,
+                    batchInnerDiag?.RootCauseCode ?? Phase2BlockCodes.BatchNotLanded,
+                    batchInnerDiag?.EvidenceLevel ?? Phase2BlockEvidence.Technique,
+                    candidateRejectionCodes: batchInnerDiag is null
+                        ? null
+                        : new[] { batchInnerDiag.FirstRejectionCode },
+                    text:
                     $"Phase2 出口=P2_BATCH_NOT_LANDED：批方案共 {batches.Count} 个，"
                     + $"第 {(outcome.FailedBatchIndex + 1)} 个执行批未落定（其后各批按 §六 不再尝试）"
                     + (string.IsNullOrEmpty(batchInnerBlock) ? "；批内工序级出口=未登记（批在进入工序循环之前被否）" : "；批内工序级出口=" + batchInnerBlock));
@@ -2382,6 +2541,49 @@ internal class PhaseTwoInitialScheduler
         //   纯诊断 —— Phase5 用它填 `SolveTraceNote.Message`，不改任何 `Reason`、不改归属。
         //   取**副本**：字段会被 Phase4 Fallback 重跑复用，交出去的必须是本次 Run 的快照。
         result.Phase2BlockedDetails = new Dictionary<string, string>(constraints.Phase2BlockedDetails, StringComparer.Ordinal);
+        // 2026-12-02（I-07）：结构化诊断与文本同源同键，同步交给 Phase4/Phase5。
+        result.Phase2BlockDiagnostics = new Dictionary<string, Phase2BlockDiagnostic>(
+            constraints.Phase2BlockDiagnostics, StringComparer.Ordinal);
+
+        // ── 2026-12-02（K07 只读接入，v2.7 §3.2）：探针汇总只作诊断正文 ──
+        //   默认关闭 ⇒ `_k07Probe == null` ⇒ 不发任何 TraceNote，程序集行为逐字不变。
+        //   开启后也只追加一条 Info 痕迹，**不改 Reason、不改归属、不改排程结果**。
+        if (_k07Probe is { Records: > 0 } k07)
+        {
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(k07-probe)",
+                ReasonCode = "K07_SLOT_PROBE",
+                Level = "Info",
+                Message = "K07 只读探针：统一原语复核 "
+                          + k07.Summary()
+                          + "。结论分类（0号位 v2.8 §2.1）：NoCalendar=输入硬阻断，OccupiedNoGap=当前安排冲突，"
+                          + "CrossWindowSemanticsUnverified=技术未求解，InsufficientWork=已证不足。"
+                          + "新旧差异**不把时间不同当冲突**：同一时刻一致 / 合法差异 / 潜在退化（需独立复核）/ "
+                          + "新增可行见证 / 任一独立判非法（硬缺陷）/ 两侧无结论。"
+                          + "本探针不改判定、不更新缓存/预算/占用/份额/随机序列。"
+            });
+        }
+        _k07Probe = null;
+
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：适配器汇总只作诊断正文 ──
+        //   默认 Off ⇒ `_k07Adapter == null` ⇒ 不发任何 TraceNote、热路径零额外调用。
+        //   开启后也只追加一条 Info 痕迹；被采用的一侧是**统一原语**（不是旧路径）。
+        if (_k07Adapter is { Records: > 0 } k07Adapter)
+        {
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(k07-adapter)",
+                ReasonCode = "K07_SLOT_ADAPTER",
+                Level = "Info",
+                Message = "K07 生产候选适配器（受控启用，仅合成夹具验证）：" + k07Adapter.Summary()
+                          + "。采用侧=统一原语；旧路径结果只作比对计数（只读、无副作用）。"
+                          + "P2 正排/倒排恒不跨窗（跨窗只在 Phase4 一次性重试），"
+                          + "单窗不足但累计够 ⇒ CrossWindowSemanticsUnverified，不静默跨窗。"
+                          + "本适配器不改缓存/预算/份额/随机序列；未正式启用。"
+            });
+        }
+        _k07Adapter = null;
 
         return result;
     }
@@ -2522,11 +2724,18 @@ internal class PhaseTwoInitialScheduler
     /// 2026-11-21：`private` → **`internal`**，仅供 `LPS.APS.Tests` 直测（与同文件其它为测试开放的方法同口径）。
     /// 生产调用链不变；测试要验两件事：①能算出时间片；②**TraceNotes 回滚**生效（不重复注入 Issue）。
     /// </remarks>
-    internal static Dictionary<string, DateTime> BuildLeadTimeOnlyCompletion(
+    internal static Dictionary<string, LeadTimeOnlyAvailability> BuildLeadTimeOnlyCompletion(
         DomainSolveRequest request,
         ConstraintContext constraints)
     {
-        var map = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var map = new Dictionary<string, LeadTimeOnlyAvailability>(StringComparer.Ordinal);
+
+        // 2026-12-02（0号位 v2.8 §3 Q11）：**带数量**的可信可用事件。
+        //   · `CertainQty` = 该需求本条事实的**可信数量**（时间已证 ⇒ 全额；未证 ⇒ 0）；
+        //   · 父件按「逐边必要量」比较，不足即不假齐套（`GetDynamicMaterialFloor` 的数量闸，默认关闭）。
+        var demandQty = request.LogicalProductionDemands
+            .GroupBy(d => d.LogicalDemandKey, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().PlannedProcessQty, StringComparer.Ordinal);
 
         // ⚠ `Build` 内部会往 `constraints.TraceNotes` **追加** `STAGE_LEADTIME_MISSING` /
         //   `DEMAND_COMPLETION_TIME_UNAVAILABLE` 等注记。本处是「提前预演」，
@@ -2535,13 +2744,25 @@ internal class PhaseTwoInitialScheduler
         var traceWatermark = constraints.TraceNotes.Count;
         // §4.4：有阈值但阈值段完成时间未知的需求（不入 map，父件 fail-closed；下面统一留痕）。
         var thresholdCompletionUnknown = new List<(string DemandKey, string RequiredStageCode)>();
-        int withTimings = 0, emptyTimings = 0, factCount = 0;
+        int withTimings = 0, emptyTimings = 0, factCount = 0, uncertainTimings = 0;
         try
         {
             var facts = StageTimingNodeBuilder.Build(request, constraints, Array.Empty<FinalTaskDraft>());
             factCount = facts.Count;
             foreach (var fact in facts)
             {
+                // ── 2026-12-02（0号位 执行函 v2.7 §4，S-008 硬纠偏）：**只收 `CompletionTimeCertain == true`** ──
+                //   冻结逐字（有效规则 v1.14 S-008 / 06 v1.43 §结果层）：
+                //     「时间可信不等于供给承诺；`CompletionTimeCertain` **false/null 不可作确定下游可用**，
+                //       true 仍须原供给资格。」
+                //   ⇒ 本表是**父件排程下界**（确定可用通道），只能收 `true`；
+                //     false/null 一律**不入确定通道**，父件按既有 `childUnavailable` fail-closed
+                //     （原未闭合/技术异常/业务未排治理），**不得**因过滤而让父件提前排。
+                //   ⚠ 0号位 明确：不采纳「false 无条件作正常父件硬下界」，也不采纳「过滤后允许父件提前排」；
+                //     亦**不得**用 `APS_P2_STAGETIMING_FLOOR=0` 关闭真实硬约束来规避本项。
+                //   ⚠ **只过滤「入下界」**，不影响诊断：阈值段未知仍照常登记 `STAGE_THRESHOLD_COMPLETION_UNKNOWN`。
+                var certain = fact.CompletionTimeCertain == true;
+
                 if (fact.TerminalFinalDraftId is null
                     && fact.StageTimings is { Count: > 0 })
                 {
@@ -2563,15 +2784,39 @@ internal class PhaseTwoInitialScheduler
                     //        **不入 map**：父件走既有 `childUnavailable` fail-closed，并留痕；
                     //        不得拿整链完成时间顶替（那会把父件过度推后，且掩盖真实缺口）。
                     var hasThreshold = !string.IsNullOrWhiteSpace(fact.RequiredStageCode);
+                    var factQty = demandQty.TryGetValue(fact.LogicalDemandKey, out var q) ? q : 0m;
                     if (!hasThreshold)
                     {
-                        map[fact.LogicalDemandKey] = fact.CompletionTime;
-                        withTimings++;
+                        if (certain)
+                        {
+                            map[fact.LogicalDemandKey] = new LeadTimeOnlyAvailability
+                            {
+                                CompletionTime = fact.CompletionTime,
+                                CertainQty = factQty
+                            };
+                            withTimings++;
+                        }
+                        else
+                        {
+                            // S-008：时间不可信 ⇒ 不入确定下界（父件 fail-closed），但不删除依赖、不提前排。
+                            uncertainTimings++;
+                        }
                     }
                     else if (fact.RequiredStageCompletionTime is DateTime thresholdEnd)
                     {
-                        map[fact.LogicalDemandKey] = thresholdEnd;
-                        withTimings++;
+                        if (certain)
+                        {
+                            map[fact.LogicalDemandKey] = new LeadTimeOnlyAvailability
+                            {
+                                CompletionTime = thresholdEnd,
+                                CertainQty = factQty
+                            };
+                            withTimings++;
+                        }
+                        else
+                        {
+                            uncertainTimings++;
+                        }
                     }
                     else
                     {
@@ -2629,23 +2874,30 @@ internal class PhaseTwoInitialScheduler
                           + $"进 BuildCore {factCount} 条，"
                           + $"无 Stage 链/未产出 {request.LogicalProductionDemands.Count - factCount} 条；"
                           + $"有时间片 {withTimings} 条（可作父件下界），"
-                          + $"时间片为空 {emptyTimings} 条（缺 LT 或无合法 WORK 窗口）。"
+                          + $"时间片为空 {emptyTimings} 条（缺 LT 或无合法 WORK 窗口）；"
+                          + $"**时间不可信（CompletionTimeCertain=false/null）{uncertainTimings} 条 —— 按 S-008 不入确定下界**。"
             });
         }
 
         return map;
     }
 
-    private DateTime GetDynamicMaterialFloor(
+    /// <summary>
+    /// 跨物料动态下界（时间 + 可选数量闸）。
+    /// <para><b>可见性</b>：`internal` 仅为让 <c>LPS.APS.Tests</c> 能对数量闸逐条取证
+    /// （v2.8 §3 Q11）；生产调用方只有本类 <c>Schedule</c> 一处。</para>
+    /// </summary>
+    internal DateTime GetDynamicMaterialFloor(
         string demandKey,
         ConstraintContext constraints,
         Dictionary<string, DateTime> demandCompletion,
         out bool childUnavailable,
         List<string>? missingChildren = null,
-        IReadOnlyDictionary<string, DateTime>? leadTimeOnlyCompletion = null,
+        IReadOnlyDictionary<string, LeadTimeOnlyAvailability>? leadTimeOnlyCompletion = null,
         IReadOnlyDictionary<string, decimal>? demandLandedNet = null,
         List<string>? missingByQuantity = null,
-        decimal parentNetOutputQty = 0m)
+        decimal parentNetOutputQty = 0m,
+        Dictionary<string, decimal>? childConsumedByParents = null)
     {
         childUnavailable = false;
 
@@ -2658,6 +2910,7 @@ internal class PhaseTwoInitialScheduler
         DateTime floor = DateTime.MinValue;
         foreach (var childKey in children)
         {
+            LeadTimeOnlyAvailability? ltEntry = null;
             if (!demandCompletion.TryGetValue(childKey, out var childEnd))
             {
                 // ── 2026-11-04（0号位 回执 §一／§二）：**子件整条无 Routing 时的 StageTiming 预计完成时间** ──
@@ -2669,9 +2922,10 @@ internal class PhaseTwoInitialScheduler
                 //   ⚠ 仅对「无末端 Task 且有 StageTimings」的合法时间约束生效；有 Routing 却未排的需求
                 //     不在该集合内（`StageTimingNodeBuilder` 已抑制其候选口径）⇒ 仍走下方连坐。
                 if (leadTimeOnlyCompletion is not null
-                    && leadTimeOnlyCompletion.TryGetValue(childKey, out var estimatedChildEnd))
+                    && leadTimeOnlyCompletion.TryGetValue(childKey, out var estimated))
                 {
-                    childEnd = estimatedChildEnd;
+                    ltEntry = estimated;
+                    childEnd = estimated.CompletionTime;
                 }
                 else
                 {
@@ -2680,6 +2934,50 @@ internal class PhaseTwoInitialScheduler
                     // 纯观测出口（2026-11-02）：调用方据此把「已失败／未轮到／悬空键」分出来，不参与判定
                     if (childKey != null) missingChildren?.Add(childKey);
                     continue;
+                }
+            }
+
+            // ── 2026-12-02（0号位 v2.8 §3 Q11）：**数量闸**（默认关闭，受控开启）──
+            //   逐字口径：「只有可信 + 供给资格 + 必要 Stage + 真实份额的数量进入确定可用事件；
+            //   60 确定 + 40 未知：父需 60 可开工，父需 100 不得声称齐备。」
+            //   · `availableCertain` = 已落定净量 + LT-only 可信量（两者不相加重复：LT-only 只在
+            //     `demandCompletion` 无该子件时才取，见上分支）；
+            //   · `required` = 本父件→该子件的逐边必要量（`CrossMaterialRequiredQty`）；
+            //   · 多父：`childConsumedByParents` 累计已承诺量，**不重复消费**同一份可信量。
+            //   ⚠ 关闭时这三个参数一行都不读 ⇒ 行为与改前逐字相同。
+            if (constraints.EnforceCrossMaterialQuantityGate)
+            {
+                var availableCertain = ltEntry?.CertainQty ?? 0m;
+                if (availableCertain <= 0m
+                    && demandLandedNet is not null
+                    && demandLandedNet.TryGetValue(childKey, out var landedQty))
+                {
+                    availableCertain = landedQty;
+                }
+
+                var required = constraints.CrossMaterialRequiredQty.TryGetValue((demandKey, childKey), out var rq)
+                    ? rq
+                    : 0m;
+
+                if (required > 0m)
+                {
+                    var already = childConsumedByParents is not null
+                                  && childConsumedByParents.TryGetValue(childKey, out var consumed)
+                        ? consumed
+                        : 0m;
+
+                    if (availableCertain - already < required)
+                    {
+                        // 真实未满足量保留：不假齐套、不提前排父件
+                        childUnavailable = true;
+                        missingByQuantity?.Add(childKey);
+                        continue;
+                    }
+
+                    if (childConsumedByParents is not null)
+                    {
+                        childConsumedByParents[childKey] = already + required;
+                    }
                 }
             }
 
@@ -5135,6 +5433,9 @@ internal class PhaseTwoInitialScheduler
             // 2026-10-25 未排原因自报（2号位 §7.1）：与「无合格资源」「无可用时间槽」分开登记 ——
             //   三者指向完全相反的方向（采购/工艺主数据/产能日历），混成一个泛化出口就无法定位。
             RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                Phase2BlockCodes.NoMaterial,
+                Phase2BlockCodes.NoMaterial,
+                Phase2BlockEvidence.FactInput,
                 $"P2_NO_MATERIAL(倒排)：需求 {demand.NetOutputQty} × 物料 {demand.MaterialId} "
                 + "总量不足（`GetMaterialEarliestTime` 判 `isMaterialSufficient=false`）"
                 + "⇒ 工序循环一次没进，槽位检索 0 次。");
@@ -5145,6 +5446,9 @@ internal class PhaseTwoInitialScheduler
         if (operations.Count == 0)
         {
             RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                Phase2BlockCodes.NoOperations,
+                Phase2BlockCodes.NoOperations,
+                Phase2BlockEvidence.FactInput,
                 "P2_NO_OPERATIONS(倒排)：物料足够，但裁出的工序列表为空 ⇒ 循环一次没进，槽位检索 0 次"
                 + "（Routing 拓扑裁剪结果为空：检查 StartStageCode/StartOperationCode 与 Routing 是否对得上）。");
             return new List<FinalTaskDraft>();
@@ -5190,6 +5494,9 @@ internal class PhaseTwoInitialScheduler
             if (eligibleResources.Count == 0)
             {
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.NoEligibleResource,
+                    Phase2BlockCodes.NoEligibleResource,
+                    Phase2BlockEvidence.FactInput,
                     "P2_NO_ELIGIBLE_RESOURCE(倒排)："
                     + $"Stage='{operation.StageCode}' Op='{operation.OperationCode}' "
                     + $"Dept={operation.ProductionDepartmentId} Route='{operation.RouteCode}' PathId={operation.PathId} "
@@ -5323,6 +5630,10 @@ internal class PhaseTwoInitialScheduler
             if (scheduledTask == null)
             {
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.NoSlot,
+                    Phase2BlockCodes.NoSlot,
+                    // ★ 找槽全失败 = 技术未求解，**不是**产能不足/业务无解的证明（0号位 v2.6 I-07 明文）
+                    Phase2BlockEvidence.Technique,
                     "Phase2 出口=P2_NO_SLOT(倒排)："
                     + $"Stage='{operation.StageCode}' Op='{operation.OperationCode}' "
                     + $"合格资源 {eligibleResources.Count} 个**全部**排不进"
@@ -5378,6 +5689,9 @@ internal class PhaseTwoInitialScheduler
         {
             // 2026-10-25 未排原因自报（2号位 §7.1）：与「无合格资源」「无可用时间槽」分开登记。
             RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                Phase2BlockCodes.NoMaterial,
+                Phase2BlockCodes.NoMaterial,
+                Phase2BlockEvidence.FactInput,
                 $"P2_NO_MATERIAL(正排)：需求 {demand.NetOutputQty} × 物料 {demand.MaterialId} "
                 + "总量不足（`GetMaterialEarliestTime` 判 `isMaterialSufficient=false`）"
                 + "⇒ 工序循环一次没进，槽位检索 0 次。");
@@ -5388,6 +5702,9 @@ internal class PhaseTwoInitialScheduler
         if (operations.Count == 0)
         {
             RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                Phase2BlockCodes.NoOperations,
+                Phase2BlockCodes.NoOperations,
+                Phase2BlockEvidence.FactInput,
                 "P2_NO_OPERATIONS(正排)：物料足够，但裁出的工序列表为空 ⇒ 循环一次没进，槽位检索 0 次"
                 + "（Routing 拓扑裁剪结果为空：检查 StartStageCode/StartOperationCode 与 Routing 是否对得上）。");
             return new List<FinalTaskDraft>();
@@ -5490,6 +5807,9 @@ internal class PhaseTwoInitialScheduler
                       + $"工序={string.Join("/", existedKeys.Select(k => k.OperationCode).Distinct().Take(6))}";
 
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.NoEligibleResource,
+                    Phase2BlockCodes.NoEligibleResource,
+                    Phase2BlockEvidence.FactInput,
                     "P2_NO_ELIGIBLE_RESOURCE(正排)："
                     + $"Stage='{operation.StageCode}' Op='{operation.OperationCode}' "
                     + $"Dept={operation.ProductionDepartmentId} Route='{operation.RouteCode}' PathId={operation.PathId} "
@@ -5813,6 +6133,10 @@ internal class PhaseTwoInitialScheduler
             if (scheduledTask == null)
             {
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
+                    Phase2BlockCodes.NoSlot,
+                    Phase2BlockCodes.NoSlot,
+                    // ★ 找槽全失败 = 技术未求解，**不是**产能不足/业务无解的证明（0号位 v2.6 I-07 明文）
+                    Phase2BlockEvidence.Technique,
                     "Phase2 出口=P2_NO_SLOT(正排)："
                     + $"Stage='{operation.StageCode}' Op='{operation.OperationCode}' "
                     + $"合格资源 {eligibleResources.Count} 个**全部**排不进"
@@ -6277,22 +6601,40 @@ internal class PhaseTwoInitialScheduler
 
         var candidate = new TimeWindow(candidateStart, candidateEnd);
 
-        // 检查日历约束
-        if (!IsWithinCalendar(candidate, resourceId, constraints))
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：倒排受控入口 ──
+        //   Off / Forward ⇒ 保持原判据逐字不变（日历 → 占用 两段短路）。
+        //   Both ⇒ 判据统一到 `K07SlotAdapter.VerifyWindow`；旧判据只作比对计数（无副作用）。
+        if (_k07AdapterMode != K07AdapterMode.Both)
         {
+            // 检查日历约束
+            if (!IsWithinCalendar(candidate, resourceId, constraints))
+            {
+                SolverDiagnostics.HotspotEnd(swSlot, SolverDiagnostics.Hotspot.SlotSearch);
+                return null;
+            }
+
+            // 检查资源占用冲突
+            if (HasConflict(candidate, resourceId, resourceOccupancy))
+            {
+                SolverDiagnostics.HotspotEnd(swSlot, SolverDiagnostics.Hotspot.SlotSearch);
+                return null;
+            }
+
             SolverDiagnostics.HotspotEnd(swSlot, SolverDiagnostics.Hotspot.SlotSearch);
-            return null;
+            return candidate;
         }
 
-        // 检查资源占用冲突
-        if (HasConflict(candidate, resourceId, resourceOccupancy))
-        {
-            SolverDiagnostics.HotspotEnd(swSlot, SolverDiagnostics.Hotspot.SlotSearch);
-            return null;
-        }
+        var legacyLegal = IsWithinCalendar(candidate, resourceId, constraints)
+                          && !HasConflict(candidate, resourceId, resourceOccupancy);
+
+        var adapterOutcome = K07SlotAdapter.VerifyWindow(
+            candidate, resourceId,
+            constraints.ResourceCalendars.TryGetValue(resourceId, out var adapterCal) ? adapterCal : null,
+            resourceOccupancy.TryGetValue(resourceId, out var adapterOcc) ? adapterOcc : null);
+        _k07Adapter!.RecordBackward(legacyLegal, adapterOutcome);
 
         SolverDiagnostics.HotspotEnd(swSlot, SolverDiagnostics.Hotspot.SlotSearch);
-        return candidate;
+        return adapterOutcome.Legal ? candidate : null;
     }
 
     /// <summary>
@@ -6582,6 +6924,9 @@ internal class PhaseTwoInitialScheduler
         // 获取资源日历
         if (!constraints.ResourceCalendars.TryGetValue(resourceId, out var calendar) || calendar.Count == 0)
         {
+            // K07 只读探针：旧实现返回 null 后，由统一原语给出「输入硬阻断」的机器可读分类。
+            //   **不改变返回值**（下面仍返回 null）。
+            _k07Probe?.Probe(resourceId, earliestStart, duration, calendar, null);
             SolverDiagnostics.HotspotEnd(swFfs, SolverDiagnostics.Hotspot.FindForwardSlot);
             return null;
         }
@@ -6599,9 +6944,25 @@ internal class PhaseTwoInitialScheduler
         //   新写法按「前缀最大 End」判「全局最早可行起点能否被某个窗完整装下」，装不下才推进到下一个窗。
         //   等价性论证与对拍见 `CalendarSlotLocator`；**返回的槽逐值不变**。
         var cal = GetAscendingCalendar(resourceId, calendar);
-        var foundInCalendar = CalendarSlotLocator.Locate(
+
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：正排受控入口 ──
+        //   默认 Off ⇒ 下面 `foundInCalendar` 与改前**逐值相同**（先用旧路径算一遍，再按开关决定采用谁）。
+        //   Forward/Both ⇒ 采用统一原语结果；旧路径结果只用于比对计数（无副作用）。
+        //   ⚠ P2 恒不跨窗（v2.8/0号位 2026-10-29 裁决）：`allowCrossWindow` 固定 false，
+        //     跨窗只在 Phase4「常规修复 0 Task」后一次性重试，不在本入口开。
+        TimeWindow? legacySlot = CalendarSlotLocator.Locate(
             cal, earliestStart,
             start => FindFirstAvailableSlot(start, duration, resourceId, resourceOccupancy)!.Value);
+        TimeWindow? foundInCalendar = legacySlot;
+
+        if (_k07AdapterMode is K07AdapterMode.Forward or K07AdapterMode.Both)
+        {
+            var adapterOutcome = K07SlotAdapter.LocateForward(
+                earliestStart, duration, resourceId, cal,
+                resourceOccupancy.TryGetValue(resourceId, out var adapterOcc) ? adapterOcc : null);
+            _k07Adapter!.RecordForward(legacySlot, adapterOutcome);
+            foundInCalendar = adapterOutcome.Slot;
+        }
 
         // ── PV195 跨窗（2026-10-29）：**不在这里做** ──
         //   实测代价（14:18 全量 Unit）：在 Phase2 无条件兜底跨窗后，6 个既有用例变红 ——
@@ -6610,6 +6971,25 @@ internal class PhaseTwoInitialScheduler
         //   结论：**能排下的东西一律不许被跨窗改写**。跨窗只在 Phase4「常规修复一个 Task 都没排出」
         //   之后开 `ConstraintContext.AllowCrossWindowSlot` 重试一次 —— 见
         //   `PhaseFourLocalRepair.RepairUnscheduledDemands` 与 `PhaseFourLocalRepair.FindForwardSlot` 末尾。
+
+        // K07 只读探针（v2.7 §3.2，第一个 P2 接入点）：**只**在旧找槽失败后复核统一原语。
+        //   · 旧实现说「没有槽」，统一原语回答「为什么没有」（四类分离）；若原语给出 Legal，
+        //     则是一条「旧实现漏找」的可核证差异，供后续接线决策使用。
+        //   · 不改变返回值、不改占用、不产 Task。
+        if (foundInCalendar is null)
+        {
+            _k07Probe?.Probe(
+                resourceId, earliestStart, duration, cal,
+                resourceOccupancy.TryGetValue(resourceId, out var probeOcc) ? probeOcc : null);
+        }
+        else if (_k07ProbeMode == K07ProbeMode.CompareAll)
+        {
+            // CompareAll：旧实现成功时也复核，比对起终点是否与统一原语一致（只读，不改返回）。
+            _k07Probe?.Probe(
+                resourceId, earliestStart, duration, cal,
+                resourceOccupancy.TryGetValue(resourceId, out var compareOcc) ? compareOcc : null,
+                legacyResult: foundInCalendar);
+        }
 
         SolverDiagnostics.HotspotEnd(swFfs, SolverDiagnostics.Hotspot.FindForwardSlot);
         return foundInCalendar;
@@ -12678,6 +13058,14 @@ internal class InitialScheduleResult
     /// 与 <see cref="BatchPolicyConflicts"/> 分列 —— 两者原因类别不同，出口 Reason 亦不同。
     /// </summary>
     public List<string> BatchPolicyMissingDemandKeys { get; set; } = new();
+
+    /// <summary>
+    /// **2026-12-02（0号位 v2.6 I-07）**：Phase2 逐需求结构化出口诊断（与
+    /// <see cref="Phase2BlockedDetails"/> 同时产出、同键同域）。
+    /// Phase5/Phase4 直接读字段判出口根因，不做文本解析。
+    /// </summary>
+    public Dictionary<string, Phase2BlockDiagnostic> Phase2BlockDiagnostics { get; set; }
+        = new(StringComparer.Ordinal);
 
     /// <summary>
     /// **2026-11-27（0号位 类别整改函 §二·02）**：本 Run 中因 **PI 合法量事实未知**

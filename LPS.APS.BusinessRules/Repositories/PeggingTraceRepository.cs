@@ -17,6 +17,15 @@ public class PeggingTraceRepository : IPeggingTraceRepository
         _connectionManager = connectionManager ?? throw new ArgumentNullException(nameof(connectionManager));
     }
 
+    /// <summary>R13（11-30/12-01 4号位件）：**供给来源身份键**——列表行、来源级下钻谓词、归组端点**同一表达式单源**。
+    /// 有来源单据号 ⇒ `DOC:类型|厂|单号`；无单据号 ⇒ `MAT:类型|厂|物料码`（实库库存行该列为 NULL，空串一并按"无"）。
+    /// 组内字段由键自证（同一键下类型/厂/单号/物料恒定），故归组端点可用 MIN() 取。
+    /// ⚠ 表达式含 `p.` 限定 ⇒ 仅在与 `p` 别名的 PeggingSupplyAllocation 同句使用。</summary>
+    private const string TraceSourceKeyExpr = @"
+    (CASE WHEN p.SupplyDocumentNo IS NULL OR p.SupplyDocumentNo = N''
+          THEN CONCAT(N'MAT:', p.SupplyType, N'|', ISNULL(p.SupplyFactoryCode, N''), N'|', p.MaterialCode)
+          ELSE CONCAT(N'DOC:', p.SupplyType, N'|', ISNULL(p.SupplyFactoryCode, N''), N'|', p.SupplyDocumentNo) END)";
+
     // ── 11-14（4号位《供需追溯列表端点需返筛选后total…》件 R2.2）：**列表 / count / summary 同一 WHERE 文本单源** ──
     // 核心筛选与数据范围谓词分两段常量，三处拼接；「total 与列表两个口径」结构性消除
     // （同订单页 KPI 三桶单源、人工ETA 桶常量的同型纪律）。
@@ -33,13 +42,26 @@ WHERE p.PlanVersionId = @PlanVersionId
          OR p.CommitmentStatus = @CommitmentStatus)
     AND (@OrderNo IS NULL OR p.RootOrderNo LIKE '%' + @OrderNo + '%' OR p.CurrentOrderNo LIKE '%' + @OrderNo + '%')
     AND (@RootOrderId IS NULL OR p.RootOrderId = @RootOrderId)
+    -- P07 v1.5（12-01 4号位 Q6）：**批量需求口径**——一次请求覆盖多个根订单（列表/需求级共用）：
+    -- 来源展开涉及 N 张订单时不再逐单串行（实测 12 单一次聚合 0.18s，对照逐单 2.34s×12≈28s）。
+    AND (@HasRootOrders = 0 OR p.RootOrderId IN @RootOrderIds)
     AND (@SupplyDocumentNo IS NULL OR p.SupplyDocumentNo LIKE '%' + @SupplyDocumentNo + '%')
     -- P07 H1/H3（11-23 4号位件）：工厂双侧独立参数（语义不同不合并；合并判据待 0 裁）＋来源单据类型。
     -- ⚠supplyDocumentType 列实库全 NULL（**3,290,383/3,290,383**，11-30 复测）⇒ 谓词合法、现值域任何取值实测空；数据缺口归 0 分派 2号位。
     -- Dapper 列表纪律：Has 标志＋IN，禁 `@X IS NULL OR IN @X`（SQL 4145 教训）。
     AND (@HasDemandFactories = 0 OR p.DemandFactoryCode IN @DemandFactoryCodes)
     AND (@HasSupplyFactories = 0 OR p.SupplyFactoryCode IN @SupplyFactoryCodes)
-    AND (@HasDocTypes = 0 OR p.SupplyDocumentType IN @SupplyDocumentTypes)";
+    AND (@HasDocTypes = 0 OR p.SupplyDocumentType IN @SupplyDocumentTypes)
+    -- P07-R9（12-01 4号位件）：**仓库谓词先加、零 DDL**——列现值 0/3,290,383（全库 0 填充，2号位 落值后即生效）；
+    -- 列表与 count 同一文本，落值当天前端即可出控件，不必再排一次期。
+    AND (@HasWarehouses = 0 OR p.SupplyWarehouseCode IN @SupplyWarehouseCodes)
+    -- P07-R13：**来源级下钻**——来源键在 C# 侧分解为 类型/厂/(单号|物料) 三参（索引友好）：
+    -- 直接比表达式实测 1.25s/次；分解后走 IX_PSA_Material / IX_PSA_Document，实测 0.17~0.20s（快 6–8 倍）。
+    AND (@SrcMode = 0
+         OR (@SrcMode = 1 AND p.SupplyType = @SrcType AND ISNULL(p.SupplyFactoryCode, N'') = @SrcFactory
+             AND p.MaterialCode = @SrcMaterial AND (p.SupplyDocumentNo IS NULL OR p.SupplyDocumentNo = N''))
+         OR (@SrcMode = 2 AND p.SupplyType = @SrcType AND ISNULL(p.SupplyFactoryCode, N'') = @SrcFactory
+             AND p.SupplyDocumentNo = @SrcDocument))";
 
     /// <summary>数据范围谓词（DemandFactoryCode，31-0 Q2 裁决；空集 fail-closed 由调用方前置处理）。</summary>
     private const string TraceScopePredicate = @"
@@ -52,7 +74,8 @@ WHERE p.PlanVersionId = @PlanVersionId
     private const string TraceFromJoins = @"
 FROM PeggingSupplyAllocation p
 LEFT JOIN [Order] o ON o.Id = p.RootOrderId AND o.PlanVersionId = p.PlanVersionId
-LEFT JOIN APS_BOM_CROSS_FACTORY_EDGE_RAW r ON r.Id = p.CrossFactoryEdgeId";
+LEFT JOIN APS_BOM_CROSS_FACTORY_EDGE_RAW r ON r.Id = p.CrossFactoryEdgeId
+LEFT JOIN Material m ON m.Id = p.MaterialId";
 
     private const string TraceSelectCols = @"
 SELECT
@@ -67,6 +90,8 @@ SELECT
     p.CurrentOrderNo,
     p.OrderType,
     p.MaterialCode,
+    m.MaterialName AS MaterialName,   -- R21-④：品名直达（前端逐行查主数据实测 5.35s/次会把后端打满）
+    m.UOM AS Uom,                     -- R21-④：单位
     p.MaterialId,
     p.DemandFactoryCode,
     p.DemandStageCode,
@@ -77,7 +102,8 @@ SELECT
     p.SupplyWarehouseCode,
     p.ERPProperty,
     p.SupplyDocumentType,
-    p.SupplyDocumentNo,
+    NULLIF(p.SupplyDocumentNo, N'') AS SupplyDocumentNo,   -- 实库库存行为 NULL/空串两态：统一按无单据号透出
+    " + TraceSourceKeyExpr + @" AS SupplySourceKey,          -- R13：来源身份键（与下钻/归组同一表达式）
     p.SupplyMode,
     p.CrossFactoryEdgeId,
     r.FromFactoryCode AS CrossFactorySourceFactoryCode,
@@ -89,6 +115,9 @@ SELECT
     p.AttachStageCode,
     p.CompletedStageCode,
     p.NextRequiredStageCode,
+    -- P07-R12（12-01 4号位件）：**需求侧交期**（零 DDL，复用已有 [Order] JOIN；不可关联=null）
+    o.CustomerDueDate AS DemandDueDate,
+    o.PromisedDate    AS PromisedDate,
     p.CreatedAt";
 
     public async Task<List<PeggingTraceDto>> QueryAsync(
@@ -105,7 +134,10 @@ SELECT
         int skip = 0,
         int take = 100,
         CancellationToken ct = default,
-        IReadOnlySet<string>? allowedFactories = null)
+        IReadOnlySet<string>? allowedFactories = null,
+        IReadOnlyList<string>? supplyWarehouseCodes = null,
+        string? supplySourceKey = null,
+        IReadOnlyList<long>? rootOrderIds = null)
     {
         // Dapper 列表参数只进 IN；@AllowedFactories IS NULL 标量判空会随列表一起扩成 (…) 导致 4145，用 Has 标志替代；空集 fail-closed 返空。
         if (allowedFactories is { Count: 0 })
@@ -114,6 +146,9 @@ SELECT
         var hasDemandFactories = demandFactoryCodes is { Count: > 0 };
         var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
         var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
+        var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
+        var hasRootOrders = rootOrderIds is { Count: > 0 };
+        var src = ParseSourceKey(supplySourceKey);
 
         var sql = TraceSelectCols + TraceFromJoins + TraceWhereCore + TraceScopePredicate + @"
 ORDER BY p.AllocationSequence
@@ -128,22 +163,28 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             OrderNo = orderNo,
             SupplyDocumentNo = supplyDocumentNo,
             RootOrderId = rootOrderId,
+            HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
             HasDemandFactories = hasDemandFactories,
             DemandFactoryCodes = demandFactoryCodes,
             HasSupplyFactories = hasSupplyFactories,
             SupplyFactoryCodes = supplyFactoryCodes,
             HasDocTypes = hasDocTypes,
             SupplyDocumentTypes = supplyDocumentTypes,
+            HasWarehouses = hasWarehouses,
+            SupplyWarehouseCodes = supplyWarehouseCodes,
+            SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+            SrcMaterial = src.Material, SrcDocument = src.Document,
             HasFactories = hasFactories,
             AllowedFactories = allowedFactories,
             Skip = skip,
             Take = take
         };
 
-        var results = await _connectionManager.QueryAsync<PeggingTraceDto>(
-            sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+        var results = (await _connectionManager.QueryAsync<PeggingTraceDto>(
+            sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
-        return results.ToList();
+        await FillWarehouseNamesAsync(results, ct);   // R22：仓名按本批 distinct 码解析（列现值全空 ⇒ 通常零查询）
+        return results;
     }
 
     /// <summary>
@@ -163,7 +204,10 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
         IReadOnlyList<string>? supplyFactoryCodes = null,
         IReadOnlyList<string>? supplyDocumentTypes = null,
         CancellationToken ct = default,
-        IReadOnlySet<string>? allowedFactories = null)
+        IReadOnlySet<string>? allowedFactories = null,
+        IReadOnlyList<string>? supplyWarehouseCodes = null,
+        string? supplySourceKey = null,
+        IReadOnlyList<long>? rootOrderIds = null)
     {
         if (allowedFactories is { Count: 0 })
             return 0;
@@ -171,6 +215,9 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
         var hasDemandFactories = demandFactoryCodes is { Count: > 0 };
         var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
         var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
+        var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
+        var hasRootOrders = rootOrderIds is { Count: > 0 };
+        var src = ParseSourceKey(supplySourceKey);
 
         // count 无 JOIN（列已 p. 限定 ⇒ 只需给基表加别名即可，与列表同一 WHERE 文本）
         var sql = "SELECT COUNT(*) FROM PeggingSupplyAllocation p" + TraceWhereCore + TraceScopePredicate;
@@ -184,18 +231,489 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             OrderNo = orderNo,
             SupplyDocumentNo = supplyDocumentNo,
             RootOrderId = rootOrderId,
+            HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
             HasDemandFactories = hasDemandFactories,
             DemandFactoryCodes = demandFactoryCodes,
             HasSupplyFactories = hasSupplyFactories,
             SupplyFactoryCodes = supplyFactoryCodes,
             HasDocTypes = hasDocTypes,
             SupplyDocumentTypes = supplyDocumentTypes,
+            HasWarehouses = hasWarehouses,
+            SupplyWarehouseCodes = supplyWarehouseCodes,
+            SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+            SrcMaterial = src.Material, SrcDocument = src.Document,
             HasFactories = hasFactories,
             AllowedFactories = allowedFactories
         };
 
         return await _connectionManager.QueryFirstOrDefaultAsync<int>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+    }
+
+    // ── P07-R13（11-30/12-01 4号位件）：**供给清单服务端归组** ──
+    // 一行＝一个供给来源（身份表达式 TraceSourceKeyExpr 单源）：有单据号按「类型|厂|单号」，无按「类型|厂|物料」。
+    // 与列表**同一 TraceWhereCore/TraceScopePredicate**（筛选参数全同源），所以「页面筛完的来源」与「列表笔数」天然一致。
+    // 实测量级（PV 999692，767,999 笔）：来源 **53,429** 个；单次分组聚合 1.26s；单来源最多覆盖 35 种物料。
+    /// <inheritdoc />
+    public async Task<PeggingSupplyGroupResultDto> QuerySuppliesAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? supplyType = null,
+        string? commitmentStatus = null,
+        string? orderNo = null,
+        string? supplyDocumentNo = null,
+        long? rootOrderId = null,
+        IReadOnlyList<string>? demandFactoryCodes = null,
+        IReadOnlyList<string>? supplyFactoryCodes = null,
+        IReadOnlyList<string>? supplyDocumentTypes = null,
+        IReadOnlyList<string>? supplyWarehouseCodes = null,
+        string? supplySourceKey = null,
+        IReadOnlyList<long>? rootOrderIds = null,
+        int skip = 0,
+        int take = 200,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return new PeggingSupplyGroupResultDto { PlanVersionId = planVersionId };
+        var hasFactories = allowedFactories is { Count: > 0 };
+        var hasDemandFactories = demandFactoryCodes is { Count: > 0 };
+        var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
+        var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
+        var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
+        var hasRootOrders = rootOrderIds is { Count: > 0 };
+        var src = ParseSourceKey(supplySourceKey);
+
+        // ⚠**排序必须放到外层**（12-01 实测）：在同一 SELECT 内 `ORDER BY SUM(...) DESC, <分组表达式>` 会把计划拖成
+        // 11-30 版 25.4s；包一层派生表、外层按别名排序 ⇒ **1.05s**（差 24 倍，同数据同条件）。
+        var sql = @"
+SELECT g.* FROM (
+SELECT
+    " + TraceSourceKeyExpr + @" AS SupplySourceKey,
+    MIN(p.SupplyType)                                        AS SupplyType,
+    MIN(p.SupplyFactoryCode)                                 AS SupplyFactoryCode,
+    NULLIF(MIN(p.SupplyDocumentNo), N'')                     AS SupplyDocumentNo,
+    COUNT(*)                                                 AS AllocationCount,
+    SUM(p.AllocatedQty)                                      AS AllocatedQtySum,
+    COUNT(DISTINCT p.RootOrderId)                            AS DemandCount,
+    COUNT(DISTINCT CASE WHEN p.OrderType = N'SALES_ORDER' THEN p.RootOrderId END)            AS SalesOrderCount,
+    COUNT(DISTINCT CASE WHEN p.OrderType = N'PRODUCTION_INSTRUCTION' THEN p.RootOrderId END) AS PiOrderCount,
+    MIN(p.KnownAvailableTime)                                AS EarliestAvailableTime,
+    CAST(MAX(CASE WHEN p.CrossFactoryEdgeId IS NOT NULL THEN 1 ELSE 0 END) AS bit) AS HasCrossFactoryEdge,
+    MIN(p.SupplyWarehouseCode)                               AS SupplyWarehouseCode,
+    COUNT(DISTINCT p.MaterialCode)                           AS MaterialCount,
+    MIN(m.MaterialName)                                      AS SingleMaterialName,
+    MIN(m.UOM)                                               AS SingleUom,
+    COUNT(*) OVER ()                                         AS TotalSources   -- R24：来源总数（翻页不变）
+FROM PeggingSupplyAllocation p
+LEFT JOIN Material m ON m.Id = p.MaterialId" + TraceWhereCore + TraceScopePredicate + @"
+GROUP BY " + TraceSourceKeyExpr + @"
+) g
+OPTION (RECOMPILE)";   // P07 v1.7（12-02）：**去掉 SQL 侧外层 ORDER BY＋OFFSET/FETCH**——
+        //   实测（APS_Production@10.116.2.75，PV999692，本查询全列）：仅"分组聚合"1.28s；
+        //   加上 `ORDER BY 聚合列 + OFFSET` 后 21.5~23s（RECOMPILE 与否都一样，非参数嗅探）。
+        //   故排序与分页改在**进程内**做（顺序语义不变：AllocatedQtySum DESC, SupplySourceKey ASC），
+        //   `COUNT(*) OVER ()` 仍给来源总数（无 ORDER 时实测 ~1.3s）。
+
+        var parameters = new
+        {
+            PlanVersionId = planVersionId,
+            MaterialCode = materialCode,
+            SupplyType = supplyType,
+            CommitmentStatus = commitmentStatus,
+            OrderNo = orderNo,
+            SupplyDocumentNo = supplyDocumentNo,
+            RootOrderId = rootOrderId,
+            HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
+            HasDemandFactories = hasDemandFactories,
+            DemandFactoryCodes = demandFactoryCodes,
+            HasSupplyFactories = hasSupplyFactories,
+            SupplyFactoryCodes = supplyFactoryCodes,
+            HasDocTypes = hasDocTypes,
+            SupplyDocumentTypes = supplyDocumentTypes,
+            HasWarehouses = hasWarehouses,
+            SupplyWarehouseCodes = supplyWarehouseCodes,
+            SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+            SrcMaterial = src.Material, SrcDocument = src.Document,
+            HasFactories = hasFactories,
+            AllowedFactories = allowedFactories,
+            Skip = skip,
+            Take = take
+        };
+
+        var rows = (await _connectionManager.QueryAsync<SupplyGroupRow>(
+            sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 60)).ToList();
+
+        // P07 v1.7：进程内排序＋分页（SQL 侧排序实测会把 1.28s 拖成 21.5~23s）。
+        // 来源数 53,429（PV 999692）⇒ 排序在毫秒级；分页语义与旧 OFFSET/FETCH 等价。
+        var effSkip = Math.Max(0, skip);
+        var effTake = Math.Clamp(take <= 0 ? 200 : take, 1, 500);
+        rows = rows
+            .OrderByDescending(r => r.AllocatedQtySum)
+            .ThenBy(r => r.SupplySourceKey, StringComparer.Ordinal)
+            .Skip(effSkip).Take(effTake).ToList();
+
+        var groups = rows.Select(r => new PeggingSupplyGroupDto
+        {
+            SupplySourceKey = r.SupplySourceKey,
+            SupplyType = r.SupplyType,
+            SupplyFactoryCode = r.SupplyFactoryCode,
+            SupplyDocumentNo = r.SupplyDocumentNo,
+            SupplyWarehouseCode = r.SupplyWarehouseCode,
+            MaterialCount = r.MaterialCount,
+            MaterialName = r.MaterialCount == 1 ? r.SingleMaterialName : null,
+            Uom = r.MaterialCount == 1 ? r.SingleUom : null,
+            AllocationCount = r.AllocationCount,
+            AllocatedQtySum = r.AllocatedQtySum,
+            DemandCount = r.DemandCount,
+            SalesOrderCount = r.SalesOrderCount,
+            PiOrderCount = r.PiOrderCount,
+            EarliestAvailableTime = r.EarliestAvailableTime,
+            HasCrossFactoryEdge = r.HasCrossFactoryEdge
+        }).ToList();
+        var totalSources = rows.Count > 0 ? rows[0].TotalSources : 0;
+
+        // 第二段（只对本页 keys）：物料码集合 / 承诺性集合——按 Ix_PSA_Material / Ix_PSA_Document 过滤后分组，实测 <0.2s
+        if (groups.Count > 0)
+        {
+            var docKeys = groups.Where(g => !string.IsNullOrEmpty(g.SupplyDocumentNo))
+                                .Select(g => g.SupplyDocumentNo!).Distinct().ToList();
+            var matKeys = groups.Where(g => string.IsNullOrEmpty(g.SupplyDocumentNo))
+                                .Select(g => MaterialFromSourceKey(g.SupplySourceKey))
+                                .Where(m => !string.IsNullOrEmpty(m)).Select(m => m!).Distinct().ToList();
+            if (docKeys.Count > 0 || matKeys.Count > 0)
+            {
+                var detailSql = @"
+;WITH f AS (
+    SELECT " + TraceSourceKeyExpr + @" AS K, p.MaterialCode, ISNULL(p.CommitmentStatus, N'UNKNOWN') AS CS
+    FROM PeggingSupplyAllocation p
+    WHERE p.PlanVersionId = @PlanVersionId
+      AND ((@HasDocs = 1 AND p.SupplyDocumentNo IN @Docs) OR (@HasMats = 1 AND p.MaterialCode IN @Mats))
+),
+md AS (SELECT K, MaterialCode FROM f GROUP BY K, MaterialCode),
+mc AS (SELECT K, STRING_AGG(MaterialCode, N',') AS Codes FROM md GROUP BY K),
+cd AS (SELECT K, CS FROM f GROUP BY K, CS),
+cc AS (SELECT K, STRING_AGG(CS, N',') AS Sts FROM cd GROUP BY K)
+SELECT mc.K AS SupplySourceKey, mc.Codes, cc.Sts
+FROM mc LEFT JOIN cc ON cc.K = mc.K";
+                var detailRows = (await _connectionManager.QueryAsync<SupplySetRow>(detailSql,
+                    new
+                    {
+                        PlanVersionId = planVersionId,
+                        HasDocs = docKeys.Count > 0,
+                        Docs = docKeys,
+                        HasMats = matKeys.Count > 0,
+                        Mats = matKeys
+                    }, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
+                var setByKey = detailRows.ToDictionary(r => r.SupplySourceKey ?? string.Empty, r => r);
+                foreach (var g in groups)
+                {
+                    if (setByKey.TryGetValue(g.SupplySourceKey ?? string.Empty, out var set))
+                    {
+                        if (!string.IsNullOrEmpty(set.Codes))
+                            g.MaterialCodes.AddRange(set.Codes.Split(',', StringSplitOptions.RemoveEmptyEntries));
+                        if (!string.IsNullOrEmpty(set.Sts))
+                            g.CommitmentStatuses.AddRange(set.Sts.Split(',', StringSplitOptions.RemoveEmptyEntries));
+                    }
+                }
+            }
+        }
+
+        await FillWarehouseNamesForGroupsAsync(groups, ct);
+
+        return new PeggingSupplyGroupResultDto
+        {
+            PlanVersionId = planVersionId,
+            Total = totalSources > 0 ? totalSources : await CountSuppliesAsync(planVersionId, materialCode, supplyType,
+                commitmentStatus, orderNo, supplyDocumentNo, rootOrderId, demandFactoryCodes, supplyFactoryCodes,
+                supplyDocumentTypes, supplyWarehouseCodes, supplySourceKey, rootOrderIds, ct, allowedFactories),
+            Items = groups
+        };
+    }
+
+    /// <summary>P07-R13：来源总数（与 <see cref="QuerySuppliesAsync"/> 同一 WHERE 与同一来源身份表达式）。</summary>
+    public async Task<int> CountSuppliesAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? supplyType = null,
+        string? commitmentStatus = null,
+        string? orderNo = null,
+        string? supplyDocumentNo = null,
+        long? rootOrderId = null,
+        IReadOnlyList<string>? demandFactoryCodes = null,
+        IReadOnlyList<string>? supplyFactoryCodes = null,
+        IReadOnlyList<string>? supplyDocumentTypes = null,
+        IReadOnlyList<string>? supplyWarehouseCodes = null,
+        string? supplySourceKey = null,
+        IReadOnlyList<long>? rootOrderIds = null,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return 0;
+        var hasFactories = allowedFactories is { Count: > 0 };
+        var hasDemandFactories = demandFactoryCodes is { Count: > 0 };
+        var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
+        var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
+        var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
+        var hasRootOrders = rootOrderIds is { Count: > 0 };
+        var src = ParseSourceKey(supplySourceKey);
+
+        var sql = @"SELECT COUNT(*) FROM (
+    SELECT " + TraceSourceKeyExpr + @" AS K
+    FROM PeggingSupplyAllocation p" + TraceWhereCore + TraceScopePredicate + @"
+    GROUP BY " + TraceSourceKeyExpr + @"
+) g";
+
+        return await _connectionManager.QueryFirstOrDefaultAsync<int>(sql,
+            new
+            {
+                PlanVersionId = planVersionId,
+                MaterialCode = materialCode,
+                SupplyType = supplyType,
+                CommitmentStatus = commitmentStatus,
+                OrderNo = orderNo,
+                SupplyDocumentNo = supplyDocumentNo,
+                RootOrderId = rootOrderId,
+            HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
+                HasDemandFactories = hasDemandFactories,
+                DemandFactoryCodes = demandFactoryCodes,
+                HasSupplyFactories = hasSupplyFactories,
+                SupplyFactoryCodes = supplyFactoryCodes,
+                HasDocTypes = hasDocTypes,
+                SupplyDocumentTypes = supplyDocumentTypes,
+                HasWarehouses = hasWarehouses,
+                SupplyWarehouseCodes = supplyWarehouseCodes,
+                SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+            SrcMaterial = src.Material, SrcDocument = src.Document,
+                HasFactories = hasFactories,
+                AllowedFactories = allowedFactories
+            }, CommandType.Text, DatabaseId.APS, commandTimeout: 60);
+    }
+
+    /// <summary>P07-R13：把来源键分解成下钻谓词参数——`MAT:类型|厂|物料` ⇒ Mode=1（要求无单据号）；
+    /// `DOC:类型|厂|单号` ⇒ Mode=2；无法识别 ⇒ Mode=0（不筛）。厂段允许为空串。</summary>
+    private static (int Mode, string? Type, string? Factory, string? Material, string? Document) ParseSourceKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return (0, null, null, null, null);
+        var k = key.Trim();
+        var mode = k.StartsWith("MAT:", StringComparison.Ordinal) ? 1
+                 : k.StartsWith("DOC:", StringComparison.Ordinal) ? 2 : 0;
+        if (mode == 0) return (0, null, null, null, null);
+        var rest = k[4..];
+        var p1 = rest.IndexOf('|');
+        if (p1 < 0) return (0, null, null, null, null);
+        var p2 = rest.IndexOf('|', p1 + 1);
+        if (p2 < 0) return (0, null, null, null, null);
+        var type = rest[..p1];
+        var factory = rest[(p1 + 1)..p2];
+        var tail = rest[(p2 + 1)..];
+        return mode == 1
+            ? (1, type, factory, tail, null)
+            : (2, type, factory, null, tail);
+    }
+
+    /// <summary>P07-R21-③（12-01 v1.4）：**需求级读面**——一行＝一个「根订单 × 物料」需求。
+    /// `demandQty=MAX`（同需求在多笔分配上重复，不可求和）、`gapQty=MAX(DemandQty)−SUM(AllocatedQty)`（组级）。
+    /// **零承接的需求不在本读面**（PSA 只有已分配行）——需求全域需 0 号裁 Demand 实体（见回执）。
+    /// 「口径完整」＝本端点按全 PV 同条件聚合、非窗口截断（`coverageComplete=true`）。</summary>
+    public async Task<PeggingDemandLedgerResultDto> QueryDemandsAsync(
+        int planVersionId,
+        string? materialCode = null,
+        string? supplyType = null,
+        string? commitmentStatus = null,
+        string? orderNo = null,
+        string? supplyDocumentNo = null,
+        long? rootOrderId = null,
+        IReadOnlyList<string>? demandFactoryCodes = null,
+        IReadOnlyList<string>? supplyFactoryCodes = null,
+        IReadOnlyList<string>? supplyDocumentTypes = null,
+        IReadOnlyList<string>? supplyWarehouseCodes = null,
+        string? supplySourceKey = null,
+        IReadOnlyList<long>? rootOrderIds = null,
+        int skip = 0,
+        int take = 200,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (allowedFactories is { Count: 0 })
+            return new PeggingDemandLedgerResultDto { PlanVersionId = planVersionId };
+        var hasFactories = allowedFactories is { Count: > 0 };
+        var hasDemandFactories = demandFactoryCodes is { Count: > 0 };
+        var hasSupplyFactories = supplyFactoryCodes is { Count: > 0 };
+        var hasDocTypes = supplyDocumentTypes is { Count: > 0 };
+        var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
+        var hasRootOrders = rootOrderIds is { Count: > 0 };
+        var src = ParseSourceKey(supplySourceKey);
+
+        var sql = @"
+SELECT g.* FROM (
+SELECT p.RootOrderId AS RootOrderId, MIN(o.OrderNo) AS RootOrderNo, MIN(p.OrderType) AS OrderType,
+       p.MaterialCode AS MaterialCode, MIN(m.MaterialName) AS MaterialName, MIN(m.UOM) AS Uom,
+       MIN(o.MTS_InstructionNo) AS RootInstructionNo,
+       MIN(o.CustomerDueDate) AS DemandDueDate, MIN(o.PromisedDate) AS PromisedDate,
+       MIN(p.DemandFactoryCode) AS DemandFactoryCode,
+       MAX(p.DemandQty) AS DemandQty, SUM(p.AllocatedQty) AS AllocatedQtySum,
+       MAX(p.DemandQty) - SUM(p.AllocatedQty) AS GapQty, COUNT(*) AS AllocationCount,
+       COUNT(*) OVER () AS TotalDemands
+FROM PeggingSupplyAllocation p
+LEFT JOIN [Order] o ON o.Id = p.RootOrderId AND o.PlanVersionId = p.PlanVersionId
+LEFT JOIN Material m ON m.Id = p.MaterialId" + TraceWhereCore + TraceScopePredicate + @"
+GROUP BY p.RootOrderId, p.MaterialCode
+) g
+ORDER BY g.GapQty DESC, g.RootOrderId, g.MaterialCode
+OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
+
+        var rows = (await _connectionManager.QueryAsync<DemandLedgerRow>(sql, new
+        {
+            PlanVersionId = planVersionId, MaterialCode = materialCode, SupplyType = supplyType,
+            CommitmentStatus = commitmentStatus, OrderNo = orderNo, SupplyDocumentNo = supplyDocumentNo,
+            RootOrderId = rootOrderId,
+            HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
+            HasDemandFactories = hasDemandFactories, DemandFactoryCodes = demandFactoryCodes,
+            HasSupplyFactories = hasSupplyFactories, SupplyFactoryCodes = supplyFactoryCodes,
+            HasDocTypes = hasDocTypes, SupplyDocumentTypes = supplyDocumentTypes,
+            HasWarehouses = hasWarehouses, SupplyWarehouseCodes = supplyWarehouseCodes,
+            SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+            SrcMaterial = src.Material, SrcDocument = src.Document,
+            HasFactories = hasFactories, AllowedFactories = allowedFactories,
+            Skip = skip, Take = take
+        }, CommandType.Text, DatabaseId.APS, commandTimeout: 60)).ToList();
+
+        return new PeggingDemandLedgerResultDto
+        {
+            PlanVersionId = planVersionId,
+            Total = rows.Count > 0 ? rows[0].TotalDemands : 0,
+            Items = rows.Select(r => new PeggingDemandLedgerDto
+            {
+                RootOrderId = r.RootOrderId, RootOrderNo = r.RootOrderNo, OrderType = r.OrderType,
+                MaterialCode = r.MaterialCode, MaterialName = r.MaterialName, Uom = r.Uom,
+                RootInstructionNo = r.RootInstructionNo,
+                DemandDueDate = r.DemandDueDate, PromisedDate = r.PromisedDate,
+                DemandFactoryCode = r.DemandFactoryCode,
+                DemandQty = r.DemandQty, AllocatedQtySum = r.AllocatedQtySum, GapQty = r.GapQty,
+                AllocationCount = r.AllocationCount
+            }).ToList()
+        };
+    }
+
+    /// <summary>P07-R18（12-01）：**物料候选**（编码＋品名＋单位；模糊、limit≤200）——供 P07 F1 可输入下拉。
+    /// 实测 Material 表 LIKE 全扫约 1.0s（优于治理端点 5.35s）；只读、不落任何值。</summary>
+    public async Task<List<MaterialLookupItemDto>> QueryMaterialsAsync(
+        string? search = null, int limit = 50, CancellationToken ct = default)
+    {
+        var take = Math.Clamp(limit <= 0 ? 50 : limit, 1, 200);
+        var sql = @"
+SELECT TOP (@Take) MaterialCode AS Code, MaterialName AS Name, UOM AS Uom
+FROM Material
+WHERE (@Search IS NULL OR MaterialCode LIKE '%' + @Search + '%' OR MaterialName LIKE '%' + @Search + '%')
+ORDER BY MaterialCode";
+        var rows = await _connectionManager.QueryAsync<MaterialLookupItemDto>(
+            sql, new { Take = take, Search = string.IsNullOrWhiteSpace(search) ? null : search!.Trim() },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+        return rows.ToList();
+    }
+
+    /// <summary>仓名解析（批次）：只取本批出现的 distinct 码；字典＝`ext_MES_ProcessCode_View`（268 行，
+    /// 与治理端 `GET /api/governance-query/warehouses` 同源）。列全空时零查询返回。</summary>
+    private async Task<Dictionary<string, string>> ResolveWarehouseNamesAsync(IEnumerable<string?> codes, CancellationToken ct)
+    {
+        var list = codes.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!.Trim()).Distinct().ToList();
+        if (list.Count == 0) return new Dictionary<string, string>();
+        var rows = (await _connectionManager.QueryAsync<CodeNamePair>(
+            @"SELECT processcode AS Code, MIN(processname) AS Name
+              FROM ext_MES_ProcessCode_View
+              WHERE processcode IN @Codes
+              GROUP BY processcode",
+            new { Codes = list }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+        return rows.Where(r => !string.IsNullOrEmpty(r.Code))
+                   .ToDictionary(r => r.Code!, r => r.Name ?? string.Empty);
+    }
+
+    private async Task FillWarehouseNamesAsync(List<PeggingTraceDto> rows, CancellationToken ct)
+    {
+        if (rows.Count == 0) return;
+        var names = await ResolveWarehouseNamesAsync(rows.Select(r => r.SupplyWarehouseCode), ct);
+        if (names.Count == 0) return;
+        foreach (var r in rows)
+            if (!string.IsNullOrEmpty(r.SupplyWarehouseCode) && names.TryGetValue(r.SupplyWarehouseCode!, out var n))
+                r.SupplyWarehouseName = n;
+    }
+
+    private async Task FillWarehouseNamesForGroupsAsync(List<PeggingSupplyGroupDto> groups, CancellationToken ct)
+    {
+        if (groups.Count == 0) return;
+        var names = await ResolveWarehouseNamesAsync(groups.Select(g => g.SupplyWarehouseCode), ct);
+        if (names.Count == 0) return;
+        foreach (var g in groups)
+            if (!string.IsNullOrEmpty(g.SupplyWarehouseCode) && names.TryGetValue(g.SupplyWarehouseCode!, out var n))
+                g.SupplyWarehouseName = n;
+    }
+
+    private sealed class CodeNamePair
+    {
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+    }
+
+    /// <summary>归组行（含窗函数 total 与单物料品名）。</summary>
+    private sealed class SupplyGroupRow
+    {
+        public string? SupplySourceKey { get; set; }
+        public string? SupplyType { get; set; }
+        public string? SupplyFactoryCode { get; set; }
+        public string? SupplyDocumentNo { get; set; }
+        public string? SupplyWarehouseCode { get; set; }
+        public int MaterialCount { get; set; }
+        public string? SingleMaterialName { get; set; }
+        public string? SingleUom { get; set; }
+        public int AllocationCount { get; set; }
+        public decimal AllocatedQtySum { get; set; }
+        public int DemandCount { get; set; }
+        public int SalesOrderCount { get; set; }
+        public int PiOrderCount { get; set; }
+        public DateTime? EarliestAvailableTime { get; set; }
+        public bool HasCrossFactoryEdge { get; set; }
+        public int TotalSources { get; set; }
+    }
+
+    private sealed class DemandLedgerRow
+    {
+        public long? RootOrderId { get; set; }
+        public string? RootOrderNo { get; set; }
+        public string? OrderType { get; set; }
+        public string? MaterialCode { get; set; }
+        public string? MaterialName { get; set; }
+        public string? Uom { get; set; }
+        public string? RootInstructionNo { get; set; }
+        public DateTime? DemandDueDate { get; set; }
+        public DateTime? PromisedDate { get; set; }
+        public string? DemandFactoryCode { get; set; }
+        public decimal DemandQty { get; set; }
+        public decimal AllocatedQtySum { get; set; }
+        public decimal GapQty { get; set; }
+        public int AllocationCount { get; set; }
+        public int TotalDemands { get; set; }
+    }
+
+    /// <summary>来源键 `MAT:类型|厂|物料` / `DOC:类型|厂|单号` 的第三段（物料码）。厂可能为空 ⇒ 不能用 Split 跳过。</summary>
+    private static string? MaterialFromSourceKey(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        var first = key.IndexOf('|');
+        if (first < 0) return null;
+        var second = key.IndexOf('|', first + 1);
+        if (second < 0) return null;
+        var mat = key[(second + 1)..];
+        return string.IsNullOrEmpty(mat) ? null : mat;
+    }
+
+    /// <summary>R13 第二段的行（来源键 → 物料码集合 / 承诺性集合）。</summary>
+    private sealed class SupplySetRow
+    {
+        public string? SupplySourceKey { get; set; }
+        public string? Codes { get; set; }
+        public string? Sts { get; set; }
     }
 
     // ── P07-R4（11-30 4号位件）：**未闭合结果读面**（`APS_UnresolvedCrossFactorySupplyResult`，只读） ──
@@ -316,10 +834,11 @@ ORDER BY p.AllocationSequence";
             AllowedFactories = allowedFactories
         };
 
-        var results = await _connectionManager.QueryAsync<PeggingTraceDto>(
-            sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+        var results = (await _connectionManager.QueryAsync<PeggingTraceDto>(
+            sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
-        return results.ToList();
+        await FillWarehouseNamesAsync(results, ct);
+        return results;
     }
 
     /// <summary>

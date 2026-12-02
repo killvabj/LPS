@@ -82,21 +82,13 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                      --   落行时已写入本列（PeggingOrchestrator，取自 ProductionDepartment），这里直接读，
                      --   不再每次下发 join 部门主档（省 join，且口径随 PV 快照冻结）。
                      MIN(x.SourceDeptCode) AS SourceDeptCode,
-                     -- 加工 MES 专用：首工序 = 组内最小 OperationCode 那一行（2026-12-01）
-                     --   实测 3,748 条 MACH 路由：MIN(OperationCode) 与 RoutingDependency 边推出的首工序 0 例外。
-                     MAX(CASE WHEN x.StageFirstRank = 1 THEN x.OperationCode END) AS FirstOperationCode,
-                     MAX(CASE WHEN x.StageFirstRank = 1 THEN x.OperationName END) AS FirstOperationName,
                      MIN(mat.Spec) AS MaterialSpec
               FROM   (SELECT d.*,
                              ROW_NUMBER() OVER (PARTITION BY d.SourcePlanVersionId,
                                                               d.ProductionInstructionNo,
                                                               ISNULL(d.StageCode, N''),
                                                               ISNULL(d.TaskNo, CONCAT(N'T#', CONVERT(nvarchar(20), d.SourceTaskId)))
-                                                ORDER BY d.Id) AS OpRank,
-                             ROW_NUMBER() OVER (PARTITION BY d.SourcePlanVersionId,
-                                                              d.ProductionInstructionNo,
-                                                              ISNULL(d.StageCode, N'')
-                                                ORDER BY d.OperationCode, d.Id) AS StageFirstRank
+                                                ORDER BY d.Id) AS OpRank
                       FROM   TaskDispatch d
                       INNER JOIN PlanVersion pv ON pv.Id = d.SourcePlanVersionId
                       WHERE  d.DispatchStatus = @Pending
@@ -104,7 +96,12 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                         AND  pv.SourceScheduleRunId = @Run
                         AND  ISNULL(d.ProductionInstructionNo, N'') <> ''
                         -- 2026-11-17 O77：按 MES 通道过滤；仅允许 ASSEMBLY/MACHINING 的 Job 取自己的组
-                        AND  (@WorkOrderType IS NULL OR d.WorkOrderType = @WorkOrderType)) x
+                        AND  (@WorkOrderType IS NULL OR d.WorkOrderType = @WorkOrderType)
+                        -- 2026-12-01：加工组只发 APS 部门白名单内的部门（配置外不发、保持 PENDING）。
+                        --   单一开关在 APS；MES 侧不再对“未启用部门”抛异常。
+                        AND  (ISNULL(d.WorkOrderType, N'') <> N'MACHINING'
+                              OR EXISTS (SELECT 1 FROM ApsMachiningDeptConfig c
+                                         WHERE c.DeptCode = d.SourceDeptCode AND c.Enabled = 1))) x
               LEFT JOIN Material mat ON mat.Id = x.MaterialId
               GROUP BY x.ProductionInstructionNo, x.StageCode, x.SourcePlanVersionId
               ORDER BY MIN(x.Id)",
@@ -117,6 +114,12 @@ public class MesDispatchDrainService : IMesDispatchDrainService
                 scheduleRunId, adapterMissing ? "未注册" : "已注册");
             return new MesDispatchDrainResult { GroupsSeen = 0, AdapterMissing = adapterMissing };
         }
+
+        // 2026-12-01（PM 12-01 §6）：首工序不按字典序猜。
+        //   加工组：取组内**真实有向工艺图入度 0** 的工序（A/B 续单因前道不在组内，天然落到 StartOperationCode）；
+        //   并行首工序（多条入度 0）：取 PlannedStartTime 最早、再 OperationCode 最小，并记日志；
+        //   无首工序（成环/缺边）：留 NULL，后续加工必填闸保持 PENDING，不猜、不外呼。
+        await LoadFirstOperationsAsync(groups, ct);
 
         // ── P11-0（0号位 2026-11-23）：**出站前最后一道不可绕过的服务端门禁** ──────────────
         //   动机：仅靠「上游只给 ACTIVE 建队列」不充分——队列是历史数据，PV/任务/供给在入队后仍可能变化；
@@ -577,6 +580,113 @@ public class MesDispatchDrainService : IMesDispatchDrainService
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// 计算加工组首工序（PM 2026-12-01 §6：不得按 OperationCode 字典序猜）。
+    ///   判据：组内工序在 `RoutingDependency` 中**没有前驱**（入度 0）；
+    ///   A/B 续单的前道不在组内，天然落到本组执行起点；
+    ///   并行首工序多条 ⇒ 取 PlannedStartTime 最早、再 OperationCode 最小，并记日志；
+    ///   无入度 0（成环/缺边/路径身份不全）⇒ 留空，加工必填闸保持 PENDING。
+    /// </summary>
+    private async Task LoadFirstOperationsAsync(List<DispatchGroupRow> groups, CancellationToken ct)
+    {
+        var targets = groups
+            .Where(g => ResolveModule(g.WorkOrderType, g.StageCode) == ModuleMachining)
+            .ToList();
+        if (targets.Count == 0) return;
+
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            targets.Select(g => new { pv = g.Pv, pi = g.PI ?? string.Empty, st = g.StageCode ?? string.Empty }));
+
+        try
+        {
+            var rows = (await _connectionManager.QueryAsync<FirstOpRow>(
+                @"WITH g AS (
+                      SELECT pv, pi, st FROM OPENJSON(@Json)
+                      WITH (pv int '$.pv', pi nvarchar(50) '$.pi', st nvarchar(50) '$.st')
+                  ),
+                  ops AS (
+                      SELECT DISTINCT g.pv, g.pi, g.st, d.MaterialId, t.RouteCode, t.PathId,
+                             d.OperationCode, MIN(d.OperationName) AS OperationName,
+                             MIN(d.PlannedStartTime) AS StartTime
+                      FROM g
+                      JOIN TaskDispatch d
+                        ON d.SourcePlanVersionId = g.pv
+                       AND ISNULL(d.ProductionInstructionNo, N'') = g.pi
+                       AND ISNULL(d.StageCode, N'') = g.st
+                       AND d.DispatchStatus = @Pending
+                      JOIN [Task] t ON t.Id = d.SourceTaskId
+                      WHERE t.RouteCode IS NOT NULL AND t.PathId IS NOT NULL
+                      GROUP BY g.pv, g.pi, g.st, d.MaterialId, t.RouteCode, t.PathId, d.OperationCode
+                  ),
+                  firsts AS (
+                      SELECT o.*,
+                             CASE WHEN NOT EXISTS (
+                                 SELECT 1 FROM ops pre
+                                 JOIN RoutingDependency dep
+                                   ON dep.MaterialId = o.MaterialId
+                                  AND dep.RouteCode = o.RouteCode
+                                  AND dep.PathId = o.PathId
+                                  AND dep.FromOperationCode = pre.OperationCode
+                                  AND dep.ToOperationCode = o.OperationCode
+                                  AND dep.IsActive = 1
+                                 WHERE pre.pv = o.pv AND pre.pi = o.pi AND pre.st = o.st
+                             ) THEN 1 ELSE 0 END AS IsFirst
+                      FROM ops o
+                  )
+                  SELECT pv, pi, st, OperationCode, OperationName,
+                         ROW_NUMBER() OVER (PARTITION BY pv, pi, st
+                                            ORDER BY ISNULL(StartTime, CONVERT(datetime2, '9999-12-31')), OperationCode) AS rn,
+                         COUNT(*) OVER (PARTITION BY pv, pi, st) AS FirstCount
+                  FROM firsts
+                  WHERE IsFirst = 1",
+                new { Json = json, Pending = StatusPending },
+                db: DatabaseId.APS, commandTimeout: 300)).ToList();
+
+            var byKey = rows
+                .Where(r => r.rn == 1)
+                .GroupBy(r => (r.Pv, r.Pi ?? string.Empty, r.St ?? string.Empty))
+                .ToDictionary(g => g.Key, g => g.First());
+
+            foreach (var g in targets)
+            {
+                var key = (g.Pv, g.PI ?? string.Empty, g.StageCode ?? string.Empty);
+                if (byKey.TryGetValue(key, out var first))
+                {
+                    g.FirstOperationCode = first.OperationCode;
+                    g.FirstOperationName = first.OperationName;
+                    if (first.FirstCount > 1)
+                        _logger.LogInformation(
+                            "[MesDispatch] 加工组 PI={Pi} Stage={Stage} PV={Pv} 有 {Count} 个入度0工序，" +
+                            "按“最早开工、再码最小”取首工序：{Op}",
+                            g.PI, g.StageCode, g.Pv, first.FirstCount, first.OperationCode);
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "[MesDispatch] 加工组 PI={Pi} Stage={Stage} PV={Pv} 未找到入度0工序" +
+                        "（成环/缺边/路径身份不全）⇒ 首工序留空，保持 PENDING",
+                        g.PI, g.StageCode, g.Pv);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // 首工序算不出时，加工组留空由必填闸跳过；不阻断组装组。
+            _logger.LogWarning(ex, "[MesDispatch] 首工序计算失败 ⇒ 加工组本轮跳过（保持 PENDING）");
+        }
+    }
+
+    private sealed class FirstOpRow
+    {
+        public int Pv { get; set; }
+        public string? Pi { get; set; }
+        public string? St { get; set; }
+        public string? OperationCode { get; set; }
+        public string? OperationName { get; set; }
+        public long rn { get; set; }
+        public int FirstCount { get; set; }
     }
 
     /// <summary>

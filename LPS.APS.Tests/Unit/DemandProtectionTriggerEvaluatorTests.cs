@@ -70,6 +70,8 @@ public class DemandProtectionTriggerEvaluatorTests
     {
         var block = Block(t =>
         {
+            // 必须前置门槛（2026-12-02 模型）：ProtectedOrderTypes 非空且 Facts 默认订单类型 SALES_ORDER 命中
+            t.ProtectedOrderTypes = ["SALES_ORDER"];
             t.UseRemainingTimeThreshold = true;
             t.RemainingTimeThresholdHours = 24;
         });
@@ -86,6 +88,8 @@ public class DemandProtectionTriggerEvaluatorTests
     {
         var block = Block(t =>
         {
+            // 必须前置门槛（2026-12-02 模型）：ProtectedOrderTypes 非空且 Facts 默认订单类型 SALES_ORDER 命中
+            t.ProtectedOrderTypes = ["SALES_ORDER"];
             t.UseRemainingTimeThreshold = true;
             t.RemainingTimeThresholdHours = 24;
         });
@@ -102,6 +106,8 @@ public class DemandProtectionTriggerEvaluatorTests
     {
         var block = Block(t =>
         {
+            // 必须前置门槛（2026-12-02 模型）：ProtectedOrderTypes 非空且 Facts 默认订单类型 SALES_ORDER 命中
+            t.ProtectedOrderTypes = ["SALES_ORDER"];
             t.UseRemainingTimeThreshold = true;
             t.RemainingTimeThresholdHours = 24;
         });
@@ -118,6 +124,8 @@ public class DemandProtectionTriggerEvaluatorTests
     {
         var block = Block(t =>
         {
+            // 必须前置门槛（2026-12-02 模型）：ProtectedOrderTypes 非空且 Facts 默认订单类型 SALES_ORDER 命中
+            t.ProtectedOrderTypes = ["SALES_ORDER"];
             t.UseRemainingTimeThreshold = true;
             t.RemainingTimeThresholdHours = 24;
         });
@@ -132,10 +140,14 @@ public class DemandProtectionTriggerEvaluatorTests
             .IsProtected.Should().BeTrue("距基准 15 小时，已进 24 小时阈值");
     }
 
-    [Fact(DisplayName = "T2 已延期：FIRST_DELAY / REPEATED_DELAY 均命中，ON_TIME 不命中")]
+    [Fact(DisplayName = "T2 已延期：门槛通过前提下 FIRST_DELAY / REPEATED_DELAY 均命中，ON_TIME 不命中")]
     public void T2_延迟状态触发()
     {
-        var block = Block(t => t.ProtectDelayed = true);
+        var block = Block(t =>
+        {
+            t.ProtectedOrderTypes = ["SALES_ORDER"];   // 必须前置门槛（2026-12-02 模型）
+            t.ProtectDelayed = true;
+        });
 
         DemandProtectionTriggerEvaluator.Evaluate(block, Facts(delayStatus: "FIRST_DELAY"), BasisTime)
             .IsProtected.Should().BeTrue();
@@ -145,11 +157,12 @@ public class DemandProtectionTriggerEvaluatorTests
             .IsProtected.Should().BeFalse();
     }
 
-    [Fact(DisplayName = "T3 客户等级：VIP 命中，GENERAL 不命中，大小写不同不命中（精确等值）")]
+    [Fact(DisplayName = "T3 客户等级：门槛通过前提下 VIP 命中，GENERAL 不命中，大小写不同不命中（精确等值）")]
     public void T3_客户等级触发_精确等值()
     {
         var block = Block(t =>
         {
+            t.ProtectedOrderTypes = ["SALES_ORDER"];   // 必须前置门槛（2026-12-02 模型）
             t.ProtectVipTier = true;
             t.VipTierValue = "VIP";
         });
@@ -164,25 +177,43 @@ public class DemandProtectionTriggerEvaluatorTests
             .IsProtected.Should().BeFalse("精确等值语义；大小写不一致应由 §3.4 诊断暴露，而不是在代码里猜");
     }
 
-    [Fact(DisplayName = "T4 订单类型：配置写运行词表则命中；写 \"SO\" 与 SALES_ORDER 不匹配（线上空转形态）")]
-    public void T4_订单类型_配置词表决定命中()
+    [Fact(DisplayName = "T4 必须前置门槛（2026-12-02 模型）：订单类型 ∈ ProtectedOrderTypes 是保护的必要条件；单独订单类型命中不保护，需其余 OR 触发构成保护")]
+    public void T4_订单类型_必须前置门槛()
     {
-        var runtimeVocab = Block(t => t.ProtectedOrderTypes = ["SALES_ORDER", "PRODUCTION_INSTRUCTION"]);
-        DemandProtectionTriggerEvaluator.Evaluate(runtimeVocab, Facts(orderType: "SALES_ORDER"), BasisTime)
-            .IsProtected.Should().BeTrue("配置按运行词表写，应命中");
+        // 门槛通过 + 其余 OR 触发（延时）命中 ⇒ PROTECTED（配置按运行词表写）。
+        var runtimeVocab = Block(t =>
+        {
+            t.ProtectedOrderTypes = ["SALES_ORDER", "PRODUCTION_INSTRUCTION"];   // 必须门槛
+            t.ProtectDelayed = true;                                             // 其余 OR 触发
+        });
+        DemandProtectionTriggerEvaluator.Evaluate(
+                runtimeVocab, Facts(orderType: "SALES_ORDER", delayStatus: "FIRST_DELAY"), BasisTime)
+            .IsProtected.Should().BeTrue("门槛命中（SALES_ORDER）且延时触发命中 ⇒ 保护");
 
-        // 这正是 ParameterSetVersion 现存配置的形态：ProtectedOrderTypes=["SO"]。必须不命中，
-        // 由 §3.4 诊断报 PROTECTION_TRIGGER_UNEVALUABLE —— 不许在代码里把 "SO" 猜成 SALES_ORDER。
-        var legacyVocab = Block(t => t.ProtectedOrderTypes = ["SO"]);
-        DemandProtectionTriggerEvaluator.Evaluate(legacyVocab, Facts(orderType: "SALES_ORDER"), BasisTime)
-            .IsProtected.Should().BeFalse("[\"SO\"] 与运行词表 SALES_ORDER 不等值，绝不能在此处猜配");
+        // 单独订单类型命中门槛（无其余 OR 触发命中）⇒ 不保护（门槛只是必要条件，不是触发）。
+        var gateOnly = Block(t => t.ProtectedOrderTypes = ["SALES_ORDER"]);
+        DemandProtectionTriggerEvaluator.Evaluate(gateOnly, Facts(orderType: "SALES_ORDER"), BasisTime)
+            .IsProtected.Should().BeFalse("仅门槛命中但无其余 OR 触发 ⇒ 不保护（2026-12-02 模型）");
+
+        // 门槛不通过：ProtectedOrderTypes=["SO"] 与运行词表 SALES_ORDER 不等值 ⇒ 即使延时也不保护
+        // （这正是 ParameterSetVersion 现存配置的形态；由 §3.4 诊断报 PROTECTION_TRIGGER_UNEVALUABLE，
+        //   不许在代码里把 "SO" 猜成 SALES_ORDER）。
+        var legacyVocab = Block(t =>
+        {
+            t.ProtectedOrderTypes = ["SO"];
+            t.ProtectDelayed = true;
+        });
+        DemandProtectionTriggerEvaluator.Evaluate(
+                legacyVocab, Facts(orderType: "SALES_ORDER", delayStatus: "FIRST_DELAY"), BasisTime)
+            .IsProtected.Should().BeFalse("[\"SO\"] 门槛不过，即使延时也不保护，绝不能在此处猜配");
     }
 
-    [Fact(DisplayName = "T5 需求成熟度：命中值集即保护（2026-11-06 补加的成熟度触发）")]
+    [Fact(DisplayName = "T5 需求成熟度：门槛通过前提下命中值集即保护（2026-11-06 补加的成熟度触发）")]
     public void T5_成熟度触发()
     {
         var block = Block(t =>
         {
+            t.ProtectedOrderTypes = ["SALES_ORDER"];   // 必须前置门槛（2026-12-02 模型）
             t.ProtectMaturityStatus = true;
             t.MaturityStatusValues = ["PRE_CONFIRMED", "FORECAST"];
         });
@@ -193,25 +224,39 @@ public class DemandProtectionTriggerEvaluatorTests
             .IsProtected.Should().BeFalse();
     }
 
-    [Fact(DisplayName = "多触发合成：任一命中即 PROTECTED，不加权、不设第二套优先级")]
-    public void 多触发合成_任一命中即保护()
+    [Fact(DisplayName = "多触发合成（2026-12-02 模型）：门槛通过前提下一任一其余 OR 触发命中即 PROTECTED，不加权、不设第二套优先级")]
+    public void 多触发合成_门槛通过后任一OR触发命中即保护()
     {
         var block = Block(t =>
         {
-            t.ProtectDelayed = true;
-            t.ProtectVipTier = true;
+            t.ProtectedOrderTypes = ["SALES_ORDER"];   // 必须门槛
+            t.ProtectDelayed = true;                    // 其余 OR 触发：延期
+            t.ProtectVipTier = true;                    // 其余 OR 触发：VIP
             t.VipTierValue = "VIP";
-            t.ProtectedOrderTypes = ["SALES_ORDER"];
         });
 
-        // 未延期、非 VIP，但订单类型命中 ⇒ 仍应 PROTECTED（B4 §3.2 合成规则）。
-        var verdict = DemandProtectionTriggerEvaluator.Evaluate(
+        // 门槛命中（SALES_ORDER）+ 任一其余 OR 触发（延期）命中 ⇒ PROTECTED。
+        var delayedVerdict = DemandProtectionTriggerEvaluator.Evaluate(
+            block,
+            Facts(delayStatus: "FIRST_DELAY", customerTier: "GENERAL", orderType: "SALES_ORDER"),
+            BasisTime);
+        delayedVerdict.IsProtected.Should().BeTrue("门槛命中 + 延期触发命中 ⇒ 保护");
+        delayedVerdict.MatchedTrigger.Should().Be(DemandProtectionTriggerEvaluator.ProtectionTrigger.Delayed);
+
+        // 门槛命中（SALES_ORDER）+ 任一其余 OR 触发（VIP）命中 ⇒ PROTECTED。
+        var vipVerdict = DemandProtectionTriggerEvaluator.Evaluate(
+            block,
+            Facts(delayStatus: "ON_TIME", customerTier: "VIP", orderType: "SALES_ORDER"),
+            BasisTime);
+        vipVerdict.IsProtected.Should().BeTrue("门槛命中 + VIP 触发命中 ⇒ 保护");
+        vipVerdict.MatchedTrigger.Should().Be(DemandProtectionTriggerEvaluator.ProtectionTrigger.VipTier);
+
+        // 门槛命中但其余 OR 触发无一命中（未延期、非 VIP）⇒ 不保护（订单类型命中不再单独成保护）。
+        var gateOnlyVerdict = DemandProtectionTriggerEvaluator.Evaluate(
             block,
             Facts(delayStatus: "ON_TIME", customerTier: "GENERAL", orderType: "SALES_ORDER"),
             BasisTime);
-
-        verdict.IsProtected.Should().BeTrue();
-        verdict.MatchedTrigger.Should().Be(DemandProtectionTriggerEvaluator.ProtectionTrigger.OrderTypes);
+        gateOnlyVerdict.IsProtected.Should().BeFalse("门槛命中但无其余 OR 触发 ⇒ 不保护（2026-12-02 模型）");
     }
 
     [Fact(DisplayName = "DNF 触发组非空 ⇒ 显式抛错，不静默回退旧布尔簇")]

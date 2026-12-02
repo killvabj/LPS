@@ -24,7 +24,13 @@ public static class ProcessEstimateBuilder
     public static ProcessEstimateInput? Build(
         string logicalDemandKey,
         string stageCode,
-        IReadOnlyList<ProcessEstimateOpInput>? ops)
+        IReadOnlyList<ProcessEstimateOpInput>? ops,
+        string? productionInstructionNo = null,
+        string? mesWorkOrderNo = null,
+        long allocationSequence = 0,
+        int materialId = 0,
+        string? demandKey = null,
+        string? sliceKey = null)
     {
         if (string.IsNullOrWhiteSpace(logicalDemandKey) || string.IsNullOrWhiteSpace(stageCode))
             return null;
@@ -70,6 +76,12 @@ public static class ProcessEstimateBuilder
         {
             LogicalDemandKey = logicalDemandKey,
             StageCode = stageCode,
+            ProductionInstructionNo = productionInstructionNo,
+            MESWorkOrderNo = mesWorkOrderNo,
+            AllocationSequence = allocationSequence,
+            MaterialId = materialId,
+            DemandKey = demandKey,
+            SliceKey = sliceKey,
             // 旧字段保留兼容：均值仅作展示/回溯，**不再作为 1号位 计算依据**
             OpAverageSeconds = Math.Round(ordered.Average(o => o.DurationSeconds), 6),
             RemainingQty = ordered.Sum(o => o.RemainingQty ?? 0m),

@@ -46,6 +46,24 @@ public sealed class PiPositionDto
 }
 
 /// <summary>
+/// P07-R12/§三（12-01 4号位件）：**单 PI 的 Position 总量**（服务端聚合，供 P07 展开行「PI 剩余总量」列）。
+/// 口径＝该 PI 在 `ProductionInstructionPositionSnapshot` 中**全部 Position 行的 Quantity 之和**
+/// （`PositionType` 见 PiPositionDto：FIRST_STAGE_PENDING/STAGE_WAITING/XC/INTERPLANT_TRANSIT/UNLOCATED）。
+/// **不是 PSA 的供给量**——PSA 无 PI 类供给行；本值是位置事实的汇总，页面须按「PI 位置总量」语义展示。
+/// </summary>
+public sealed class PiPositionTotalDto
+{
+    public int PlanVersionId { get; init; }
+    public string ProductionInstructionNo { get; init; } = string.Empty;
+    /// <summary>该 PI 全部 Position 行的数量合计</summary>
+    public decimal TotalQuantity { get; init; }
+    /// <summary>Position 行数</summary>
+    public int PositionCount { get; init; }
+    /// <summary>按 PositionType 分组的数量与行数</summary>
+    public List<PositionTypeCountDto> PositionTypes { get; init; } = new();
+}
+
+/// <summary>
 /// PI Position汇总DTO
 /// </summary>
 public sealed class PiPositionSummaryDto

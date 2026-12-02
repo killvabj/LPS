@@ -61,12 +61,27 @@ public class PiPositionQueryService
     public async Task<List<PiPositionDto>> GetByProductionInstructionAsync(
         int planVersionId,
         string productionInstructionNo,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
     {
         if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
         if (string.IsNullOrWhiteSpace(productionInstructionNo))
             throw new ArgumentException("productionInstructionNo is required");
 
-        return await _repository.GetByProductionInstructionAsync(planVersionId, productionInstructionNo, ct);
+        return await _repository.GetByProductionInstructionAsync(planVersionId, productionInstructionNo, ct, allowedFactories);
+    }
+
+    /// <summary>P07（12-01）：单 PI 位置总量（同一 Scope 语义）。</summary>
+    public async Task<PiPositionTotalDto> GetTotalAsync(
+        int planVersionId,
+        string productionInstructionNo,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null)
+    {
+        if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
+        if (string.IsNullOrWhiteSpace(productionInstructionNo))
+            throw new ArgumentException("productionInstructionNo is required");
+
+        return await _repository.GetTotalAsync(planVersionId, productionInstructionNo, ct, allowedFactories);
     }
 }

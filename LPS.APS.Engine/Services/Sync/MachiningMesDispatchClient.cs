@@ -70,7 +70,8 @@ public class MachiningMesDispatchClient : IMachiningMesDispatchClient
             dispatchedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
         };
 
-        var json = JsonSerializer.Serialize(payload, JsonOpts);
+        // 与 MES 端口签名一致：数组进、数组出（当前每次只发一组，单元素）。
+        var json = JsonSerializer.Serialize(new[] { payload }, JsonOpts);
         var timeoutSeconds = _configuration.GetValue<int?>("MesDispatch:Machining:TimeoutSeconds") ?? 30;
 
         HttpResponseMessage response;

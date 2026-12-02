@@ -262,6 +262,33 @@ public class SolverReplayTest
 
         var finalTaskCount = result?.FinalTasks?.Count ?? 0;
 
+        // ── 2026-12-01：`APS_DUMP_SOLVE_RESULT=<path>` ⇒ **完整 DomainSolveResult 序列化** ──
+        //   用途：0号位 独立技术验证需要「同一次计算的完整输出对象」；此前我方只有 TSV/摘要出口。
+        //   与入参捕获**同一组序列化选项**（`ReferenceHandler.IgnoreCycles` + `MaxDepth`）：
+        //   `DomainSolveResult` 同样是图状 DTO（Task ↔ 依赖 ↔ 份额互引），不设会在环上抛异常。
+        //   ⚠ 保真度与入参侧同源：被判成环的那条引用写成 null，反序列化后环恢复不了。
+        //   纯观测：未设变量 ⇒ 跳过；写失败只记一行，不影响重放结论。
+        var solveResultDumpPath = Environment.GetEnvironmentVariable("APS_DUMP_SOLVE_RESULT");
+        if (!string.IsNullOrWhiteSpace(solveResultDumpPath) && result is not null)
+        {
+            try
+            {
+                var dumpOptions = new System.Text.Json.JsonSerializerOptions
+                {
+                    WriteIndented = false,
+                    ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles,
+                    MaxDepth = 256,
+                };
+                using var fs = new FileStream(solveResultDumpPath!, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 1 << 20);
+                System.Text.Json.JsonSerializer.Serialize(fs, result, dumpOptions);
+                _output.WriteLine($"[R] DomainSolveResult 已序列化 → {solveResultDumpPath}（{new FileInfo(solveResultDumpPath!).Length / 1048576d:F1} MB）");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine($"[R] DomainSolveResult 序列化失败（不影响重放结论）：{ex.Message}");
+            }
+        }
+
         // 2026-11-19 诊断（新增可执行批整数门禁落地后）：小数 Quantity 的实测条数与 Top5。
         //   纯输出，不改求解逻辑、不做断言；UOM=PS 是离散件单位。
         var fracTasks = result!.FinalTasks.Where(t => t.Quantity != decimal.Truncate(t.Quantity)).ToList();

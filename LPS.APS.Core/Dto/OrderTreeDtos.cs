@@ -190,6 +190,77 @@ public sealed class OrderTreeDemandDto
     public string? RemainingStagePathJson { get; init; }
 }
 
+/// <summary>
+/// 0号位 12-01 裁定（层①受控只读）——**BOM 结构树（当前计划版本采用）**。**不是** Demand 逐层需求树：
+/// 节点身份 `Path` 仅为**结构行定位键**（`BatchNo+RequestDetailId+Path`），**不得认作 LogicalDemandKey**；
+/// `Quantity` 是 **BOM 结构倍率**（`qtyBasis` 固定注记），**非本 PV 需求净量/已分配/缺口**，读侧不算供需账、不回写。
+/// 绑定链唯一：`PV+OrderCanonicalId → OrderBomRequestLink(RESOLVED) → BatchNo+ResolvedBOMNO+RepWorksetId+RequestDetailId`；
+/// **禁止**回退"最新成功批"/PSA.WorksetId/跨 PV 借批。
+/// </summary>
+public sealed class OrderBomStructureResultDto
+{
+    public bool Found { get; init; }
+    public bool ScopeDenied { get; init; }
+    public int PlanVersionId { get; init; }
+    public long OrderId { get; init; }
+    public string? OrderNo { get; init; }
+    public long? OrderCanonicalId { get; init; }
+    public string? MaterialCode { get; init; }
+    /// <summary>OK／NO_LINK（本PV无该单链接行）／NO_BOM（有行未解析，见 bindings 的 LinkStatus）／AMBIGUOUS（同单多条 RESOLVED，不猜）／QUERY_ERROR（结构查询失败，与技术失败分列）。</summary>
+    public string Status { get; init; } = "NO_LINK";
+    public string? StatusNote { get; init; }
+    /// <summary>链接行原样（NO_BOM/AMBIGUOUS 时逐行可读；OK 时 1 行）</summary>
+    public List<OrderBomBindingDto> Bindings { get; init; } = new();
+    /// <summary>OK 时的绑定四键（节点继承本批次）</summary>
+    public string? BatchNo { get; init; }
+    public string? ResolvedBomNo { get; init; }
+    public long? RepWorksetId { get; init; }
+    public int? RequestDetailId { get; init; }
+    public DateTime? LinkSyncedAt { get; init; }
+    /// <summary>**固定注记**：`BOM结构倍率（非本PV需求净量）`——页面须原样展示，不得改称需求量/已分配/缺口。</summary>
+    public string QtyBasis { get; init; } = "BOM结构倍率（非本PV需求净量）";
+    public List<OrderBomNodeDto> Nodes { get; init; } = new();
+    /// <summary>**全子树**结构行数（同批次同请求详情；不受本页 take 影响）</summary>
+    public int NodesTotal { get; init; }
+    public bool NodesTruncated { get; init; }
+    /// <summary>同批次/同请求详情下的**多父/多路径**计数（供页面显性呈现正反例，不做顺序近似）</summary>
+    public int MultiParentChildCount { get; init; }
+    public int MultiPathChildCount { get; init; }
+}
+
+/// <summary>绑定行原样（OrderBomRequestLink）。</summary>
+public sealed class OrderBomBindingDto
+{
+    public string? OrderNo { get; init; }
+    public string? BatchNo { get; init; }
+    public string? ResolvedBomNo { get; init; }
+    public long? RepWorksetId { get; init; }
+    public int? RequestDetailId { get; init; }
+    /// <summary>RESOLVED／NO_BOM（原值透出，不合并）</summary>
+    public string? LinkStatus { get; init; }
+    public string? ErrorMessage { get; init; }
+    public DateTime? SyncedAt { get; init; }
+}
+
+/// <summary>结构节点（一行＝一条父→子结构边；`path` 为**结构行定位键**）。</summary>
+public sealed class OrderBomNodeDto
+{
+    /// <summary>结构键（BatchNo+RequestDetailId+Path 内唯一；**不是需求身份**）</summary>
+    public string Path { get; init; } = string.Empty;
+    /// <summary>父节点 Path（Path 去末段；根=null）</summary>
+    public string? ParentPath { get; init; }
+    public string? ParentMaterialCode { get; init; }
+    public string MaterialCode { get; init; } = string.Empty;
+    public string? MaterialName { get; init; }
+    public string? Uom { get; init; }
+    public int Level { get; init; }
+    /// <summary>BOM 结构倍率（原值；**非需求量**）</summary>
+    public decimal Quantity { get; init; }
+    public string? ChildProcRefCode { get; init; }
+    public string? ChildRequiredStageCode { get; init; }
+    public string? ChildRequiredFactory { get; init; }
+}
+
 /// <summary>R8（11-30 4号位件）：树分组三件套。「已加载 N / 共 M / 还有下一页」=loaded/total/hasMore。
 /// **total 取服务端全闭包计数**（不受 nodeLimit/边 cap/分页影响）；loaded=按深度序前缀的**累计**已返回数；
 /// groupKey=材料大类 / Stage 码 / 闭包深度（按请求 nodeGroupBy）；属性缺失组（如无 Material 行）groupKey=null。</summary>

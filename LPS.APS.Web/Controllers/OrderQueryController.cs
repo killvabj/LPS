@@ -198,6 +198,42 @@ private int GetCurrentUserId()
         }
     }
 
+    /// <summary>
+    /// **0号位 12-01 层①受控只读**：`GET /api/order-query/{orderId}/bom-structure?planVersionId=&skipNodes=&takeNodes=`
+    /// 本 PV 正式绑定的 BOM 结构树（当前计划版本采用）——唯一绑定链 OrderBomRequestLink(RESOLVED)；
+    /// **不是 Demand 逐层需求树**；qtyBasis 固定注记「BOM结构倍率（非本PV需求净量）」；
+    /// 状态 OK/NO_LINK/NO_BOM/AMBIGUOUS/QUERY_ERROR 严格分列；Scope 同 tree（域/厂 fail-closed）。
+    /// </summary>
+    [HttpGet("{orderId:long}/bom-structure")]
+    public async Task<ApiResponse<LPS.APS.Core.Dto.OrderBomStructureResultDto>> GetBomStructure(
+        long orderId,
+        [FromQuery] int planVersionId,
+        [FromQuery] int skipNodes = 0,
+        [FromQuery] int takeNodes = 500,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (planVersionId <= 0) throw new ArgumentException("planVersionId 必填");
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var result = await _service.GetBomStructureAsync(
+                planVersionId: planVersionId, orderId: orderId,
+                allowedDomains: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Domain),
+                allowedFactories: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Factory),
+                skipNodes: skipNodes, takeNodes: takeNodes, ct: cancellationToken);
+            return ApiResponse<LPS.APS.Core.Dto.OrderBomStructureResultDto>.Success(result);
+        }
+        catch (ArgumentException)
+        {
+            throw;   // GlobalExceptionFilter ⇒ 真 400
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get BOM structure");
+            return ApiResponse<LPS.APS.Core.Dto.OrderBomStructureResultDto>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
     [HttpGet("{orderId:long}/tree")]
     public async Task<ApiResponse<LPS.APS.Core.Dto.OrderTreeResultDto>> GetOrderTree(
         long orderId,

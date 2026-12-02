@@ -190,6 +190,10 @@ public sealed class OrderPeggingDto
     public string SupplyType { get; init; } = string.Empty;
     public string? SupplyFactoryCode { get; init; }
     public string? SupplyWarehouseCode { get; init; }
+    /// <summary>P07（12-01）：**仓名**——`SupplyWarehouseCode → ext_MES_ProcessCode_View.processname`
+    /// 只读解析（与供给追溯页同一字典/同一解析口径，268 条、治理端同源）；码空或字典未命中=null（页面「未提供」）。
+    /// **不是从订单仓/物料仓推断**（订单侧仓类型分类另走 OrderQuery 的 WarehouseCategory 口径，勿混用）。</summary>
+    public string? SupplyWarehouseName { get; set; }
     public string? ERPProperty { get; init; }
     public string? SupplyDocumentNo { get; init; }
     public string? SupplyDocumentType { get; init; }

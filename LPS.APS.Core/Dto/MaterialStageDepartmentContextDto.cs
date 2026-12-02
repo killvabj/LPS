@@ -235,6 +235,16 @@ public sealed class StageLeadTimeFact
     ///   本字段是 `LPS.APS.Core` 契约扩展，**默认 false 保持既有行为**，加字段本身不改变任何现有结果。
     /// </summary>
     public bool IsLeadTimeOnly { get; init; }
+
+    /// <summary>
+    /// **命中的参数行 Id**（= `StageLeadTimeParam.Id`，可空）。
+    ///
+    /// 【为什么需要（1号位 2026-12-02 回执 §二.5）】同一 `(MaterialId, StageCode)` 可能命中多条参数，
+    ///   而 `LeadTimeHours + MatchLevel` 四项**无法唯一确定是哪一行** ⇒ A34 段的 `SourceLeadTimeRef` 只能写
+    ///   「命中级」，追不到源行。本字段由装载侧按**同一次命中**带出（查询补一列 `Id`，不新增查询、不改口径），
+    ///   1号位 原样透传到段。`null` ＝ 未命中参数（如 `STAGE_LEADTIME_MISSING` 的 72h 兜底）。
+    /// </summary>
+    public long? SourceRowId { get; init; }
 }
 
 /// <summary>
@@ -280,10 +290,34 @@ public sealed class DemandStageChainBinding
 {
     public string LogicalDemandKey { get; init; } = string.Empty;
 
-    /// <summary>同一需求内区分不同父边/供给关联的键。当前一个需求一条，形如 `<c>{scope}|{BOMNO}|{RepWorksetId}</c>`。</summary>
+    /// <summary>
+    /// 同一需求内区分不同父边/供给关联的键，形如 `<c>{scope}|{BOMNO}|{父件码|"-"}|{WorksetId|"-"}</c>`。
+    ///
+    /// 【为什么必须含父件（0号位 2026-11-27 G4 FRZ-05／v1.2 §3）】
+    ///   旧键 `scope|BOMNO|RepWorksetId` **不含父件**，而 `RepWorksetId` 是**请求级** ROOT 代表锚点
+    ///   （不是 EDGE 的边实例 Workset），实测 EDGE 110,724 个 (BOMNO,子件) 组合里 **28,456 个（25.7%）
+    ///   挂多父件** ⇒ 旧键把不同真实边压成同一个键，A35 只能合并、无法逐边登记。
+    ///   G4 明文：边级 Issue 按**真实父边**登记，不同真实边不得合并覆盖。
+    /// </summary>
     public string BindingKey { get; init; } = string.Empty;
 
-    /// <summary>父需求键（EDGE 侧有意义）。当前载体未提供逐父边需求键 ⇒ 暂为 null。</summary>
+    /// <summary>
+    /// 本边绑定的**真实父件物料码**（EDGE 侧有意义；ROOT 侧父件恒 NULL ⇒ 本字段为 null）。
+    ///
+    /// 【为什么单列】`BindingKey` 是可追溯键（长度/编码属工程验收），而展示与核对需要**不经解析**就能读到的
+    ///   父件码；同时 A34 `EvidenceJson.BindingRefs` 要求保留「真实边」而不只是形状键。
+    /// </summary>
+    public string? ParentMaterialCode { get; init; }
+
+    /// <summary>
+    /// **父需求键**（EDGE 侧有意义；由 2号位 装载侧按 `MaterialRequirementLink.ConsumerLogicalDemandKey` 匹配填入）。
+    ///
+    /// 【三条约束（1号位 2026-12-02 回执 §四 明确认同）】
+    ///   ① 一个子需求对应**多个父需求** ⇒ 留 `null`（不猜、不取首条）；
+    ///   ② 该子需求**无生产方链接**（Case B 全库存/采购占位）⇒ 留 `null`；
+    ///   ③ 这是**需求级**父键，**不是边身份**：边级父件仍由 <see cref="BindingKey"/> ＋
+    ///      <see cref="ParentMaterialCode"/> 承载，不得拿需求级键顶替边键。
+    /// </summary>
     public string? ParentDemandKey { get; init; }
 
     /// <summary>绑定的链；<see cref="StageChainBindingStatus.NoChain"/> 的状态下为 null。</summary>
@@ -297,6 +331,12 @@ public sealed class DemandStageChainBinding
 
     /// <summary>本需求所属 Workset（`OrderBomRequestLink.RepWorksetId`）。</summary>
     public long? RepWorksetId { get; init; }
+
+    /// <summary>订单 Id（只读追溯；1号位 不读，不改变多行判定）。</summary>
+    public long? OrderId { get; init; }
+
+    /// <summary>求解份额序号（= `LogicalProductionDemand.AllocationSequence`，只读追溯）。</summary>
+    public long AllocationSequence { get; init; }
 
     /// <summary>本次装载的 BOM 批次标识，便于与源数据对拍。</summary>
     public string? BatchNo { get; init; }

@@ -2775,6 +2775,26 @@ internal class PhaseFourLocalRepair
             occupied.AddRange(sortedByStart);
         }
 
+        // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2「再 P4/P5」）：受控入口 ──
+        //   Off（默认）⇒ 完全不进本分支，下方日历循环与改前逐字相同。
+        //   非 Off ⇒ 由统一原语给出候选；**P4/P5 恒不跨窗**（与 P2 同口径），
+        //   跨窗救援仍走本方法末尾的 `AllowCrossWindowSlot` + `CrossWindowSlotLocator`。
+        if (constraints.K07AdapterMode != K07AdapterMode.Off)
+        {
+            var adapterOutcome = K07SlotAdapter.LocateForward(
+                earliestStart, duration, resourceId, calendar, occupied);
+            constraints.K07AdapterSession?.RecordForward(null, adapterOutcome);
+
+            if (adapterOutcome.Slot.HasValue)
+            {
+                return adapterOutcome.Slot;
+            }
+
+            return constraints.AllowCrossWindowSlot
+                ? CrossWindowSlotLocator.Locate(calendar, earliestStart, duration, occupied, resourceId)
+                : null;
+        }
+
         foreach (var calWindow in calendar)
         {
             if (calWindow.End <= earliestStart) continue;

@@ -106,8 +106,12 @@ public class CompletionTimeCertainWiringTests
         var fact = Assert.Single(facts);
 
         Assert.Equal(2, fact.StageTimings.Count);
-        Assert.Equal(new[] { "D1" }, pathUndetermined.ToArray());
-        Assert.Equal<bool?>(false, fact.CompletionTimeCertain);
+        // ── 2026-12-02 更新（0号位 执行函 v2.7 §4「**合法无Routing true正例继续通过**」）──
+        //   纯无 Routing 不再按「路径未唯一确定」置 false：
+        //   它没有 Routing 可「候选」，LT 来自唯一权威链 + 已证 WORK 窗 ⇒ 时间依据成立。
+        //   ⚠ 有 Routing 但未排下（`HasRoutingInScope == true`）**仍为 false**，判据未放宽。
+        Assert.Empty(pathUndetermined.ToArray());
+        Assert.Equal<bool?>(true, fact.CompletionTimeCertain);
     }
 
     // ── ④ 判据四：链上无位置的无 Routing Stage ⇒ false ─────────────────
@@ -228,6 +232,40 @@ public class CompletionTimeCertainWiringTests
             Terminals(Task("F2", "D1", 1001, "CN_MACH", "M01", TerminalEnd, routeCode: "DEFAULT"))));
     }
 
+    // ── ⑧ v2.8 §1 / r14608：false 的纯提前期事实**不得**进入父件确定下界 map ──
+    /// <summary>
+    /// 同一物料两条 Path、需求未指定 PathId ⇒ 路径未唯一确定 ⇒ `CompletionTimeCertain = false`。
+    /// 该事实**有** StageTimings（LT 段），但 S-008 规定 false 不可作确定下游可用
+    /// ⇒ `BuildLeadTimeOnlyCompletion` 必须**不入 map**；父件按既有 `childUnavailable` fail-closed，
+    /// 不得因「过滤掉字典键」而落到默认 floor 提前排。
+    /// </summary>
+    [Fact]
+    public void 路径未定的纯提前期事实_不入父件下界map()
+    {
+        var req = Req(
+            new[] { Demand("D1", 1001) },
+            facts: new[] { Fact(1001, "CN_PRE", 4m, "GLOBAL_STAGE_DEFAULT") },
+            chains: new[] { Chain(1001, ("CN_PRE", 1), ("CN_MACH", 2)) },
+            ops: new[]
+            {
+                Op(1001, "M01", "CN_MACH", pathId: 1),
+                Op(1001, "M02", "CN_MACH", pathId: 2)
+            });
+
+        // 前提自证：事实确实被产出，且确定性为 false
+        var missing = new List<(string, string)>();
+        var facts = StageTimingNodeBuilder.BuildCore(
+            req, Stages(1001, "CN_PRE", "CN_MACH"), Terminals(),
+            null, null, missing);
+        Assert.NotEmpty(facts);
+        Assert.All(facts, f => Assert.Equal<bool?>(false, f.CompletionTimeCertain));
+
+        // 主张：false 不入父件确定下界
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(req);
+        var map = PhaseTwoInitialScheduler.BuildLeadTimeOnlyCompletion(req, constraints);
+        Assert.Empty(map);
+    }
+
     /// <summary>
     /// 历史/未置值数据（`CompletionTimeCertain == null`）：闸门**必须放行**（向后兼容）。
     /// 本夹具是**手搓的读写兼容样本**，不是生产产出 —— 生产侧 2026-10-29 起不再产 `null`。
@@ -289,13 +327,15 @@ public class CompletionTimeCertainWiringTests
         };
     }
 
-    private static LogicalProductionDemand Demand(string key, int materialId, string? requiredStage = null)
+    private static LogicalProductionDemand Demand(
+        string key, int materialId, string? requiredStage = null, int? pathId = null)
         => new()
         {
             LogicalDemandKey = key,
             MaterialId = materialId,
             AllocationSequence = 1,
-            RequiredStageCode = requiredStage
+            RequiredStageCode = requiredStage,
+            PathId = pathId
         };
 
     private static StageSequenceChain Chain(int materialId, params (string Stage, int Seq)[] steps)
@@ -314,13 +354,16 @@ public class CompletionTimeCertainWiringTests
             MatchLevel = level
         };
 
-    private static RoutingOperation Op(int materialId, string operationCode, string stageCode, string routeCode = "DEFAULT")
+    private static RoutingOperation Op(
+        int materialId, string operationCode, string stageCode,
+        string routeCode = "DEFAULT", int? pathId = null)
         => new()
         {
             MaterialId = materialId,
             OperationCode = operationCode,
             StageCode = stageCode,
-            RouteCode = routeCode
+            RouteCode = routeCode,
+            PathId = pathId ?? 1
         };
 
     private static FinalTaskDraft Task(

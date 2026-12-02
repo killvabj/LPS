@@ -170,8 +170,11 @@ public class ScheduleQueryService : IScheduleQueryService
                 SELECT
                     t.Id AS TaskId, t.TaskNo, t.PlanVersionId,
                     t.MaterialId, m.MaterialCode, m.MaterialName,
+                    t.OrderId,                                              -- R3：任务所属订单（A5 订单侧字段的键）
                     t.StageCode, sd.StageName, sd.CategoryName AS StageCategoryName,
                     t.OperationCode, t.OperationName,
+                    t.StageExecutionBatchDraftKey AS StageExecutionBatchKey,   -- R2：执行批身份（与甘特同名）
+                    t.StageExecutionBatchQty,                                 -- R2：执行批量
                     t.ResourceId, r.ResourceName, r.ResourceCode,
                     t.ManualSlotId, ms.SlotCode AS ManualSlotCode,
                     t.ProductionDepartmentId, pd.DeptName AS ProductionDepartmentName,
@@ -274,6 +277,27 @@ public class ScheduleQueryService : IScheduleQueryService
             + "\n                OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
             parameters, db: DatabaseId.APS)).ToList();
 
+        // R3（12-02 4号位件）：**根订单号**页内富化（同甘特口径：唯一根给值，多根/无份额=null+count）。
+        // 单页 ≤200 行 ⇒ STRING_SPLIT + HASH JOIN（沿用甘特 A2/N2 同一姿势，避免逐行 seek）。
+        if (items.Count > 0)
+        {
+            var rootIds = string.Join(",", items.Select(x => x.TaskId));
+            var rootRows = await _connectionManager.QueryAsync<TaskRootOrderRow>(
+                @"SELECT s.TaskId, o.OrderNo
+                    FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
+                    JOIN AllocationTaskShare s ON s.TaskId = v.TaskId
+                    LEFT JOIN [Order] o ON o.Id = s.RootOrderId AND o.PlanVersionId = s.PlanVersionId
+                    OPTION (HASH JOIN)",
+                new { Ids = rootIds }, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            var rootByTask = rootRows.GroupBy(r => r.TaskId).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var item in items)
+            {
+                if (!rootByTask.TryGetValue(item.TaskId, out var rows)) continue;
+                item.RootOrderCount = rows.Count;
+                var nos = rows.Select(x => x.OrderNo).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                item.RootOrderNo = nos.Count == 1 ? nos[0] : null;
+            }
+        }
         return new LPS.APS.Core.Dto.TaskListResultDto
         {
             Items = items,
@@ -339,10 +363,27 @@ public class ScheduleQueryService : IScheduleQueryService
                 row.SourceRunId, row.MtsInstructionNo, row.StageCode, row.MesWorkOrderNo, cancellationToken)
             : null;
 
+        // R3（12-02 4号位件）：**订单侧身份**（任务所属订单的数量/型号/单号——与任务侧物料分别给，不互相顶替）
+        // ⚠12-02 P0 修：[Order] **无 MaterialName 列**（冻结 08:4227 只冗余了 MaterialCode，品名在 Material）——
+        //   原查询 SELECT MaterialName FROM [Order] 直接列名无效 ⇒ A5 详情全量 500（我方落码未预跑该 SQL，纪律违反已记档）。
+        //   改法＝4号位 §2.3 建议：LEFT JOIN Material 取品名，零 DDL。
+        var orderSide = row.OrderId is > 0
+            ? await _connectionManager.QueryFirstOrDefaultAsync<OrderSideRow>(
+                @"SELECT TOP 1 o.OrderNo, o.Quantity, o.MaterialCode, m.MaterialName
+                  FROM [Order] o
+                  LEFT JOIN Material m ON m.Id = o.MaterialId
+                  WHERE o.PlanVersionId = @Pv AND o.Id = @OrderId",
+                new { Pv = ident.PlanVersionId, OrderId = row.OrderId }, db: DatabaseId.APS)
+            : null;
+
         return new LPS.APS.Core.Dto.TaskDetailResultDto
         {
             Found = true,
             Task = row,
+            OrderNo = orderSide?.OrderNo,
+            OrderQuantity = orderSide?.Quantity,
+            OrderMaterialCode = orderSide?.MaterialCode,
+            OrderMaterialName = orderSide?.MaterialName,
             VersionCode = row.VersionCode,
             DomainKey = ident.DomainKey,
             PlanVersionStatus = row.PlanVersionStatus,
@@ -372,6 +413,22 @@ public class ScheduleQueryService : IScheduleQueryService
         public long? SourceRunId { get; set; }
         public string? SourceRunType { get; set; }
         public string? RunTriggeredBy { get; set; }
+    }
+
+    /// <summary>A5 订单侧投影（R3，12-02）：任务所属订单的单号/数量/型号。</summary>
+    private sealed class OrderSideRow
+    {
+        public string? OrderNo { get; set; }
+        public decimal? Quantity { get; set; }
+        public string? MaterialCode { get; set; }
+        public string? MaterialName { get; set; }
+    }
+
+    /// <summary>P05 根订单页内富化行（R3，12-02）。</summary>
+    private sealed class TaskRootOrderRow
+    {
+        public long TaskId { get; set; }
+        public string? OrderNo { get; set; }
     }
 
     /// <summary>详情身份头投影（内部件）。</summary>
@@ -828,6 +885,8 @@ OPTION (MAXRECURSION 40)";
                 m.MaterialName,
                 t.ResourceId,
                 t.OperationCode,
+                t.OperationName               AS OperationName,     -- R1（12-02 4号位件）：与 P05 清单同名同义
+                sd.StageName                  AS StageName,         -- R1：大工艺中文名（ext_MES_StageDict；缺码=null）
                 t.OperationSeq,
                 t.Quantity,
                 t.UOM,
@@ -888,6 +947,7 @@ OPTION (MAXRECURSION 40)";
               LEFT JOIN ProductionDepartment pdn ON pdn.Id = t.ProductionDepartmentId
               LEFT JOIN PlanVersion pv ON pv.Id = @Id
               LEFT JOIN ManualCapacitySlot ms ON ms.ManualSlotId = t.ManualSlotId
+              LEFT JOIN ext_MES_StageDict sd ON sd.StageCode = t.StageCode   -- R1：大工艺名
               WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{DepartmentPredicate("t")}{GanttUserFilterTail}
                 -- 11-06 B 案：全序键=（归一计划开始时刻, TaskId）——人工/设备按时间穿插，首屏即见双视图
                 -- （实测 44,702 无资源任务全部=人工槽、真未分配=0，「垫底/置顶 -1 桶」任一固定法都会把一边埋没）；
@@ -995,6 +1055,13 @@ OPTION (MAXRECURSION 40)";
             foreach (var task in taskList)
             {
                 if (sharesByTask.TryGetValue(task.TaskId, out var shares)) task.TaskShare = shares;
+                // R3（12-02）：根订单号——唯一根才有值；多根=null＋count>1（共享 Task 如实表达，不择一冒充）
+                if (shares is not null && shares.Count > 0)
+                {
+                    task.RootOrderCount = shares.Count;
+                    var nos = shares.Select(x => x.OrderNo).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                    task.RootOrderNo = nos.Count == 1 ? nos[0] : null;
+                }
                 if (reasonsByTask.TryGetValue(task.TaskId, out var reasons)) task.DelayReasons = reasons;
                 if (dispatchById.TryGetValue(task.TaskId, out var ds)) task.DispatchStatus = ds;
             }

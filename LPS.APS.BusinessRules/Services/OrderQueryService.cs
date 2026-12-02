@@ -183,6 +183,21 @@ public class OrderQueryService
             riskLevel: riskLevel, partitionBy: partitionBy, allowedFactories: allowedFactories, allowedDomains: allowedDomains, ct: ct);
     }
 
+    /// <summary>0号位 12-01 层①：BOM 结构树（受控只读；参数校验=家族同规）。</summary>
+    public async Task<LPS.APS.Core.Dto.OrderBomStructureResultDto> GetBomStructureAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        int skipNodes = 0, int takeNodes = 500, CancellationToken ct = default)
+    {
+        if (planVersionId <= 0) throw new ArgumentException("planVersionId 必填");
+        if (orderId <= 0) throw new ArgumentException("orderId 必填（[Order].Id 根订单身份）");
+        if (takeNodes <= 0) takeNodes = 500;
+        if (takeNodes > 500) takeNodes = 500;
+        return await _repository.GetBomStructureAsync(planVersionId, orderId,
+            allowedDomains: allowedDomains, allowedFactories: allowedFactories,
+            skipNodes: skipNodes, takeNodes: takeNodes, ct: ct);
+    }
+
     /// <summary>
     /// B3/B4（11-17）：订单完整树（P02 展开=P03 深链同一出口）。参数校验=家族同规（必填⇒ArgumentException 真400）。
     /// </summary>

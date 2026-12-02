@@ -445,7 +445,7 @@ SELECT
     AllocatedQty,
     SupplyType,
     SupplyFactoryCode,
-    SupplyWarehouseCode,
+    NULLIF(SupplyWarehouseCode, N'') AS SupplyWarehouseCode,
     ERPProperty,
     SupplyDocumentNo,
     SupplyDocumentType,
@@ -462,6 +462,26 @@ ORDER BY AllocationSequence";
         var pegging = (await _connectionManager.QueryAsync<OrderPeggingDto>(
             peggingSql, peggingParams, CommandType.Text, DatabaseId.APS, commandTimeout: 30))
             .ToList();
+
+        // P07（12-01）：仓名批次解析——只取本单出现的 distinct 码（通常 0 个：PSA 该列现值全空），
+        // 字典＝ext_MES_ProcessCode_View（268 行，与供给追溯/治理端同源）；码空或未命中=null，不推断。
+        var whCodes = pegging.Where(x => !string.IsNullOrWhiteSpace(x.SupplyWarehouseCode))
+                             .Select(x => x.SupplyWarehouseCode!.Trim()).Distinct().ToList();
+        if (whCodes.Count > 0)
+        {
+            var whRows = (await _connectionManager.QueryAsync<WarehouseCodeNameRow>(
+                @"SELECT processcode AS Code, MIN(processname) AS Name
+                  FROM ext_MES_ProcessCode_View
+                  WHERE processcode IN @Codes
+                  GROUP BY processcode",
+                new { Codes = whCodes }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+            var whByName = whRows.Where(r => !string.IsNullOrEmpty(r.Code))
+                                 .ToDictionary(r => r.Code!, r => r.Name ?? string.Empty);
+            foreach (var row in pegging)
+                if (!string.IsNullOrEmpty(row.SupplyWarehouseCode)
+                    && whByName.TryGetValue(row.SupplyWarehouseCode!, out var wname))
+                    row.SupplyWarehouseName = wname;
+        }
 
         // 3. 查询生产计划（FinalTask）
         var taskSql = @"
@@ -901,7 +921,7 @@ DROP TABLE #tc;";
         var hasF = allowedFactories is { Count: > 0 };
 
         var header = await _connectionManager.QueryFirstOrDefaultAsync<TreeHeaderRow>(
-            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.CustomerDueDate, o.Status,
+            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.OrderCanonicalId, o.CustomerDueDate, o.Status,
                      o.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime, f.Code AS FactoryCode
               FROM [Order] o
               INNER JOIN PlanVersion pv ON pv.Id = o.PlanVersionId
@@ -1344,6 +1364,165 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
     }
 
 
+    /// <summary>
+    /// **0号位 12-01 裁定·层①受控只读**：BOM 结构树（当前计划版本采用）。**不是 Demand 逐层需求树**。
+    /// 唯一绑定链：`PV+OrderCanonicalId → OrderBomRequestLink(RESOLVED) → BatchNo+ResolvedBOMNO+RepWorksetId+RequestDetailId
+    /// → ext_MES_APS_BOM_Workset（同批次/同请求详情）`。**禁止**回退"最新成功批"、PSA.WorksetId、跨 PV 借批。
+    /// 状态严格四类＋两类显性：OK / NO_LINK / NO_BOM / AMBIGUOUS / QUERY_ERROR（结构查询失败单列，不混进 NO_BOM）。
+    /// 节点键=`Path`（**结构行定位键**，非 LogicalDemandKey）；`Quantity`=BOM 结构倍率（qtyBasis 固定注记），不参与供需账。
+    /// </summary>
+    public async Task<LPS.APS.Core.Dto.OrderBomStructureResultDto> GetBomStructureAsync(
+        int planVersionId, long orderId,
+        IReadOnlySet<string>? allowedDomains = null, IReadOnlySet<string>? allowedFactories = null,
+        int skipNodes = 0, int takeNodes = 500, CancellationToken ct = default)
+    {
+        var hasD = allowedDomains is { Count: > 0 };
+        var hasF = allowedFactories is { Count: > 0 };
+        var header = await _connectionManager.QueryFirstOrDefaultAsync<TreeHeaderRow>(
+            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.OrderCanonicalId, o.CustomerDueDate, o.Status,
+                     o.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime, f.Code AS FactoryCode
+              FROM [Order] o
+              INNER JOIN PlanVersion pv ON pv.Id = o.PlanVersionId
+              LEFT JOIN ScheduleRun sr ON sr.Id = pv.SourceScheduleRunId
+              LEFT JOIN Factory f ON f.Id = o.FactoryId
+              WHERE o.PlanVersionId = @Pv AND o.Id = @Or",
+            new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
+        if (header is null || header.Id == 0)
+            return new LPS.APS.Core.Dto.OrderBomStructureResultDto { PlanVersionId = planVersionId, OrderId = orderId, Found = false, Status = "NO_LINK" };
+        if ((hasD && allowedDomains!.Contains(header.DomainKey ?? "") is false)
+            || (hasF && header.FactoryCode is not null && allowedFactories!.Contains(header.FactoryCode) is false))
+            return new LPS.APS.Core.Dto.OrderBomStructureResultDto { PlanVersionId = planVersionId, OrderId = orderId, Found = true, ScopeDenied = true, Status = "NO_LINK" };
+
+        // 绑定行（同 PV；按 canonical 命中，另兜 OrderId 直挂）
+        var links = (await _connectionManager.QueryAsync<BomLinkRow>(
+            @"SELECT OrderNo, BatchNo, ResolvedBOMNO AS ResolvedBomNo, RepWorksetId, RequestDetailId, LinkStatus, ErrorMessage, SyncedAt
+              FROM OrderBomRequestLink
+              WHERE PlanVersionId = @Pv
+                AND ((@Canon IS NOT NULL AND OrderCanonicalId = @Canon) OR OrderId = @Or)
+              ORDER BY Id",
+            new { Pv = planVersionId, Canon = header.OrderCanonicalId, Or = orderId },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+        var resolved = links.Where(l => string.Equals(l.LinkStatus, "RESOLVED", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var baseDto = new LPS.APS.Core.Dto.OrderBomStructureResultDto
+        {
+            PlanVersionId = planVersionId, OrderId = orderId, Found = true,
+            OrderNo = header.OrderNo, OrderCanonicalId = header.OrderCanonicalId, MaterialCode = header.MaterialCode,
+            Bindings = links.Select(l => new LPS.APS.Core.Dto.OrderBomBindingDto
+            {
+                OrderNo = l.OrderNo, BatchNo = l.BatchNo, ResolvedBomNo = l.ResolvedBomNo, RepWorksetId = l.RepWorksetId,
+                RequestDetailId = l.RequestDetailId, LinkStatus = l.LinkStatus, ErrorMessage = l.ErrorMessage, SyncedAt = l.SyncedAt
+            }).ToList()
+        };
+
+        if (links.Count == 0)
+            return Copy(baseDto, "NO_LINK", "本PV无该单的 OrderBomRequestLink 行（非查询失败；不回退其它批次/PV）");
+        if (resolved.Count == 0)
+            return Copy(baseDto, "NO_BOM", "链接行存在但无 RESOLVED（逐行 LinkStatus 原样见 bindings；原因归 2号位 装载侧核证）");
+        if (resolved.Count > 1)
+            return Copy(baseDto, "AMBIGUOUS", $"同单命中 {resolved.Count} 条 RESOLVED 链接行（不猜，逐行见 bindings）");
+
+        var b = resolved[0];
+        if (string.IsNullOrWhiteSpace(b.BatchNo) || b.RequestDetailId is null)
+            return Copy(baseDto, "NO_BOM", "RESOLVED 行缺 BatchNo 或 RequestDetailId，无法定位结构边（不猜）");
+
+        int total;
+        List<BomWorksetRow> rows;
+        int multiParent, multiPath;
+        try
+        {
+            var p = new { Batch = b.BatchNo, Rdid = b.RequestDetailId, Bom = b.ResolvedBomNo };
+            total = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                @"SELECT COUNT(*) FROM ext_MES_APS_BOM_Workset
+                  WHERE BatchNo = @Batch AND RequestDetailId = @Rdid AND (@Bom IS NULL OR BOMNO = @Bom)",
+                p, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            multiParent = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                @"SELECT COUNT(*) FROM (SELECT ChildMaterialCode FROM ext_MES_APS_BOM_Workset
+                    WHERE BatchNo = @Batch AND RequestDetailId = @Rdid AND (@Bom IS NULL OR BOMNO = @Bom)
+                    GROUP BY ChildMaterialCode HAVING COUNT(DISTINCT ParentMaterialCode) > 1) x",
+                p, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            multiPath = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+                @"SELECT COUNT(*) FROM (SELECT ChildMaterialCode FROM ext_MES_APS_BOM_Workset
+                    WHERE BatchNo = @Batch AND RequestDetailId = @Rdid AND (@Bom IS NULL OR BOMNO = @Bom)
+                    GROUP BY ChildMaterialCode HAVING COUNT(DISTINCT Path) > 1) y",
+                p, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            var effSkip = Math.Max(0, skipNodes);
+            var effTake = Math.Clamp(takeNodes <= 0 ? 500 : takeNodes, 1, 500);
+            rows = (await _connectionManager.QueryAsync<BomWorksetRow>(
+                @"SELECT Path, ParentMaterialCode, ChildMaterialCode, Quantity, Level,
+                         ChildProcRefCode, ChildRequiredStageCode, ChildRequiredFactory
+                  FROM ext_MES_APS_BOM_Workset
+                  WHERE BatchNo = @Batch AND RequestDetailId = @Rdid AND (@Bom IS NULL OR BOMNO = @Bom)
+                  ORDER BY Level, Path, ChildMaterialCode
+                  OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
+                new { Batch = b.BatchNo, Rdid = b.RequestDetailId, Bom = b.ResolvedBomNo, Skip = effSkip, Take = effTake },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
+        }
+        catch (Exception)
+        {
+            // 0号位 层①：技术失败必须与"无 BOM"分列（QUERY_ERROR），不得吞成 NO_BOM
+            return Copy(baseDto, "QUERY_ERROR", "结构边查询失败（技术错误；与 NO_BOM 分列，需按日志复核）");
+        }
+
+        // 物料名/单位：按本页 distinct 码批次解析（APS Material；未命中=null，不推断）
+        var codes = rows.Select(r => r.ChildMaterialCode).Concat(rows.Select(r => r.ParentMaterialCode))
+                        .Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!).Distinct().ToList();
+        var names = new Dictionary<string, BomMaterialRow>();
+        if (codes.Count > 0)
+        {
+            var mr = (await _connectionManager.QueryAsync<BomMaterialRow>(
+                @"SELECT MaterialCode, MaterialName, UOM AS Uom FROM Material WHERE MaterialCode IN @Codes",
+                new { Codes = codes }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+            foreach (var m in mr) if (m.MaterialCode is not null) names[m.MaterialCode] = m;
+        }
+
+        const string sep = " -> ";
+        var nodes = rows.Select(r => new LPS.APS.Core.Dto.OrderBomNodeDto
+        {
+            Path = r.Path ?? string.Empty,
+            ParentPath = ParentPathOf(r.Path, sep),
+            ParentMaterialCode = r.ParentMaterialCode,
+            MaterialCode = r.ChildMaterialCode ?? string.Empty,
+            MaterialName = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm) ? nm.MaterialName : null,
+            Uom = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm2) ? nm2.Uom : null,
+            Level = r.Level ?? 0,
+            Quantity = r.Quantity ?? 0m,
+            ChildProcRefCode = r.ChildProcRefCode,
+            ChildRequiredStageCode = r.ChildRequiredStageCode,
+            ChildRequiredFactory = r.ChildRequiredFactory
+        }).ToList();
+
+        var effSkip2 = Math.Max(0, skipNodes);
+        return new LPS.APS.Core.Dto.OrderBomStructureResultDto
+        {
+            PlanVersionId = planVersionId, OrderId = orderId, Found = true,
+            OrderNo = baseDto.OrderNo, OrderCanonicalId = baseDto.OrderCanonicalId, MaterialCode = baseDto.MaterialCode,
+            Bindings = baseDto.Bindings,
+            Status = total == 0 ? "NO_BOM" : "OK",
+            StatusNote = total == 0 ? "链接行为 RESOLVED 但该批次/请求详情下无结构行（不猜、不回退）" : null,
+            BatchNo = b.BatchNo, ResolvedBomNo = b.ResolvedBomNo, RepWorksetId = b.RepWorksetId,
+            RequestDetailId = b.RequestDetailId, LinkSyncedAt = b.SyncedAt,
+            Nodes = nodes, NodesTotal = total,
+            NodesTruncated = effSkip2 + nodes.Count < total,
+            MultiParentChildCount = multiParent, MultiPathChildCount = multiPath
+        };
+    }
+
+    private static LPS.APS.Core.Dto.OrderBomStructureResultDto Copy(LPS.APS.Core.Dto.OrderBomStructureResultDto src, string status, string? note)
+        => new LPS.APS.Core.Dto.OrderBomStructureResultDto
+        {
+            PlanVersionId = src.PlanVersionId, OrderId = src.OrderId, Found = src.Found,
+            OrderNo = src.OrderNo, OrderCanonicalId = src.OrderCanonicalId, MaterialCode = src.MaterialCode,
+            Bindings = src.Bindings, Status = status, StatusNote = note
+        };
+
+    private static string? ParentPathOf(string? path, string sep)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var i = path.LastIndexOf(sep, StringComparison.Ordinal);
+        return i < 0 ? null : path[..i];
+    }
+
     /// <summary>④（11-30 4号位件）：Stage 级计划行——**后端聚合**（min 计划开始/max 计划结束、单据原号多值、任务数），
     /// 前端不得把 Task 聚合成 Stage（稿第 170 行绝对边界）。粒度=大工艺×生产部门（同 Stage 跨部门分行）。
     /// 无 Routing 的 Stage（A34/TIMING_ONLY）待 2号位 修写后并入（R5），当前不包含、不造行。
@@ -1356,7 +1535,7 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         var hasD = allowedDomains is { Count: > 0 };
         var hasF = allowedFactories is { Count: > 0 };
         var header = await _connectionManager.QueryFirstOrDefaultAsync<TreeHeaderRow>(
-            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.CustomerDueDate, o.Status,
+            @"SELECT TOP 1 o.Id, o.OrderNo, o.OrderType, o.MaterialCode, o.MaterialId, o.OrderCanonicalId, o.CustomerDueDate, o.Status,
                      o.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime, f.Code AS FactoryCode
               FROM [Order] o
               INNER JOIN PlanVersion pv ON pv.Id = o.PlanVersionId
@@ -1492,6 +1671,7 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public string? OrderType { get; set; }
         public string? MaterialCode { get; set; }
         public int? MaterialId { get; set; }
+        public long? OrderCanonicalId { get; set; }
         public DateTime? CustomerDueDate { get; set; }
         public string? Status { get; set; }
         public string? DomainKey { get; set; }
@@ -1595,6 +1775,44 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public long OrderId { get; set; }
         public string ReasonCode { get; set; } = string.Empty;
     }
+    private sealed class BomLinkRow
+    {
+        public string? OrderNo { get; set; }
+        public string? BatchNo { get; set; }
+        public string? ResolvedBomNo { get; set; }
+        public long? RepWorksetId { get; set; }
+        public int? RequestDetailId { get; set; }
+        public string? LinkStatus { get; set; }
+        public string? ErrorMessage { get; set; }
+        public DateTime? SyncedAt { get; set; }
+    }
+
+    private sealed class BomWorksetRow
+    {
+        public string? Path { get; set; }
+        public string? ParentMaterialCode { get; set; }
+        public string? ChildMaterialCode { get; set; }
+        public decimal? Quantity { get; set; }
+        public int? Level { get; set; }
+        public string? ChildProcRefCode { get; set; }
+        public string? ChildRequiredStageCode { get; set; }
+        public string? ChildRequiredFactory { get; set; }
+    }
+
+    private sealed class BomMaterialRow
+    {
+        public string? MaterialCode { get; set; }
+        public string? MaterialName { get; set; }
+        public string? Uom { get; set; }
+    }
+
+    /// <summary>仓码→仓名解析行（ext_MES_ProcessCode_View）。</summary>
+    private sealed class WarehouseCodeNameRow
+    {
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+    }
+
     private sealed class StageAggRow
     {
         public string? StageCode { get; set; }

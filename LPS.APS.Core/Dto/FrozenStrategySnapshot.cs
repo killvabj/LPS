@@ -288,12 +288,19 @@ public sealed class LockBlock
 
 public sealed class ProtectionTriggerParams
 {
-    public bool UseRemainingTimeThreshold { get; set; }    // RemainingTime < NormalLT 触发
+    public bool UseRemainingTimeThreshold { get; set; }    // RemainingTime < NormalLT 触发（**门槛内**的 OR 触发之一）
     public double RemainingTimeThresholdHours { get; set; }
-    public bool ProtectDelayed { get; set; }              // 延迟状态触发（DelayStatus ∈ {FIRST_DELAY, REPEATED_DELAY}＝延迟，§一.3/§六-3，参数集字段）
-    public bool ProtectVipTier { get; set; }              // CustomerTier = VIP 触发
+    public bool ProtectDelayed { get; set; }              // 延迟状态触发（DelayStatus ∈ {FIRST_DELAY, REPEATED_DELAY}＝延迟，§一.3/§六-3，参数集字段；**门槛内** OR 触发之一）
+    public bool ProtectVipTier { get; set; }              // CustomerTier = VIP 触发（**门槛内** OR 触发之一）
     public string? VipTierValue { get; set; }
-    public IReadOnlyList<string> ProtectedOrderTypes { get; set; } = [];  // 指定 OrderType 触发
+    /// <summary>
+    /// 订单类型触发集 —— **2026-12-02 起为「必须前置门槛」**：OrderType ∈ 本集 是「保护」的**必要条件**（AND）。
+    /// 门槛不通过 ⇒ 整条不保护；门槛通过后，其余触发（UseRemainingTimeThreshold / ProtectDelayed /
+    /// ProtectVipTier / ProtectMaturityStatus）以 **OR** 任一命中即保护。
+    /// 合法取值=**存储全称** `SALES_ORDER`/`PRODUCTION_INSTRUCTION`（2026-11-11 全库已由缩写修正）；
+    /// 发布校验（ValidateLockJson）2026-12-02 起强制本集非空。语义对齐规则集 DNF：组内 AND、组间 OR。
+    /// </summary>
+    public IReadOnlyList<string> ProtectedOrderTypes { get; set; } = [];
     /// <summary>
     /// 需求成熟度触发（参数集字段 —— 2026-11-06 补加；需求成熟度 DemandMaturityStatus 归参数集需求保护，非规则集命中）。
     /// 触发 = 成熟度命中 <see cref="MaturityStatusValues"/> 中任一值。Excel「事前确认**并**预测都需要」=

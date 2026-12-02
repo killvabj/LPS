@@ -246,12 +246,25 @@ internal static class DemandChainResolver
             // ── 0号位 2026-11-25 v1.3 §4.5：「错误 ROOT/EDGE 不得借链」──
             //   绑定的角色与链定义的角色都非空且**不一致** ⇒ 该绑定指向的链不是本需求该用的链，
             //   直接按无链处理，**不得**拿另一角色的链顶替（也不回落旧载体）。
-            if (!string.IsNullOrEmpty(def.StageScopeType)
-                && !string.IsNullOrEmpty(first.StageScopeType)
-                && !string.Equals(def.StageScopeType, first.StageScopeType, StringComparison.Ordinal))
+            //
+            // ── 2026-12-02：**改为逐行复核（fail-closed）** ──
+            //   旧实现只比对 `first`（= 按 `BindingKey` 定序后的 `rows[0]`）⇒ 同需求多行时，
+            //   只要**首行**角色与链一致就放行，其后**错角色**的行被静默吞掉；
+            //   而 `BindingKey` 格式一旦变化，定序随之变化、首行可能换成另一条 ⇒ 结果随排序漂移。
+            //   2号位 2026-12-02 答复已确认「装载侧同需求 ScopeType 恒一致、不会发生」，
+            //   并**同意**本处收紧为「任一行不一致即拒」。收紧属 fail-closed：
+            //   正常输入（各行一致）行为不变；不一致输入从「静默放行」改为「拒绝并留因」。
+            if (!string.IsNullOrEmpty(def.StageScopeType))
             {
-                source = ChainSource.BindingRoleMismatch;
-                return false;
+                foreach (var b in rows)
+                {
+                    if (!string.IsNullOrEmpty(b.StageScopeType)
+                        && !string.Equals(def.StageScopeType, b.StageScopeType, StringComparison.Ordinal))
+                    {
+                        source = ChainSource.BindingRoleMismatch;
+                        return false;
+                    }
+                }
             }
 
             stages = def.Stages;

@@ -19,6 +19,20 @@ public sealed class ProcessEstimateInput
     /// <summary>大工艺阶段码（如 `CN_MACH`）。</summary>
     public string StageCode { get; init; } = string.Empty;
 
+    // ── 2026-12-02（PM 11-29 §2）：多份额唯一血缘，不能只靠 PI/Material/WO ──────────
+    /// <summary>生产指示号（PI）。</summary>
+    public string? ProductionInstructionNo { get; init; }
+    /// <summary>MES 工单号（A/B 续单的真实工单）。</summary>
+    public string? MESWorkOrderNo { get; init; }
+    /// <summary>需求分配序号（本 Run 内唯一，1号位 用来对齐同一需求/份额）。</summary>
+    public long AllocationSequence { get; init; }
+    /// <summary>物料 Id（与 PI、WO、Stage、Slice 一起构成多份额键）。</summary>
+    public int MaterialId { get; init; }
+    /// <summary>需求键（`LogicalProductionDemand.DemandKey`，ORDER_…；与 LogicalDemandKey 不同命名空间）。</summary>
+    public string? DemandKey { get; init; }
+    /// <summary>片键（含 `/WO:`、多片 `#S{n}` 的完整逻辑键；用于 Slice 级对齐）。</summary>
+    public string? SliceKey { get; init; }
+
     /// <summary>
     /// **仅兼容展示，不作计算依据**（2026-11-30 更正）：旧口径「同物料同 Stage 各道工序算术平均」已被
     /// 0号位 11-29 §2 否掉；计算改走 <see cref="Ops"/> 逐条求和。本字段由我方按 Ops 均值回填，仅供回溯/展示。

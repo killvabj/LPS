@@ -211,10 +211,72 @@ public class FrontendContractGuardTests
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), "NodeGroupBy"));
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeResultDto), "NodeGroups"));
         Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderTreeNodeDto), "MaterialType"));
+        // 0号位 12-01 层①：BOM 结构树契约键（结构树≠需求树；qtyBasis 注记必须存在）。
+        foreach (var k in new[] { "Status", "Bindings", "BatchNo", "ResolvedBomNo", "RepWorksetId", "RequestDetailId",
+                                  "QtyBasis", "Nodes", "NodesTotal", "NodesTruncated",
+                                  "MultiParentChildCount", "MultiPathChildCount" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderBomStructureResultDto), k));
+        }
+        foreach (var k in new[] { "Path", "ParentPath", "ParentMaterialCode", "MaterialCode", "MaterialName",
+                                  "Uom", "Level", "Quantity" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderBomNodeDto), k));
+        }
+        // 甘特/清单/详情（12-02 R1/R2/R3）：工序名+Stage 名/执行批两列/根订单/订单侧三字段。
+        foreach (var k in new[] { "OperationName", "StageName", "RootOrderNo", "RootOrderCount" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Application.Services.Query.Dto.GanttTaskDto), k));
+        }
+        foreach (var k in new[] { "OrderId", "StageExecutionBatchKey", "StageExecutionBatchQty", "RootOrderNo", "RootOrderCount" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.TaskListItemDto), k));
+        }
+        foreach (var k in new[] { "OrderNo", "OrderQuantity", "OrderMaterialCode", "OrderMaterialName" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.TaskDetailResultDto), k));
+        }
+        // P07（12-01）：订单详情「来源仓库」补仓名（与供给追溯同一字典/解析口径）。
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderPeggingDto), "SupplyWarehouseName"));
         // P07（11-30 4号位件）：PI Position 互认键 + 跨厂源/目标厂 + 未闭合结果独立读面键。
-        foreach (var k in new[] { "RootInstructionNo", "CrossFactorySourceFactoryCode", "CrossFactoryTargetFactoryCode" })
+        foreach (var k in new[] { "RootInstructionNo", "CrossFactorySourceFactoryCode", "CrossFactoryTargetFactoryCode",
+                                  // P07-R12/R13（12-01）：需求侧交期两列 + 来源身份键（下钻/归组同源）
+                                  "DemandDueDate", "PromisedDate", "SupplySourceKey",
+                                  // P07-R21-④/R22（12-01 v1.4）：品名/单位/仓名直达
+                                  "MaterialName", "Uom", "SupplyWarehouseName" })
         {
             Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingTraceDto), k));
+        }
+        // P07-R13（12-01）：供给清单归组行——一行一个来源的全部承诺键。
+        foreach (var k in new[] { "SupplySourceKey", "SupplyType", "SupplyFactoryCode", "SupplyDocumentNo",
+                                  "MaterialCount", "MaterialCodes", "AllocationCount", "AllocatedQtySum",
+                                  "DemandCount", "SalesOrderCount", "PiOrderCount", "EarliestAvailableTime",
+                                  "CommitmentStatuses", "HasCrossFactoryEdge" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto), k));
+        }
+        // P07（12-01）：单 PI 位置总量键（页面「PI 剩余总量」列）。
+        foreach (var k in new[] { "ProductionInstructionNo", "TotalQuantity", "PositionCount", "PositionTypes" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PiPositionTotalDto), k));
+        }
+        // P07 v1.3/v1.4（12-01）：归组响应 total／需求级读面／物料候选。
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingSupplyGroupResultDto), "Total"));
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingSupplyGroupResultDto), "Items"));
+        foreach (var k in new[] { "SupplyWarehouseCode", "SupplyWarehouseName", "MaterialName", "Uom" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto), k));
+        }
+        foreach (var k in new[] { "DemandQty", "AllocatedQtySum", "GapQty", "AllocationCount", "CoverageComplete",
+                                  // P07 v1.6（12-01 R26/27/29）：需求级行补 单位/指示号/两交期
+                                  "Uom", "RootInstructionNo", "DemandDueDate", "PromisedDate" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingDemandLedgerDto), k));
+        }
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.PeggingDemandLedgerResultDto), "Total"));
+        foreach (var k in new[] { "Code", "Name", "Uom" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.MaterialLookupItemDto), k));
         }
         foreach (var k in new[] { "RootDemandKey", "SourceFactoryCode", "TargetFactoryCode", "NeedByTime",
                                   "RequiredQty", "LegallyAllocatedQty", "UnresolvedQty", "UnresolvedCategory",

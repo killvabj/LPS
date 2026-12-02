@@ -63,6 +63,11 @@ public static class StageTimingNodeBuilder
     /// <summary>④ 纯内存节点的显式标记（0号位 §9.3；2号位 写库口的判据）。</summary>
     private const string StageTimingNodeType = "STAGE_TIMING";
 
+    /// <summary>`StageCalendarEvidence.Level` 取值（与 2号位 2026-12-02 答复一致；Core 未提供常量类）。</summary>
+    // 2026-12-02（2号位 r14609）：字面收敛到 Core 一处，避免双方各自写字面漂移（值不变）。
+    private const string CalendarLevelFactory = StageCalendarEvidenceLevels.FactoryLevel;
+    private const string CalendarLevelDepartment = StageCalendarEvidenceLevels.DepartmentLevel;
+
     /// <summary>
     /// 追溯码（**决策说明层**，非冻结 `ReasonCode` 字典）：路径未唯一确定 ⇒ 无 Routing Stage 提前期
     /// 取自候选路径并集，`CompletionTime` 只是候选口径。见 <see cref="Build"/>。
@@ -299,6 +304,20 @@ public static class StageTimingNodeBuilder
         IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
     {
         var result = new List<DemandCompletionFact>();
+
+        // ── 2026-12-02（A34 段字段 `ApplicableInputQty`）：(需求, Stage) → 投入侧计划加工量 ──
+        //   来源＝`StageProcessQuantities.PlannedProcessQty`（**投入侧、含良率放大**，2号位 2026-12-02 点名取此侧）。
+        //   ⚠ 与 A34 主表 `DemandNetQty`（净量）**不同口径**，不得相加。缺行 ⇒ 段字段留 null，**不填 0**。
+        //   重复行取**首条**（装载侧按 (需求,Stage) 唯一，重复属数据异常，不在此处静默求和）。
+        var applicableInputQtyByDemandStage = new Dictionary<(string DemandKey, string StageCode), decimal>();
+        foreach (var q in request.StageProcessQuantities ?? Array.Empty<DemandStageProcessQuantity>())
+        {
+            if (q is null || string.IsNullOrEmpty(q.LogicalDemandKey) || string.IsNullOrEmpty(q.StageCode))
+            {
+                continue;
+            }
+            applicableInputQtyByDemandStage.TryAdd((q.LogicalDemandKey, q.StageCode), q.PlannedProcessQty);
+        }
         // 2026-11-26：未显式传入时就地派生（同一份请求只算一趟；生产路径由 Phase1 预建后传入，避免重复）。
         departmentFactoryMap ??= GetDepartmentFactoryMap(request);
         if (request.LogicalProductionDemands.Count == 0)
@@ -326,6 +345,11 @@ public static class StageTimingNodeBuilder
             var cursor = terminal?.PlannedEndTime ?? request.PlanningStart;
 
             var segments = new List<StageTimingSegmentFact>();
+
+            // 2026-12-02（A34 `UntimedStages`）：本需求**没产段**的 Stage 及原因。
+            //   ⚠ 必须由本方法**自持**，不能依赖可选收集器（`missingLeadTimeStages` /
+            //   `workWindowUnavailableStages` 只有 `Build()` 传，直接调 `BuildCore` 时为空）。
+            var untimedStages = new List<UntimedStageFact>();
             DateTime? requiredStageEnd = null;
             // 2026-11-25（0号位 v1.3 §4.4）：阈值 Stage 本段是否**已判不可信**
             //   （缺 LT / 缺窗 / 缺厂 ⇒ 本链在阈值之前/之处断过）⇒ 阈值完成时间不得作供给下界。
@@ -480,6 +504,11 @@ public static class StageTimingNodeBuilder
                     if (string.Equals(level, MissingLevel, StringComparison.Ordinal))
                     {
                         missingLeadTimeStages?.Add((demand.LogicalDemandKey, stageCode));
+                        untimedStages.Add(new UntimedStageFact
+                        {
+                            StageCode = stageCode,
+                            Reason = UntimedStageReasons.StageLeadTimeMissing
+                        });
                         leadTimeMissingForDemand = true;
                         routelessChainBroken = true;
                         continue;
@@ -498,12 +527,13 @@ public static class StageTimingNodeBuilder
                     //   基准 = 本链**上一个已计时 Stage** 的结束（`cursor` 此刻正是它）；
                     //   与 `PhaseTwoInitialScheduler.ApplyStageHandoffWait` **同口径**（同规则表、同厂键、同取 max），
                     //   差别仅基准取值：那边取「本批 FromStage 全部 Task 的最晚结束」，这边取链上前一段的结束。
+                    StageHandoffWaitEvidence? handoffHit = null;
                     if (lastTimedStage is not null)
                     {
                         cursor = ApplyRoutelessStageHandoffWait(
                             request, demand, lastTimedStage, stageCode, cursor, stageFactoryByDemandStage,
                             out var unverifiedRuleFactory, stageFactoryIdByDemandStage,
-                            handoffWorkNoCalendarStages, departmentFactoryMap);
+                            handoffWorkNoCalendarStages, departmentFactoryMap, out handoffHit);
                         if (unverifiedRuleFactory is not null)
                         {
                             stageFactoryUnverifiedForDemand = true;
@@ -515,16 +545,48 @@ public static class StageTimingNodeBuilder
                     // 2026-11-04（2号位 r14030）：FINAL/OUTS 阶段无部门，按工厂级 WORK 日历推进
                     var isLeadTimeOnly = leadTimeByKey.TryGetValue((demand.MaterialId, stageCode), out var ltFact)
                                         && ltFact.IsLeadTimeOnly;
-                    if (!TryAdvanceByWorkHoursWithFactory(request, demand, stageCode, cursor, hours, out var end, out var workReason, out var usedFactory, isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap))
+
+                    // 2026-12-02（A34 段字段）：同时收集**实际消耗的 WORK 片**作为日历证据。
+                    var consumedWindows = new List<StageCalendarSegment>();
+                    if (!TryAdvanceByWorkHoursWithFactory(
+                            request, demand, stageCode, cursor, hours,
+                            out var end, out var workReason, out var usedFactory,
+                            consumedWindows, out var calendarLevel, out var calendarDeptId,
+                            isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap))
                     {
                         workWindowUnavailableForDemand = true;
                         if (workWindowUnavailableStages != null)
                         {
                             workWindowUnavailableStages.Add((demand.LogicalDemandKey, stageCode, workReason));
                         }
+                        // 同一出口同时落 Fact（4 类原因字符串与 `UntimedStageReasons` 逐字一致）。
+                        untimedStages.Add(new UntimedStageFact
+                        {
+                            StageCode = stageCode,
+                            Reason = workReason
+                        });
 
                         routelessChainBroken = true;
                         continue;
+                    }
+
+                    // 2026-12-02（A34 段字段）：本段可信性**逐段**判定。
+                    //   ① 游标建在已断链上（前面某段失败/缺 LT）⇒ CURSOR_BROKEN_BEFORE；
+                    //   ② 本段 To 侧交接规则厂未证、等待未应用 ⇒ HANDOFF_FACTORY_UNVERIFIED。
+                    //   ⚠ ② 只在**本段确实命中了一条规则但厂判不出**时成立，不能用需求级标志一刀切。
+                    string? untrustedReason = null;
+                    if (routelessChainBroken)
+                    {
+                        untrustedReason = StageUntrustedReason.CursorBrokenBefore;
+                    }
+                    else if (lastTimedStage is not null
+                             && handoffHit is null
+                             && stageFactoryUnverifiedStages is not null
+                             && stageFactoryUnverifiedStages.Any(s =>
+                                 string.Equals(s.DemandKey, demand.LogicalDemandKey, StringComparison.Ordinal)
+                                 && string.Equals(s.StageCode, stageCode, StringComparison.Ordinal)))
+                    {
+                        untrustedReason = StageUntrustedReason.HandoffFactoryUnverified;
                     }
 
                     segments.Add(new StageTimingSegmentFact
@@ -534,7 +596,24 @@ public static class StageTimingNodeBuilder
                         LeadTimeHours = hours,
                         MatchLevel = level,
                         StartTime = cursor,
-                        EndTime = end
+                        EndTime = end,
+                        ApplicableInputQty = applicableInputQtyByDemandStage.TryGetValue(
+                            (demand.LogicalDemandKey, stageCode), out var applicableQty)
+                            ? applicableQty
+                            : null,
+                        IsTrusted = untrustedReason is null,
+                        UntrustedReason = untrustedReason,
+                        CalendarEvidence = consumedWindows.Count == 0
+                            ? null
+                            : new StageCalendarEvidence
+                            {
+                                Level = calendarLevel,
+                                FactoryId = usedFactory,
+                                DepartmentId = calendarDeptId,
+                                Segments = consumedWindows
+                            },
+                        SourceLeadTimeRowId = ltFact?.SourceRowId,
+                        HandoffWait = handoffHit
                     });
 
                     cursor = end;
@@ -631,7 +710,16 @@ public static class StageTimingNodeBuilder
             //   无 Routing Stage 一个都没有 ⇒ 时间完全来自真实 Task.End ⇒ 与路径无关，**不误报**。
             // 判据②（路径未唯一确定）**就地求值**，不依赖调用方是否传收集器：
             //   `CompletionTimeCertain` 必须与留痕**同源**，不能因为没人订阅留痕就悄悄放弃标注。
-            var pathUndeterminedForDemand = !routeless.PathDetermined && segments.Count > 0;
+            // ── 2026-12-02（0号位 执行函 v2.7 §4 逐字「**合法无Routing true正例继续通过**」）──
+            //   原判据 = `!PathDetermined && segments.Count > 0`，而 `PathDetermined` 取 `terminal?.RouteCode`
+            //   ⇒ **无末端 Task 恒 false** ⇒ 纯无 Routing 的合法计时需求**永远** `CompletionTimeCertain=false`
+            //     ⇒ 与「合法无Routing true 正例继续通过」直接冲突，且下游 `BuildLeadTimeOnlyCompletion`
+            //       按 S-008 只收 true 后会**一条都收不到**（父件全部 fail-closed）。
+            //   ⇒ 与同文件 `suppressCandidateLeadTimes` 的门控口径对齐：**有真实 Routing 在范围内**才算「候选口径」；
+            //     纯无 Routing（`HasRoutingInScope == false`）的 LT 累计来自唯一权威链 + 已证 WORK 窗，
+            //     不存在「候选路径并集」这回事 ⇒ 不再据此置 false。
+            //   ⚠ 其余五条不确定判据（缺 LT / 无真实依据 / 无可靠 WORK / 链上无位置 / 交接厂未证）**逐字不变**。
+            var pathUndeterminedForDemand = !routeless.PathDetermined && segments.Count > 0 && routeless.HasRoutingInScope;
             if (pathUndeterminedForDemand)
             {
                 pathUndeterminedDemandKeys?.Add(demand.LogicalDemandKey);
@@ -695,7 +783,8 @@ public static class StageTimingNodeBuilder
                 CompletionTimeCertain = completionTimeUncertain ? false : (bool?)true,
                 RequiredStageCompletionTime = requiredCompletion,
                 TerminalFinalDraftId = terminal?.FinalDraftId,
-                StageTimings = segments
+                StageTimings = segments,
+                UntimedStages = untimedStages
             });
         }
 
@@ -742,10 +831,46 @@ public static class StageTimingNodeBuilder
         bool isLeadTimeOnly = false,
         IReadOnlyDictionary<string, Dictionary<string, int>>? stageFactoryIdByDemandStage = null,
         IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
+        => TryAdvanceByWorkHoursWithFactory(
+            request, demand, stageCode, cursor, hours,
+            out end, out reason, out usedFactoryId,
+            consumed: null, out _, out _,
+            isLeadTimeOnly, stageFactoryIdByDemandStage, departmentFactoryMap);
+
+    /// <summary>
+    /// **带日历证据的重载**（2026-12-02，填 A34 段字段 `CalendarEvidence`）。
+    ///
+    /// <para>与三出参重载**同一实现**：后者委托到本重载并传 `consumed: null`，行为逐字不变。</para>
+    ///
+    /// <para><b>证据口径</b>（与 2号位 2026-12-02 答复一致）：
+    ///   `consumed` 收集**本段每个 WORK 片实际消耗的区间与小时**（不是窗口全长）；
+    ///   `calendarLevel` 取 `FACTORY_LEVEL`（LT-only，按厂级行）/ `DEPARTMENT_LEVEL`；
+    ///   `usedDepartmentId` 与 `calendarLevel` 同源（厂级为 null）。</para>
+    ///
+    /// <para>⚠ 只有**成功推进**时证据才构成完整段；失败（`return false`）时 `consumed` 可能已有部分片，
+    ///   调用方应丢弃（本方法不清空，由调用方按返回值判定）。</para>
+    /// </summary>
+    internal static bool TryAdvanceByWorkHoursWithFactory(
+        DomainSolveRequest request,
+        LogicalProductionDemand demand,
+        string stageCode,
+        DateTime cursor,
+        decimal hours,
+        out DateTime end,
+        out string reason,
+        out int usedFactoryId,
+        List<StageCalendarSegment>? consumed,
+        out string calendarLevel,
+        out int? usedDepartmentId,
+        bool isLeadTimeOnly = false,
+        IReadOnlyDictionary<string, Dictionary<string, int>>? stageFactoryIdByDemandStage = null,
+        IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
     {
         end = cursor;
         reason = string.Empty;
         usedFactoryId = 0;
+        calendarLevel = string.Empty;
+        usedDepartmentId = null;
 
         // 0 小时是**合法命中值**（实测 4 行完工类 `LeadTimeDays = 0.00`，见 `StageLeadTimeFact.LeadTimeHours` 注释）
         // ⇒ 不推进、但**时间确定**（不需要任何 WORK 窗口）。
@@ -785,7 +910,7 @@ public static class StageTimingNodeBuilder
 
             if (departmentId is null)
             {
-                reason = "MISSING_DEPARTMENT_CONTEXT";
+                reason = UntimedStageReasons.MissingDepartmentContext;
                 return false;
             }
         }
@@ -808,6 +933,12 @@ public static class StageTimingNodeBuilder
 
         usedFactoryId = windowFactoryId;
 
+        // 2026-12-02（A34 段字段 CalendarEvidence）：级别与部门同源记录。
+        //   LT-only（FINAL/OUTS）走**厂级行**（DepartmentId=null）⇒ FACTORY_LEVEL；
+        //   其余按部门精确匹配 ⇒ DEPARTMENT_LEVEL。
+        calendarLevel = departmentId is null ? CalendarLevelFactory : CalendarLevelDepartment;
+        usedDepartmentId = departmentId;
+
         List<DepartmentWorkWindow>? windows = null;
         foreach (var w in request.DepartmentWorkWindows)
         {
@@ -823,7 +954,7 @@ public static class StageTimingNodeBuilder
 
         if (windows is null || windows.Count == 0)
         {
-            reason = "NO_WORK_WINDOW";
+            reason = UntimedStageReasons.NoWorkWindow;
             return false;
         }
 
@@ -849,15 +980,28 @@ public static class StageTimingNodeBuilder
             if (available >= remaining)
             {
                 end = segStart.AddHours((double)remaining);
+                // 证据：本片只消耗 `remaining` 小时，`End` 是**实际消耗终点**（不是窗口全长）。
+                consumed?.Add(new StageCalendarSegment
+                {
+                    Start = segStart,
+                    End = end,
+                    Hours = remaining
+                });
                 return true;
             }
 
+            consumed?.Add(new StageCalendarSegment
+            {
+                Start = segStart,
+                End = w.End,
+                Hours = available
+            });
             remaining -= available;
             t = w.End;
         }
 
         // 窗口用尽仍不够 ⇒ 「不足够WORK」⇒ 不生成确定时间（不回落 8h/7×24）
-        reason = "INSUFFICIENT_WORK";
+        reason = UntimedStageReasons.InsufficientWork;
         return false;
     }
 
@@ -909,8 +1053,31 @@ public static class StageTimingNodeBuilder
         IReadOnlyDictionary<string, Dictionary<string, int>>? stageFactoryIdByDemandStage = null,
         ICollection<(string DemandKey, string StageCode)>? workNoCalendarStages = null,
         IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
+        => ApplyRoutelessStageHandoffWait(
+            request, demand, fromStageCode, toStageCode, cursor, stageFactoryByDemandStage,
+            out unverifiedRuleFactory, stageFactoryIdByDemandStage, workNoCalendarStages,
+            departmentFactoryMap, out _);
+
+    /// <summary>
+    /// **带命中证据的重载**（2026-12-02，填 A34 段字段 `HandoffWait`）。
+    /// 与原重载**同一实现**：原重载委托到本重载并丢弃 `hit`，行为逐字不变。
+    /// <para>`hit` 只在**某条规则真的被应用**时非 null（WORK 基准须推进成功）；未命中一律 null，**不填 0 分钟**。</para>
+    /// </summary>
+    private static DateTime ApplyRoutelessStageHandoffWait(
+        DomainSolveRequest request,
+        LogicalProductionDemand demand,
+        string fromStageCode,
+        string toStageCode,
+        DateTime cursor,
+        IReadOnlyDictionary<string, Dictionary<string, string>>? stageFactoryByDemandStage,
+        out string? unverifiedRuleFactory,
+        IReadOnlyDictionary<string, Dictionary<string, int>>? stageFactoryIdByDemandStage,
+        ICollection<(string DemandKey, string StageCode)>? workNoCalendarStages,
+        IReadOnlyDictionary<int, int>? departmentFactoryMap,
+        out StageHandoffWaitEvidence? hit)
     {
         unverifiedRuleFactory = null;
+        hit = null;
         var rules = request.StrategySnapshot?.StageHandoffWaitRules;
         if (rules is null || rules.Count == 0)
         {
@@ -956,6 +1123,14 @@ public static class StageTimingNodeBuilder
                 {
                     effective = workEnd;
                 }
+                hit ??= new StageHandoffWaitEvidence
+                {
+                    FactoryCode = rule.FactoryCode ?? string.Empty,
+                    FromStageCode = fromStageCode,
+                    ToStageCode = toStageCode,
+                    WaitMinutes = (int)rule.WaitMinutes,
+                    TimeBasis = rule.TimeBasis.ToString()
+                };
                 continue;
             }
 
@@ -964,6 +1139,14 @@ public static class StageTimingNodeBuilder
             {
                 effective = waited;
             }
+            hit ??= new StageHandoffWaitEvidence
+            {
+                FactoryCode = rule.FactoryCode ?? string.Empty,
+                FromStageCode = fromStageCode,
+                ToStageCode = toStageCode,
+                WaitMinutes = (int)rule.WaitMinutes,
+                TimeBasis = rule.TimeBasis.ToString()
+            };
         }
 
         return effective;
@@ -1045,7 +1228,14 @@ public static class StageTimingNodeBuilder
             return true;
         }
 
-        // ② 部门唯一所属厂（数据可证；跨厂部门已在建表时剔除）
+        // ── ② 部门唯一所属厂（rev14514 起的既有路径；0号位 v2.9 §7 I-03 已对该分支提出整改要求）──
+        //   ⚠ **待整改，不在本轮擅自改**：实测若禁止此回退，全量 Unit 由 8 红升到 33 红
+        //     （`CrossFactoryWorkWindowTests`/`StageHandoffWaitTests`/`A34SegmentFieldFillTests`/
+        //      `CompletionTimeCertainWiringTests` 等既有用例依赖它取窗）。
+        //   ⇒ 这不是"改一行"的局部错误：`DepartmentFactoryMap` 由 `DepartmentWorkWindows` 反推
+        //     （哪个厂有该部门的窗就取哪个厂），若按 I-03 判为"用日历证明日历"，则需同时迁移
+        //     33 个夹具或确认 2号位 链载体在全部 Stage 都给出 `StageFactoryId`。
+        //   ⇒ 本轮按 0号位 §1「不得为求全绿擅自修改测试」保持原状，回执中如实上报待裁。
         if (departmentId is int dept
             && departmentFactoryMap is not null
             && departmentFactoryMap.TryGetValue(dept, out var deptFactoryId))
@@ -1055,7 +1245,7 @@ public static class StageTimingNodeBuilder
         }
 
         // ③ 未知：不回落需求厂、不造窗。
-        reason = "STAGE_FACTORY_UNKNOWN";
+        reason = UntimedStageReasons.StageFactoryUnknown;
         return false;
     }
 
@@ -1129,7 +1319,7 @@ public static class StageTimingNodeBuilder
 
             if (departmentId is null)
             {
-                reason = "MISSING_DEPARTMENT_CONTEXT";
+                reason = UntimedStageReasons.MissingDepartmentContext;
                 return false;
             }
         }
@@ -1159,7 +1349,7 @@ public static class StageTimingNodeBuilder
 
         if (windows is null || windows.Count == 0)
         {
-            reason = "NO_WORK_WINDOW";
+            reason = UntimedStageReasons.NoWorkWindow;
             return false;
         }
 
@@ -1196,7 +1386,7 @@ public static class StageTimingNodeBuilder
         }
 
         // 窗口用尽仍不够 ⇒ 「不足够WORK」⇒ 不生成确定时间（不回落 8h/7×24）
-        reason = "INSUFFICIENT_WORK";
+        reason = UntimedStageReasons.InsufficientWork;
         return false;
     }
 

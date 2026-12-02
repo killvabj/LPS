@@ -372,6 +372,52 @@ public sealed class DemandCompletionFact
     ///   载体内核：`Core` = 2号位 辖区 ⇒ 2号位 落载体、1号位 填值。
     /// </summary>
     public string ResultNature { get; init; } = ResultNatureValues.FiniteCapacity;
+
+    /// <summary>
+    /// **没有产段的 Stage 及原因**（1号位 2026-12-02 回执 §三.2 点名新增）。
+    ///
+    /// 【为什么必须有】推进失败时 `StageTimingNodeBuilder` 直接跳过该段（不产段、不推游标），
+    ///   所以失败的 Stage 在 <see cref="StageTimings"/> 里**永远看不见**。
+    ///   ⇒ **段数组里没有某 Stage ≠ 该 Stage 没发生**；失败段只出现在这里，下游不得把「没时间」读成「没需求」。
+    /// `Reason` 取值见 <see cref="UntimedStageReasons"/>。
+    /// </summary>
+    public IReadOnlyList<UntimedStageFact> UntimedStages { get; init; }
+        = Array.Empty<UntimedStageFact>();
+}
+
+/// <summary>一个「没有产段」的 Stage 及原因。</summary>
+public sealed class UntimedStageFact
+{
+    public string StageCode { get; init; } = string.Empty;
+
+    /// <summary>取值见 <see cref="UntimedStageReasons"/>。</summary>
+    public string Reason { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// <see cref="UntimedStageFact.Reason"/> 值域（**5 值**，与 1号位 代码出口逐一对齐；
+/// 1号位 2026-12-02 回执 §三.2 指出我方初版缺 1 个、且 1 个同名不同义）。
+///
+/// 【同名不同义必须分清】`STAGE_FACTORY_UNKNOWN` ＝ **当前 Stage 执行厂取不到**（该段不产段、不推游标）；
+///   而「交接规则命中但厂未证」（`HANDOFF_FACTORY_UNVERIFIED`）**段照常产出**、只是该次等待未应用，
+///   落在 <see cref="StageUntrustedReason.HandoffFactoryUnverified"/>，**不混用这两个名字**。
+/// </summary>
+public static class UntimedStageReasons
+{
+    /// <summary>三级 LT 全不中（该 Stage 仍按 3 天兜底参与时间，但本段不产段——1号位 出口如此）。</summary>
+    public const string StageLeadTimeMissing = "STAGE_LEADTIME_MISSING";
+
+    /// <summary>取不到生产部门（非 LT-only 阶段）。</summary>
+    public const string MissingDepartmentContext = "MISSING_DEPARTMENT_CONTEXT";
+
+    /// <summary>(厂, 部门) 无任何 WORK 窗口。</summary>
+    public const string NoWorkWindow = "NO_WORK_WINDOW";
+
+    /// <summary>窗口总时长不足以消耗该 Stage 的有效小时。</summary>
+    public const string InsufficientWork = "INSUFFICIENT_WORK";
+
+    /// <summary>**当前 Stage 执行厂取不到**（≠ 交接规则厂未证）。</summary>
+    public const string StageFactoryUnknown = "STAGE_FACTORY_UNKNOWN";
 }
 
 /// <summary>
@@ -415,4 +461,96 @@ public sealed class StageTimingSegmentFact
 
     public DateTime StartTime { get; init; }
     public DateTime EndTime { get; init; }
+
+    // ────────────── 2026-12-02 起：A34 段字段（0号位 11-24 v1.2 §3.1／G4 07 §A34；
+    //   填值方＝1号位，载体在 Core 由 2号位 加，双方已确认口径）──────────────
+
+    /// <summary>
+    /// **本段适用量**（投入侧，等于该 Stage 的 `StageProcessQuantities.PlannedProcessQty`，**含良率放大**）。
+    /// `null` ＝ 该 (需求, Stage) 无逐 Stage 加工量（合法缺行），**不填 0 冒充**。
+    /// ⚠ 与 A34 主表 `DemandNetQty`（净量）**不是同一口径**：不得相加、不得当份额账。
+    /// </summary>
+    public decimal? ApplicableInputQty { get; init; }
+
+    /// <summary>
+    /// **本段是否可信**（1号位 填）。新 Run 恒 `true`/`false`，`false` 时原因见 <see cref="UntrustedReason"/>；
+    /// `null` 仅用于旧载荷/未适配。
+    /// </summary>
+    public bool? IsTrusted { get; init; }
+
+    /// <summary>本段不可信的原因（`IsTrusted=true` 时为 null）。取值见 <see cref="StageUntrustedReason"/>。</summary>
+    public string? UntrustedReason { get; init; }
+
+    /// <summary>日历证据：本段实际占用的是哪一级、哪个厂/部门的哪些 WORK 片。</summary>
+    public StageCalendarEvidence? CalendarEvidence { get; init; }
+
+    /// <summary>LT 来源参数行 Id（原样透传 `StageLeadTimeFact.SourceRowId`；未命中为 null）。</summary>
+    public long? SourceLeadTimeRowId { get; init; }
+
+    /// <summary>交接等待命中证据；未命中为 null（**不填 0**，避免与「0 分钟」混淆）。</summary>
+    public StageHandoffWaitEvidence? HandoffWait { get; init; }
+}
+
+/// <summary>
+/// <see cref="StageCalendarEvidence.Level"/> 的合法取值（1号位 2026-12-02 回执 §三.4 点名：
+/// 原先是其 `StageTimingNodeBuilder` 私有 const，双方各自写字面会漂移）。
+/// 值不变，只是把字面收到 Core 一处。
+/// </summary>
+public static class StageCalendarEvidenceLevels
+{
+    /// <summary>厂级窗口（DepartmentId 为 null）。</summary>
+    public const string FactoryLevel = "FACTORY_LEVEL";
+
+    /// <summary>部门级窗口。</summary>
+    public const string DepartmentLevel = "DEPARTMENT_LEVEL";
+}
+
+/// <summary>段级日历证据（1号位 2026-12-02 回执 §二.3 采纳列表形态）。</summary>
+public sealed class StageCalendarEvidence
+{
+    /// <summary>`FACTORY_LEVEL`（厂级，DepartmentId=null）／`DEPARTMENT_LEVEL`。</summary>
+    public string Level { get; init; } = string.Empty;
+
+    public int FactoryId { get; init; }
+
+    public int? DepartmentId { get; init; }
+
+    /// <summary>本段实际消耗的 WORK 片（按时间升序）。</summary>
+    public IReadOnlyList<StageCalendarSegment> Segments { get; init; } = Array.Empty<StageCalendarSegment>();
+}
+
+/// <summary>
+/// 一片实际消耗的 WORK 窗口。
+/// <see cref="Hours"/> ＝ **本段在该窗口实际消耗的小时**（不是窗口全长），
+/// `Start/End` ＝ 本段在该窗口的**实际占用区间**（窗口常被前序消耗一部分）。
+/// </summary>
+public sealed class StageCalendarSegment
+{
+    public DateTime Start { get; init; }
+    public DateTime End { get; init; }
+    public decimal Hours { get; init; }
+}
+
+/// <summary>交接等待命中证据（规则键＋分钟＋时基）。</summary>
+public sealed class StageHandoffWaitEvidence
+{
+    public string FactoryCode { get; init; } = string.Empty;
+    public string FromStageCode { get; init; } = string.Empty;
+    public string ToStageCode { get; init; } = string.Empty;
+
+    /// <summary>本次实际计一次等待的分钟数（**不按数量乘**）。</summary>
+    public int WaitMinutes { get; init; }
+
+    /// <summary>`WORK` / `ELAPSED`。</summary>
+    public string TimeBasis { get; init; } = string.Empty;
+}
+
+/// <summary>段级「不可信原因」取值（1号位 2026-12-02 回执 §三.3 点名）。</summary>
+public static class StageUntrustedReason
+{
+    /// <summary>本段游标建在**已断链**之上（前面某段失败或缺 LT）。</summary>
+    public const string CursorBrokenBefore = "CURSOR_BROKEN_BEFORE";
+
+    /// <summary>本段 To 侧**交接规则厂未证**（等待未应用）。</summary>
+    public const string HandoffFactoryUnverified = "HANDOFF_FACTORY_UNVERIFIED";
 }

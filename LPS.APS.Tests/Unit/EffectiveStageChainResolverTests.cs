@@ -539,6 +539,58 @@ public class EffectiveStageChainResolverTests
         r.Stages.Should().BeEmpty("全量 Stage 路径不得冒充有效业务链");
     }
 
+    // ─────────────────── ⑥ 真实边实例清单（G4 FRZ-05，2026-12-02）───────────────────
+    //
+    // G4 逐字：「不同真实边不得合并覆盖；没有可信真实边不得虚造边或键。」
+    //   旧实现只对外回**链签名**，同签名多父边被合并成一个签名 ⇒ 调用方拿不到边身份、A35 只能合并登记。
+    [Fact]
+    public void 歧义时_按真实父边逐条给出实例清单()
+    {
+        var rows = new[]
+        {
+            Row(ScopeEdge, "PA", 100, "CN_MACH", 10),
+            Row(ScopeEdge, "PA", 100, "CN_SURF", 20),
+            Row(ScopeEdge, "PB", 101, "CN_MACH", 10),   // 同签名（10:CN_MACH）但另一条真实边
+        };
+
+        var r = EffectiveStageChainResolver.Resolve(rows, prefersEdgeScope: true, Sel("B1", null, "PA", "PB"))!;
+
+        r.IdentityAmbiguous.Should().BeTrue();
+        r.CandidateInstances.Should().HaveCount(2, "两条真实父边，不得压成一条");
+        r.CandidateInstances.Select(x => x.ParentMaterialCode).Should().Equal("PA", "PB");
+        r.CandidateInstances.Select(x => x.WorksetId).Should().Equal(100, 101);
+        r.CandidateInstances.Should().OnlyContain(x => !x.IsChosen, "歧义时没有任何一条被选用");
+        r.CandidateInstances.Should().OnlyContain(x => x.BomNo == "B1");
+    }
+
+    [Fact]
+    public void 出链时_实例清单标出被选用的那条()
+    {
+        var rows = new[]
+        {
+            Row(ScopeRoot, null, 900, "CN_MACH", 10),
+            Row(ScopeRoot, null, 900, "CN_SURF", 20),
+        };
+
+        var r = EffectiveStageChainResolver.Resolve(rows, prefersEdgeScope: false, Sel("B1", 900))!;
+
+        r.Stages.Should().NotBeEmpty();
+        r.CandidateInstances.Should().ContainSingle();
+        r.CandidateInstances.Single().IsChosen.Should().BeTrue();
+        r.CandidateInstances.Single().WorksetId.Should().Be(900);
+    }
+
+    [Fact]
+    public void 无链时_不得虚造实例()
+    {
+        var rows = new[] { Row(ScopeRoot, null, 900, "CN_MACH", 10, bomNo: "B2") };
+
+        var r = EffectiveStageChainResolver.Resolve(rows, prefersEdgeScope: false, Sel("B1", 900))!;
+
+        r.MissingPreferredScope.Should().BeTrue();
+        r.CandidateInstances.Should().BeEmpty("本请求下无真实边，不许编一条出来");
+    }
+
     [Fact]
     public void 有锚点但本批无该请求的行_无链且状态为Anchored()
     {

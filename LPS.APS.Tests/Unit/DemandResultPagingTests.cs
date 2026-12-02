@@ -97,6 +97,39 @@ public class DemandResultPagingTests
         page.HasMore.Should().BeTrue("超过上限必须告知还有更多，不得静默截断");
         page.NextSkip.Should().Be(DemandResultQueryServiceProbe.MaxTakeForTest);
     }
+
+    // ── 数据范围裁剪（读接口接 Web 时新增）：null ≠ 空集 ──────────────────────
+    //
+    // 「没授权」不得被当成「全部」：全局范围传 null（不裁剪）；有范围但值为空 ⇒ 传 `[]` ⇒ 查不到任何行。
+    private static string? DomainJson(IReadOnlyCollection<string>? keys)
+    {
+        var m = typeof(DemandResultQueryService).GetMethod(
+            "DomainJson", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("找不到 DomainJson");
+        return (string?)m.Invoke(null, new object?[] { keys });
+    }
+
+    [Fact]
+    public void 域裁剪_null表示不裁剪()
+    {
+        DomainJson(null).Should().BeNull("null 是「全局范围」的唯一表示");
+    }
+
+    [Fact]
+    public void 域裁剪_空集不等于全部_序列化为空数组()
+    {
+        // 空数组进 OPENJSON 得到 0 行 ⇒ IN (…) 恒假 ⇒ 一行都查不到，这正是「没授权」的正确语义。
+        DomainJson(Array.Empty<string>()).Should().Be("[]",
+            "空集必须与 null 可区分；若也当成 null 就会把未授权用户放行成全量");
+    }
+
+    [Fact]
+    public void 域裁剪_去重去空并定序一致()
+    {
+        var a = DomainJson(new[] { "FAMILY_FRL", " FAMILY_CYL ", "FAMILY_FRL", "", null! });
+        a.Should().Be("[\"FAMILY_FRL\",\"FAMILY_CYL\"]",
+            "空白与重复不得进 SQL 条件，否则同输入会得到不同参数");
+    }
 }
 
 /// <summary>把服务端的 <c>MaxTake</c> 暴露给测试（避免测试里再写一个 5000 常量造成漂移）。</summary>

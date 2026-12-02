@@ -118,8 +118,12 @@ public class PiPositionController : ControllerBase
     {
         try
         {
+            // 12-01：补数据范围（旧版无 Scope，属同族洞——见仓储注释）
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
+
             var result = await _service.GetByProductionInstructionAsync(
-                planVersionId, productionInstructionNo, cancellationToken);
+                planVersionId, productionInstructionNo, cancellationToken, allowedFactories);
 
             if (result.Count == 0)
                 return ApiResponse<List<PiPositionDto>>.Fail(404, "PI Position not found");
@@ -134,6 +138,37 @@ public class PiPositionController : ControllerBase
         {
             _logger.LogError(ex, "Failed to get PI position detail");
             return ApiResponse<List<PiPositionDto>>.Fail(500, $"Query failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// **P07（12-01 4号位件）：单 PI 位置总量**——`GET /api/pi-position/{productionInstructionNo}/total?planVersionId=`
+    /// 返回该 PI 在位置快照中的 `totalQuantity`（各 Position 行 Quantity 之和）+ 行数 + 按类型分组。
+    /// **不是 PSA 供给量**（PSA 无 PI 类供给行）；页面按「PI 位置总量」语义展示。「剩余总量」的正式口径待 0 裁。
+    /// </summary>
+    [HttpGet("{productionInstructionNo}/total")]
+    public async Task<ApiResponse<PiPositionTotalDto>> GetTotal(
+        string productionInstructionNo,
+        [FromQuery] int planVersionId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
+            var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
+
+            var result = await _service.GetTotalAsync(
+                planVersionId, productionInstructionNo, cancellationToken, allowedFactories);
+            return ApiResponse<PiPositionTotalDto>.Success(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return ApiResponse<PiPositionTotalDto>.Fail(400, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to get PI position total");
+            return ApiResponse<PiPositionTotalDto>.Fail(500, $"Query failed: {ex.Message}");
         }
     }
 }

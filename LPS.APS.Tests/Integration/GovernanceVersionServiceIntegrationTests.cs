@@ -459,7 +459,13 @@ public class GovernanceVersionServiceIntegrationTests : IDisposable
             VersionCode = $"TEST-P-{_now:yyyyMMddHHmmss}",
             LockJson = JsonSerializer.Serialize(new LockBlock
             {
-                Trigger = new ProtectionTriggerParams { UseRemainingTimeThreshold = true, RemainingTimeThresholdHours = 48 },
+                Trigger = new ProtectionTriggerParams
+                {
+                    // 必须前置门槛（2026-12-02 模型）：发布校验强制 ProtectedOrderTypes 非空，集成夹具补运行词表取值
+                    ProtectedOrderTypes = ["SALES_ORDER"],
+                    UseRemainingTimeThreshold = true,
+                    RemainingTimeThresholdHours = 48,
+                },
                 Sticky = new StickyProtectionParams { RequireReleaseRecord = true },
             }),
             SupplyJson = JsonSerializer.Serialize(new SupplyBlock

@@ -35,6 +35,8 @@ public class ParameterSetVersionPublishTests
         {
             Trigger = new LPS.APS.Core.Dto.ProtectionTriggerParams
             {
+                // 必须前置门槛（2026-12-02 模型）：发布校验强制 ProtectedOrderTypes 非空，测试样例补运行词表取值
+                ProtectedOrderTypes = ["SALES_ORDER"],
                 UseRemainingTimeThreshold = true,
                 RemainingTimeThresholdHours = 24,
                 ProtectDelayed = true

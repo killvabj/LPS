@@ -24,7 +24,12 @@ public sealed class PeggingTraceDto
     public long? CurrentOrderId { get; init; }
     public string? CurrentOrderNo { get; init; }
     public string? OrderType { get; init; }
-    public string MaterialCode { get; init; } = string.Empty;
+    public string? MaterialCode { get; init; }
+    /// <summary>P07-R21-④（12-01 v1.4）：物料品名（`Material.MaterialName`，只读 JOIN；不可关联=null）。
+    /// 前端旧做法「逐行查主数据」实测 5.35s/次、24 并发把后端打满（页面跳 500）——改由本读面直接带出。</summary>
+    public string? MaterialName { get; init; }
+    /// <summary>P07-R21-④：单位（`Material.UOM` 原值；不可关联=null）。</summary>
+    public string? Uom { get; init; }
     public int MaterialId { get; init; }
     public string? DemandFactoryCode { get; init; }
     public string? DemandStageCode { get; init; }
@@ -38,8 +43,20 @@ public sealed class PeggingTraceDto
     public string? SupplyFactoryCode { get; init; }
     public string? SupplyWarehouseCode { get; init; }
     public string? ERPProperty { get; init; }
+    /// <summary>P07-R22：**仓名**（`SupplyWarehouseCode → ext_MES_ProcessCode_View.processname` 只读解析；
+    /// 现列全空 ⇒ 常为 null；码有值时按批次解析，不在热路径 JOIN）。</summary>
+    public string? SupplyWarehouseName { get; set; }
     public string? SupplyDocumentType { get; init; }
+    /// <summary>来源单据号（**库存类为无**：实库该列 NULL/空串，读侧统一按 null 透出）。</summary>
     public string? SupplyDocumentNo { get; init; }
+    /// <summary>P07-R13（12-01 4号位件）：**供给来源身份键**——有单据号 `DOC:类型|厂|单号`，无则 `MAT:类型|厂|物料`；
+    /// 归组端点 `/supplies` 的 `supplySourceKey` 与本行同一表达式 ⇒ 点一行即可把明细收窄到该来源（库存类也成立）。</summary>
+    public string? SupplySourceKey { get; init; }
+    /// <summary>P07-R12（12-01 4号位件）：**需求侧交期**（`[Order].CustomerDueDate`，订单级；不可关联=null）。
+    /// 与供给侧 `knownAvailableTime/eta` 是两侧事实，晚到判定口径未裁前**只投影、不判定**。</summary>
+    public DateTime? DemandDueDate { get; init; }
+    /// <summary>P07-R12：承诺交期（`[Order].PromisedDate`；不可关联=null）。</summary>
+    public DateTime? PromisedDate { get; init; }
     public string? SupplyMode { get; init; }
     public int? CrossFactoryEdgeId { get; init; }
     /// <summary>P07-R6（11-30 4号位件）：跨厂 SH 的**源厂/目标厂**（`CrossFactoryEdgeId → APS_BOM_CROSS_FACTORY_EDGE_RAW`
@@ -101,6 +118,101 @@ public sealed class PeggingTraceSummaryDto
 public sealed class PeggingTraceCountDto
 {
     public int Total { get; init; }
+}
+
+/// <summary>
+/// P07-R13（11-30/12-01 4号位件）：**供给清单一行＝一个供给来源**（服务端归组，一次 GROUP BY）。
+/// 来源身份＝`DOC:类型|厂|单号`（有单据号）或 `MAT:类型|厂|物料`（无单据号，实库库存类全属此）。
+/// 与列表**同一 WHERE** ⇒ 来源集合覆盖筛选后全部来源，不再是前 200 笔的子集。
+/// `allocatedQtySum`＝**该来源已被承接的量**（不是该来源的可用量——可用量口径待 0 裁，见 R11）。
+/// </summary>
+public sealed class PeggingSupplyGroupDto
+{
+    public string? SupplySourceKey { get; init; }
+    public string? SupplyType { get; init; }
+    public string? SupplyFactoryCode { get; init; }
+    public string? SupplyDocumentNo { get; init; }
+    /// <summary>覆盖物料数（来源级）</summary>
+    public int MaterialCount { get; init; }
+    /// <summary>覆盖物料码集合（来源级；实测单来源最多 35 种）</summary>
+    public List<string> MaterialCodes { get; init; } = new();
+    /// <summary>单物料来源的品名（`MaterialCount=1` 时有值；多物料来源=null，页面显示数量）</summary>
+    public string? MaterialName { get; init; }
+    /// <summary>单物料来源的单位（同上）</summary>
+    public string? Uom { get; init; }
+    /// <summary>仓码（来源级 `MIN(p.SupplyWarehouseCode)`；列全空时=null）</summary>
+    public string? SupplyWarehouseCode { get; set; }
+    /// <summary>仓名（`SupplyWarehouseCode → ext_MES_ProcessCode_View.processname`；列全空时=null）</summary>
+    public string? SupplyWarehouseName { get; set; }
+    public int AllocationCount { get; init; }
+    public decimal AllocatedQtySum { get; init; }
+    /// <summary>需求条数＝被承接的根订单数（distinct RootOrderId）</summary>
+    public int DemandCount { get; init; }
+    /// <summary>受影响顶层客户订单数（`OrderType=SALES_ORDER` 的 distinct 根订单）</summary>
+    public int SalesOrderCount { get; init; }
+    /// <summary>受影响顶层生产指示数（`OrderType=PRODUCTION_INSTRUCTION` 的 distinct 根订单）</summary>
+    public int PiOrderCount { get; init; }
+    /// <summary>最早可用时间（`MIN(KnownAvailableTime)`；仅 PIPELINE 子集有值）</summary>
+    public DateTime? EarliestAvailableTime { get; init; }
+    /// <summary>承诺性集合（来源内出现过的承诺性原值）</summary>
+    public List<string> CommitmentStatuses { get; init; } = new();
+    /// <summary>该来源下是否存在跨厂边（`CrossFactoryEdgeId` 非空）</summary>
+    public bool HasCrossFactoryEdge { get; init; }
+}
+
+/// <summary>P07-R24（12-01 v1.4）：归组列表响应——**分页按来源计**，`total`＝**来源数**（不是分配笔数）。</summary>
+public sealed class PeggingSupplyGroupResultDto
+{
+    public int PlanVersionId { get; init; }
+    /// <summary>来源总数（同筛选条件；与 items 的条数无关，翻页不变）</summary>
+    public int Total { get; init; }
+    public List<PeggingSupplyGroupDto> Items { get; init; } = new();
+}
+
+/// <summary>
+/// P07-R21-③（12-01 v1.4）：**需求级读面**——一行＝一个「根订单 × 物料」需求（PSA 里唯一的需求分组口径）。
+/// `demandQty=MAX(DemandQty)`（同一需求在多笔分配上**重复值**，实测 PV 999473 2,080 个多行组 2,080/2,080 重复 ⇒ 不可求和）；
+/// `gapQty = MAX(DemandQty) − SUM(AllocatedQty)`（**组级缺口**；行级 gapQty 不可加）。
+/// **零承接的需求不在本读面**（PSA 只有已分配行）——需求全域需 0 号位 先裁 Demand 实体，见回执 §三。
+/// </summary>
+public sealed class PeggingDemandLedgerDto
+{
+    public long? RootOrderId { get; init; }
+    public string? RootOrderNo { get; init; }
+    public string? OrderType { get; init; }
+    public string? MaterialCode { get; init; }
+    public string? MaterialName { get; init; }
+    /// <summary>P07 v1.6（12-01 R29）：数量单位（`Material.UOM`；不可关联=null）。</summary>
+    public string? Uom { get; init; }
+    /// <summary>P07 v1.6（12-01 R26）：根订单 MTS 指示号（`[Order].MTS_InstructionNo`，数值；与 `/api/pi-position` 同空间）。</summary>
+    public string? RootInstructionNo { get; init; }
+    /// <summary>P07 v1.6（R26/R27）：客户交期（`[Order].CustomerDueDate`；**≠需求时点**）。</summary>
+    public DateTime? DemandDueDate { get; init; }
+    /// <summary>P07 v1.6（R27）：承诺交期（`[Order].PromisedDate`；本 PV **0/119,106 全空** ⇒ 键不出现，页面「未提供」正确）。</summary>
+    public DateTime? PromisedDate { get; init; }
+    public string? DemandFactoryCode { get; init; }
+    public decimal DemandQty { get; init; }
+    public decimal AllocatedQtySum { get; init; }
+    public decimal GapQty { get; init; }
+    public int AllocationCount { get; init; }
+    /// <summary>**口径是否完整**：服务端按全 PV（同筛选条件）聚合 ⇒ true；页面据此可放心显示缺口真值。</summary>
+    public bool CoverageComplete { get; init; } = true;
+}
+
+/// <summary>P07-R21-③ 列表包装（分页按需求计，`total`＝需求数）。</summary>
+public sealed class PeggingDemandLedgerResultDto
+{
+    public int PlanVersionId { get; init; }
+    public int Total { get; init; }
+    public List<PeggingDemandLedgerDto> Items { get; init; } = new();
+}
+
+/// <summary>P07-R18（12-01 v1.3）：物料候选（编码＋品名＋单位；`aps.plan.view` 下可读）。</summary>
+public sealed class MaterialLookupItemDto
+{
+    public string Code { get; init; } = string.Empty;
+    public string? Name { get; init; }
+    public string? Uom { get; init; }
 }
 
 /// <summary>
