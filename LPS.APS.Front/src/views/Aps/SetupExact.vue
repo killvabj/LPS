@@ -1,10 +1,10 @@
 <!--
   APS V1 4号位 — 明确产品转换（EXACT）规则维护
   依据：frontNew/docs/APS_V1_Setup换型规则与有限产能优化_冻结文档修改指导_v1.2_20260916.md
-   - §五 第一优先：部门+大工艺+当前工序+设备+前产品+后产品 → 该 SetupMinutes
+   - §五 第一优先：部门+阶段+当前工序+设备+前产品+后产品 → 该 SetupMinutes
    - §19.2 4号位「明确产品转换维护」：共同合法设备来自 OperationResourceEligibility
 
-  职责：EXACT 规则 CRUD（7 元组：部门/大工艺/工序/设备/前产品/后产品 + RuleSetVersionId）
+  职责：EXACT 规则 CRUD（7 元组：部门/阶段/工序/设备/前产品/后产品 + RuleSetVersionId）
   命中语义（§五）：明确产品转换 > 默认换型 > 0 分钟兜底 —— EXACT 是"指定前后产品"的精确换型
   核心流程：新增时选定工序 + 前/后产品 → 调共同合法设备推荐端点 → 设备下拉只展示交集
   入口联动：从「缺失规则查询」跳转带入 query 预填 6 字段，自动打开新增 Dialog
@@ -17,6 +17,10 @@
    - 同 7 元组重复 → 后端 422 原文透传
 
   权限：aps.setup.view（查看）+ aps.setup.edit（CRUD）
+
+  2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步
+  （阶段筛选下拉、表头列名、Dialog 内表单项标签与校验提示）；
+  ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
 -->
 
 <script setup lang="ts">
@@ -73,8 +77,8 @@ const {
 } = storeToRefs(exactStore)
 
 // ===== 过滤 =====
-// 10-15 4号位：部门/大工艺选项不再取「全量主数据」，改取「当前版本规则里真实出现过」的
-// 部门/大工艺。原来下拉列的是 lookups 的全部部门，用户选一个当前版本根本没有规则的部门 →
+// 10-15 4号位：部门/阶段选项不再取「全量主数据」，改取「当前版本规则里真实出现过」的
+// 部门/阶段。原来下拉列的是 lookups 的全部部门，用户选一个当前版本根本没有规则的部门 →
 // 列表必然 0 条且无从预判（与策略包版本页 698 条里 695 条是空选项同款问题）。
 // 过滤本身仍在客户端做（数据是后端真返回的整表，规则量级 < 1000），不是假数据。
 const filterDepartment = ref<string>('')
@@ -85,7 +89,7 @@ const departmentOptions = computed(() => {
   return masterData.departments.value.filter((d) => used.has(d.value))
 })
 
-/** 大工艺选项随部门级联收窄：选了部门就只列该部门下真实出现过大工艺 */
+/** 阶段选项随部门级联收窄：选了部门就只列该部门下真实出现过阶段 */
 const stageOptions = computed(() => {
   const dept = filterDepartment.value
   const used = new Set(
@@ -105,7 +109,7 @@ const filteredRules = computed<SetupRuleDto[]>(() => {
   })
 })
 
-/** 换部门后，若原大工艺已不在收窄后的选项里则清空，避免留下一个必然 0 条的组合 */
+/** 换部门后，若原阶段已不在收窄后的选项里则清空，避免留下一个必然 0 条的组合 */
 watch(filterDepartment, () => {
   if (filterStage.value && !stageOptions.value.some((s) => s.value === filterStage.value)) {
     filterStage.value = ''
@@ -349,11 +353,11 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
           </ElSelect>
         </ElCol>
         <ElCol :span="5">
-          <div class="selector-label">大工艺筛选</div>
+          <div class="selector-label">阶段筛选</div>
           <ElSelect
             v-model="filterStage"
             placeholder="全部"
-            no-data-text="该部门下没有配规则的大工艺"
+            no-data-text="该部门下没有配规则的阶段"
             clearable
             style="width: 100%"
           >
@@ -411,7 +415,7 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
       >
         <ElTableColumn type="index" label="#" width="50" />
         <ElTableColumn prop="departmentCode" label="部门" width="100" />
-        <ElTableColumn prop="stageCode" label="大工艺" width="100" />
+        <ElTableColumn prop="stageCode" label="阶段" width="100" />
         <ElTableColumn prop="operationCode" label="当前工序" width="100" />
         <ElTableColumn prop="resourceCode" label="设备" width="100" />
         <ElTableColumn prop="fromMaterialCode" label="前产品" width="120" />

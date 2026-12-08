@@ -15,12 +15,12 @@
   09-20 3号位 交付回执偏差适配：偏差 #1 remark 撤除（表单/载荷不含备注）
 
   09-20 lps 代码同步核实（Id-口径终定 v1.1，SetupRuleDtos.cs）：
-   - 写输入提交 Id（productionDepartmentId/resourceId），大工艺/工序传 Code；UI 层仍按 Code 展示
+   - 写输入提交 Id（productionDepartmentId/resourceId），阶段/工序传 Code；UI 层仍按 Code 展示
    - 后端 [JsonExtensionData]：DEFAULT 载荷出现含 "material" 键 → 422（前端结构上不可能发出）
 
-  10-14 下拉接后端主数据（此前部门/大工艺/工序/设备全为写死的假占位值）：
+  10-14 下拉接后端主数据（此前部门/阶段/工序/设备全为写死的假占位值）：
    - 部门/设备  GET /api/governance/lookups/{departments,resources}（含 masterId）
-   - 大工艺      无独立端点，由部门列表的 stageCode 去重派生，并按所选部门收窄
+   - 阶段      无独立端点，由部门列表的 stageCode 去重派生，并按所选部门收窄
    - 工序        DEFAULT 无产品维度，后端也无全量工序端点 → 取该部门若干产品的工艺路线并集，
                  下拉 allow-create 允许手工输入兜底
    - 编辑态 Id 仍优先取 SetupRuleDto 双返回（权威）；解析不到时禁止提交
@@ -30,7 +30,7 @@
     `SELECT TOP (200) ... ORDER BY [Code]`、limit 写死且 Controller 不透传
     （MasterDataLookupRepository.cs:87/98 + SetupRuleController.cs:299-347），
     不带 search 时永远只有字母序前 200 条，用户配不出后面的设备。
-  - 大工艺由所选部门自动带出（部门→大工艺 1:1，stageCode 由后端给出），仍可手动改。
+  - 阶段由所选部门自动带出（部门→阶段 1:1，stageCode 由后端给出），仍可手动改。
   - create 模式设备可多选，提交**串行**逐台建单（后端 create 是读 ContentSnapshotJson →
     加一条 → 整列写回的 read-modify-write，并发必丢规则）；部分失败如实报、不吞。
   - DEFAULT 无 eligibility 交集可用（§19.2 默认规则段未定义资格过滤），
@@ -41,6 +41,10 @@
   ⇒ 只带 Code 时解析不出写输入要的 Id，保存被拦。
   ① 预填带 Id（跳转源统计行本身就带 departmentId/resourceId，与 lookup masterId 同源）；
   ② 打开时按编码补搜一次（让预填项进下拉）；③ 提交时解析不到再补搜一次兜底。
+
+  2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步
+  （阶段表单项标签与校验提示）；
+  ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
 -->
 
 <script setup lang="ts">
@@ -128,7 +132,7 @@ const resourceSelection = computed<string | string[]>({
 
 const formRules = {
   departmentCode: [{ required: true, message: '部门必填', trigger: 'change' }],
-  stageCode: [{ required: true, message: '大工艺必填', trigger: 'change' }],
+  stageCode: [{ required: true, message: '阶段必填', trigger: 'change' }],
   operationCode: [{ required: true, message: '当前工序必填', trigger: 'change' }]
 }
 
@@ -197,7 +201,7 @@ const resourceOptions = computed<SetupLookupOption[]>(() => {
   return filterLookupOptions(enriched, resourceQuery.value)
 })
 
-/** 大工艺按所选部门收窄（部门选项自带 stageCode）；未选部门时给全部 */
+/** 阶段按所选部门收窄（部门选项自带 stageCode）；未选部门时给全部 */
 const stageOptions = computed(() => {
   const all = masterData.stages.value
   const stageOfDept = masterData.stageOfDepartment(form.departmentCode)
@@ -207,8 +211,8 @@ const stageOptions = computed(() => {
 })
 
 /**
- * 选部门 → 自动带出大工艺。
- * 部门→大工艺在后端是 1:1（DepartmentLookupItem.stageCode 即该部门唯一大工艺），
+ * 选部门 → 自动带出阶段。
+ * 部门→阶段在后端是 1:1（DepartmentLookupItem.stageCode 即该部门唯一阶段），
  * 手工让用户再选一次只能选到同一个值，或选到不属于该部门的错值。
  * 仍保留手动改的余地：后端不强制 dept↔stage 一致，前端不越权锁死。
  */
@@ -307,7 +311,7 @@ const submitBlockReason = computed<string>(() => {
     !form.operationCode ||
     !form.resourceCodes.length
   ) {
-    return '请填写完整 5 元组基础字段（部门/大工艺/工序/设备）'
+    return '请填写完整 5 元组基础字段（部门/阶段/工序/设备）'
   }
   if (form.setupMinutes <= 0) {
     return '换型分钟数必须大于 0（0 分钟由兜底自动命中，不需建规则）'
@@ -342,7 +346,7 @@ watch(
     // 预填的部门/设备可能落在后端 TOP 200 之外（lookup 按 Code 字母序写死截断）
     // ⇒ 按编码补搜一次，把它拉进下拉；否则用户看到的是没有标签的裸编码
     await ensurePrefillLookups()
-    // 大工艺：部门已定但因主数据晚到才拿到 stageCode 时补带一次
+    // 阶段：部门已定但因主数据晚到才拿到 stageCode 时补带一次
     if (form.departmentCode && !form.stageCode) {
       form.stageCode = masterData.stageOfDepartment(form.departmentCode) ?? ''
     }
@@ -502,7 +506,7 @@ const dialogTitle = computed(() =>
           />
         </ElSelect>
       </ElFormItem>
-      <ElFormItem label="大工艺" prop="stageCode">
+      <ElFormItem label="阶段" prop="stageCode">
         <ElSelect
           v-model="form.stageCode"
           placeholder="选部门后自动带出，可改"

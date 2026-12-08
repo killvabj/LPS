@@ -320,6 +320,11 @@ public static class StageTimingNodeBuilder
         }
         // 2026-11-26：未显式传入时就地派生（同一份请求只算一趟；生产路径由 Phase1 预建后传入，避免重复）。
         departmentFactoryMap ??= GetDepartmentFactoryMap(request);
+        // 2026-12-02（0号位 v2.11 §2 I-03）：未显式传入权威厂映射时，从**同一份 request 的权威 Stage 链**
+        //   就地投影（与 Phase1 `BuildReachableStages` 同一 `DemandChainResolver` 口径）。
+        //   这不是"补厂"：投影只采信链上显式给出的 `StageFactoryId`；链缺厂/无链仍返回无映射 ⇒ 下游 fail-closed。
+        //   生产路径（`Build()`）始终传入 Phase1 预建映射，此分支只服务直调本方法的调用方（含单测）。
+        stageFactoryIdByDemandStage ??= ResolveStageFactoryIdMapFromRequest(request);
         if (request.LogicalProductionDemands.Count == 0)
         {
             return result;
@@ -781,6 +786,18 @@ public static class StageTimingNodeBuilder
                 CompletionTime = cursor,
                 AvailableTime = cursor, // V1 与 CompletionTime 同值（已对齐）
                 CompletionTimeCertain = completionTimeUncertain ? false : (bool?)true,
+                // 0号位 v2.20 §5 / v2.21 §6：结果性质不得一律默认 FINITE_CAPACITY。
+                //   本方法产出的 `segments` 全部是**合法 Stage 提前期段**（无 Routing Stage 的 LT 兜底）；
+                //   有段 ⇒ STAGE_LT_FALLBACK；无段**且有真实末端 Task** ⇒ FINITE_CAPACITY。
+                //   无段**且无真实 Task**（全未排/退化到 PlanningStart）⇒ 没有可判定的结果性质，
+                //   置空串表示「不可判」，**不编第四个枚举、也不冒充有限产能**；下游必须结合
+                //   `TerminalFinalDraftId` / `CompletionTimeCertain` 各自判断，不能只看本字段。
+                //   OP_AVERAGE_ESTIMATE 的入口不在本方法（当前未接线），不在此伪造。
+                ResultNature = segments.Count > 0
+                    ? ResultNatureValues.StageLtFallback
+                    : terminal is not null
+                        ? ResultNatureValues.FiniteCapacity
+                        : string.Empty,
                 RequiredStageCompletionTime = requiredCompletion,
                 TerminalFinalDraftId = terminal?.FinalDraftId,
                 StageTimings = segments,
@@ -921,11 +938,13 @@ public static class StageTimingNodeBuilder
         //   ⇒ 链已给出该需求 → 该链是**唯一权威**：链里没写这个 Stage 的厂 = 未知，**不得回落需求厂**。
         // 2026-11-26：未显式传入部门→厂表时按请求实例缓存派生（同一请求只算一趟）。
         departmentFactoryMap ??= GetDepartmentFactoryMap(request);
+        // 2026-12-02（0号位 v2.11 §2）：未显式传入权威厂映射时，从 request 的权威 Stage 链就地投影（不补厂）。
+        stageFactoryIdByDemandStage ??= ResolveStageFactoryIdMapFromRequest(request);
         if (!TryResolveWindowFactoryId(demand, stageCode, departmentId, stageFactoryIdByDemandStage, departmentFactoryMap, out var windowFactoryId, out reason))
         {
-            // ── 2026-11-29（0号位 r14511 审核 §二；FRZ-04 逐字）──
-            //   取厂顺序**只能是**：① 当前 Stage 的权威执行厂（链给的 `StageFactoryId`）
-            //   → ② 当前 Stage 部门的唯一所属厂 → ③ 未知即失败。
+            // ── 2026-12-02（0号位 v2.11 §2 I-03；FRZ-04 逐字）──
+            //   取厂**只能**：① 当前 Stage 的权威执行厂（链给的 `StageFactoryId`）；取不到即未知失败。
+            //   部门唯一所属厂（原 ②）已删除 —— 它由日历反推，属「用日历证明日历」，只能作核证。
             //   **不得**继承上一 Stage 的厂（跨厂链会把前厂日历套到后厂 Stage 上，产生虚假完工时间）。
             //   r14506 的"LT-only 继承上一段厂"已按本条撤回。
             return false;
@@ -1190,16 +1209,59 @@ public static class StageTimingNodeBuilder
     }
 
     /// <summary>
+    /// **2026-12-02（0号位 v2.11 §2 I-03）**：从 request 的**权威 Stage 链**投影
+    /// `需求键 → StageCode → 执行厂 Id`，供未显式传入映射的调用方（含单测直调）。
+    ///
+    /// <para>与 <see cref="PhaseOneConstraintBuilder.BuildReachableStages"/> 的投影口径**完全一致**：
+    ///   统一走 <see cref="DemandChainResolver"/> 逐需求取链，只采信链步上**显式给出**的
+    ///   `StageFactoryId`。链缺厂、无链、绑定缺失 ⇒ 该需求不出现在结果里（下游按
+    ///   `STAGE_FACTORY_UNKNOWN` fail-closed）。**不**由部门/日历反推，**不**回落需求厂。</para>
+    ///
+    /// <para>生产主路径 `Build()` 始终传入 Phase1 预建映射，本方法只在其为 null 时兜底，
+    ///   避免重复建索引。</para>
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, int>> ResolveStageFactoryIdMapFromRequest(
+        DomainSolveRequest request)
+    {
+        var map = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        var index = DemandChainResolver.BuildIndex(request);
+        foreach (var demand in request.LogicalProductionDemands)
+        {
+            if (demand is null || string.IsNullOrEmpty(demand.LogicalDemandKey))
+            {
+                continue;
+            }
+            if (!DemandChainResolver.TryResolve(index, demand, out var steps, out _)
+                || steps is null || steps.Count == 0)
+            {
+                continue;
+            }
+            Dictionary<string, int>? byStage = null;
+            foreach (var step in steps)
+            {
+                if (step is null || string.IsNullOrEmpty(step.StageCode) || step.StageFactoryId is not int fid)
+                {
+                    continue;
+                }
+                byStage ??= new Dictionary<string, int>(StringComparer.Ordinal);
+                byStage[step.StageCode] = fid;
+            }
+            if (byStage is not null)
+            {
+                map[demand.LogicalDemandKey!] = byStage;
+            }
+        }
+        return map;
+    }
+
+    /// <summary>
     /// 2026-11-26（0号位 v1.7 §2 / §4 P0-1）：解析「当前 Stage 的权威执行厂 Id」，供 WORK 窗口取窗。
     ///
     /// <para><b>解析顺序（有据才用，不猜、不造、不回落需求厂）</b>：</para>
     /// <list type="number">
     ///   <item>**链给了这个 Stage 的执行厂** ⇒ 用链的（`StageFactoryId`）。</item>
-    ///   <item>否则**该 Stage 的部门唯一归属于某厂**（`DepartmentFactoryMap`，由
-    ///     `DepartmentWorkWindows` 部门级行派生）⇒ 用该厂。
-    ///     依据：实测两域跨厂部门 = 0，故该映射无歧义；这解决「需求厂≠Stage 执行厂」
-    ///     （实例：`999634_4097` 需求厂 3(BJ)，而 `TJ_MACH` 的部门 899 只属于厂 6(TJ)）。</item>
-    ///   <item>两样都取不到 ⇒ **未知**，本 Stage 不产时间段（局部），**不回落 `Demand.FactoryId`**。</item>
+    ///   <item>否则 ⇒ **未知**，本 Stage 不产时间段（局部），**不回落 `Demand.FactoryId`**，
+    ///     也**不得**由 `DepartmentFactoryMap` 反推（0号位 v2.11 §2：部门归属只能作核证）。</item>
     /// </list>
     ///
     /// <para>⚠ 0号位 v1.6 逐字：「无链又回落Demand厂为自划规则，**不批准**」——
@@ -1228,21 +1290,18 @@ public static class StageTimingNodeBuilder
             return true;
         }
 
-        // ── ② 部门唯一所属厂（rev14514 起的既有路径；0号位 v2.9 §7 I-03 已对该分支提出整改要求）──
-        //   ⚠ **待整改，不在本轮擅自改**：实测若禁止此回退，全量 Unit 由 8 红升到 33 红
-        //     （`CrossFactoryWorkWindowTests`/`StageHandoffWaitTests`/`A34SegmentFieldFillTests`/
-        //      `CompletionTimeCertainWiringTests` 等既有用例依赖它取窗）。
-        //   ⇒ 这不是"改一行"的局部错误：`DepartmentFactoryMap` 由 `DepartmentWorkWindows` 反推
-        //     （哪个厂有该部门的窗就取哪个厂），若按 I-03 判为"用日历证明日历"，则需同时迁移
-        //     33 个夹具或确认 2号位 链载体在全部 Stage 都给出 `StageFactoryId`。
-        //   ⇒ 本轮按 0号位 §1「不得为求全绿擅自修改测试」保持原状，回执中如实上报待裁。
-        if (departmentId is int dept
-            && departmentFactoryMap is not null
-            && departmentFactoryMap.TryGetValue(dept, out var deptFactoryId))
-        {
-            windowFactoryId = deptFactoryId;
-            return true;
-        }
+        // ── ② 部门归属回退：**已按 0号位 v2.11 §2 删除**（2026-12-02）──
+        //   0号位 逐字：「删除所有非权威补厂路径，权威Stage厂正值/一致性可证才消费；
+        //   部门及资源归属作核证，不能由窗反推。」「立即授权本方测试夹具合法迁移、严格取厂落码，
+        //   无须再报批。」「先列实际差集（33总失败、若原8未变则新增25）。」
+        //
+        //   原实现用 `DepartmentFactoryMap`（由 `DepartmentWorkWindows` 的部门级行反推「哪个厂有
+        //   该部门的窗」）补厂 —— 等于「用日历证明日历」，不构成权威执行厂证据。删除后：
+        //   链给出 Stage 执行厂 ⇒ 采信；否则一律 `StageFactoryUnknown` fail-closed（不产段、
+        //   不回退需求厂）。需要取窗的既有夹具按 v2.11 §2 在**夹具侧**补模拟权威 Stage 链的
+        //   `StageFactoryId`，不得为此复活本分支。
+        //   `departmentId`/`departmentFactoryMap` 入参保留：仅供调用侧留痕与后续一致性核证使用，
+        //   **不得**再由其派生出窗口厂。
 
         // ③ 未知：不回落需求厂、不造窗。
         reason = UntimedStageReasons.StageFactoryUnknown;
@@ -1330,6 +1389,8 @@ public static class StageTimingNodeBuilder
         //   ⇒ 链已给出该需求 → 该链是**唯一权威**：链里没写这个 Stage 的厂 = 未知，**不得回落需求厂**。
         // 2026-11-26：未显式传入部门→厂表时按请求实例缓存派生（同一请求只算一趟）。
         departmentFactoryMap ??= GetDepartmentFactoryMap(request);
+        // 2026-12-02（0号位 v2.11 §2）：未显式传入权威厂映射时，从 request 的权威 Stage 链就地投影（不补厂）。
+        stageFactoryIdByDemandStage ??= ResolveStageFactoryIdMapFromRequest(request);
         if (!TryResolveWindowFactoryId(demand, stageCode, departmentId, stageFactoryIdByDemandStage, departmentFactoryMap, out var windowFactoryId, out reason))
         {
             return false;

@@ -1,0 +1,99 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="27660b3f-e231-4cd0-9871-25c6a446db30" name="C02525@CN1000-7050D4HV 2026-12-04 15:42:42" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T15:42:42.6204962+08:00" queuing="2026-12-04T15:42:42.6204967+08:00" start="2026-12-04T15:42:41.7938973+08:00" finish="2026-12-04T15:42:42.6299663+08:00" />
+  <TestSettings name="default" id="28322253-fcc8-4dad-9351-9a1f4eb67eeb">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_15_42_42" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="bc1b6f16-1eda-4a6a-8dd2-c1e92a5b499b" testId="f053099c-678a-678b-cde4-e12342f7e6f7" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.时间未知的非库存供给_不入账" computerName="CN1000-7050D4HV" duration="00:00:00.0010897" startTime="2026-12-04T15:42:42.5221331+08:00" endTime="2026-12-04T15:42:42.5221332+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bc1b6f16-1eda-4a6a-8dd2-c1e92a5b499b" />
+    <UnitTestResult executionId="e794af0e-b277-4c06-8e5e-ed2862ec6154" testId="e11d7c40-9432-b3f7-7797-6902deb202b4" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.供给不足_返回失败并给出已累计量" computerName="CN1000-7050D4HV" duration="00:00:00.0010600" startTime="2026-12-04T15:42:42.5086877+08:00" endTime="2026-12-04T15:42:42.5086878+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e794af0e-b277-4c06-8e5e-ed2862ec6154" />
+    <UnitTestResult executionId="0dc81923-8935-4b3c-8f88-a22bfdcb3c77" testId="fe74a686-903a-e3b7-e38d-fe6d59191a67" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.同一物理批多道OP_只算一次" computerName="CN1000-7050D4HV" duration="00:00:00.0002384" startTime="2026-12-04T15:42:42.5324406+08:00" endTime="2026-12-04T15:42:42.5324407+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="0dc81923-8935-4b3c-8f88-a22bfdcb3c77" />
+    <UnitTestResult executionId="40817b21-3996-49fe-89a1-9c1e3e52f144" testId="a12c7785-e2c8-1bcc-fa1a-cf722eff63ca" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.父需100_等T2" computerName="CN1000-7050D4HV" duration="00:00:00.0002111" startTime="2026-12-04T15:42:42.5321599+08:00" endTime="2026-12-04T15:42:42.5321600+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="40817b21-3996-49fe-89a1-9c1e3e52f144" />
+    <UnitTestResult executionId="6ff53405-9cf9-4381-b6c2-43a4798d5834" testId="3fcb8d4a-b33e-6c44-b6a7-9632fc05aac5" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.区间分配_按FIFO归属到具体来源" computerName="CN1000-7050D4HV" duration="00:00:00.0042359" startTime="2026-12-04T15:42:42.5220290+08:00" endTime="2026-12-04T15:42:42.5220293+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6ff53405-9cf9-4381-b6c2-43a4798d5834">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 2&#xD;
+Actual:   1</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.SharedSupplyLedgerTests.区间分配_按FIFO归属到具体来源() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\SharedSupplyLedgerTests.cs:line 204&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="841d8262-fe94-4193-8c76-9d264375a03d" testId="3f152b9d-54c2-8d98-95b6-479b357f967f" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.夹具二_库存30加PI40T1加30T2_A得T1_B得T2_库存不双计" computerName="CN1000-7050D4HV" duration="00:00:00.0025501" startTime="2026-12-04T15:42:42.5076042+08:00" endTime="2026-12-04T15:42:42.5076043+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="841d8262-fe94-4193-8c76-9d264375a03d" />
+    <UnitTestResult executionId="c5c0867c-2fb1-4df6-90af-2c755e7122e4" testId="1cb1d5e5-36fb-27ef-09df-431cd46fbe9d" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.P2口径_库存加PI_按父顺序_A得T1_B得T2" computerName="CN1000-7050D4HV" duration="00:00:00.0127098" startTime="2026-12-04T15:42:42.5319376+08:00" endTime="2026-12-04T15:42:42.5319378+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c5c0867c-2fb1-4df6-90af-2c755e7122e4" />
+    <UnitTestResult executionId="4ba4ee8d-ee8e-486b-963f-89079af1ffd3" testId="902868ae-16d9-a741-669e-8573804aea42" testName="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.夹具一_全PI_60T1加40T2_A得T1_B得T2" computerName="CN1000-7050D4HV" duration="00:00:00.0196572" startTime="2026-12-04T15:42:42.5052578+08:00" endTime="2026-12-04T15:42:42.5052706+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4ba4ee8d-ee8e-486b-963f-89079af1ffd3" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.父需100_等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a12c7785-e2c8-1bcc-fa1a-cf722eff63ca">
+      <Execution id="40817b21-3996-49fe-89a1-9c1e3e52f144" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="父需100_等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.夹具一_全PI_60T1加40T2_A得T1_B得T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="902868ae-16d9-a741-669e-8573804aea42">
+      <Execution id="4ba4ee8d-ee8e-486b-963f-89079af1ffd3" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="夹具一_全PI_60T1加40T2_A得T1_B得T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.供给不足_返回失败并给出已累计量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e11d7c40-9432-b3f7-7797-6902deb202b4">
+      <Execution id="e794af0e-b277-4c06-8e5e-ed2862ec6154" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="供给不足_返回失败并给出已累计量" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.时间未知的非库存供给_不入账" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f053099c-678a-678b-cde4-e12342f7e6f7">
+      <Execution id="bc1b6f16-1eda-4a6a-8dd2-c1e92a5b499b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="时间未知的非库存供给_不入账" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.P2口径_库存加PI_按父顺序_A得T1_B得T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="1cb1d5e5-36fb-27ef-09df-431cd46fbe9d">
+      <Execution id="c5c0867c-2fb1-4df6-90af-2c755e7122e4" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="P2口径_库存加PI_按父顺序_A得T1_B得T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.同一物理批多道OP_只算一次" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fe74a686-903a-e3b7-e38d-fe6d59191a67">
+      <Execution id="0dc81923-8935-4b3c-8f88-a22bfdcb3c77" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="同一物理批多道OP_只算一次" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.夹具二_库存30加PI40T1加30T2_A得T1_B得T2_库存不双计" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3f152b9d-54c2-8d98-95b6-479b357f967f">
+      <Execution id="841d8262-fe94-4193-8c76-9d264375a03d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="夹具二_库存30加PI40T1加30T2_A得T1_B得T2_库存不双计" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.SharedSupplyLedgerTests.区间分配_按FIFO归属到具体来源" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3fcb8d4a-b33e-6c44-b6a7-9632fc05aac5">
+      <Execution id="6ff53405-9cf9-4381-b6c2-43a4798d5834" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SharedSupplyLedgerTests" name="区间分配_按FIFO归属到具体来源" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="f053099c-678a-678b-cde4-e12342f7e6f7" executionId="bc1b6f16-1eda-4a6a-8dd2-c1e92a5b499b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e11d7c40-9432-b3f7-7797-6902deb202b4" executionId="e794af0e-b277-4c06-8e5e-ed2862ec6154" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fe74a686-903a-e3b7-e38d-fe6d59191a67" executionId="0dc81923-8935-4b3c-8f88-a22bfdcb3c77" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a12c7785-e2c8-1bcc-fa1a-cf722eff63ca" executionId="40817b21-3996-49fe-89a1-9c1e3e52f144" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3fcb8d4a-b33e-6c44-b6a7-9632fc05aac5" executionId="6ff53405-9cf9-4381-b6c2-43a4798d5834" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3f152b9d-54c2-8d98-95b6-479b357f967f" executionId="841d8262-fe94-4193-8c76-9d264375a03d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1cb1d5e5-36fb-27ef-09df-431cd46fbe9d" executionId="c5c0867c-2fb1-4df6-90af-2c755e7122e4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="902868ae-16d9-a741-669e-8573804aea42" executionId="4ba4ee8d-ee8e-486b-963f-89079af1ffd3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="8" executed="8" passed="7" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.35]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:00.35]       Expected: 2&#xD;
+[xUnit.net 00:00:00.35]       Actual:   1&#xD;
+[xUnit.net 00:00:00.35]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.35]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\SharedSupplyLedgerTests.cs(204,0): at LPS.APS.Tests.Unit.SharedSupplyLedgerTests.区间分配_按FIFO归属到具体来源()&#xD;
+[xUnit.net 00:00:00.35]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.35]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.36]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-04T15:42:42.5206387+08:00">
+        <Text>[xUnit.net 00:00:00.35]     LPS.APS.Tests.Unit.SharedSupplyLedgerTests.区间分配_按FIFO归属到具体来源 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

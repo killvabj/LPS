@@ -11,10 +11,19 @@
  *  - `GET /api/pi-position/{piNo}`     单 PI 全部位置行（无匹配返 404）
  *
  * 全部 `silent: true`：错误文案由页面自己改写成大白话，不把后端 message 直抛给用户。
+ *
+ * 2026-12-01：新增 **`GET /api/pi-position/{piNo}/total`**（依据 5号位 2026-12-01
+ *   《复函4号位：P07 五项回执》§二）：单 PI「位置总量」＝ 该 PI 全部 Position 行的
+ *   `Quantity` 之和（**不是 PSA 供给量**）。
  */
 
 import { apsHttp } from './http'
-import type { PiPositionDto, PiPositionQuery, PiPositionSummaryDto } from './types'
+import type {
+  PiPositionDto,
+  PiPositionQuery,
+  PiPositionSummaryDto,
+  PiPositionTotalDto
+} from './types'
 
 export const piApi = {
   /** 聚合 KPI（PI 数 / 位置条数 / 按位置类型的条数与数量合计） */
@@ -39,6 +48,20 @@ export const piApi = {
   async getByPi(productionInstructionNo: string, planVersionId: number): Promise<PiPositionDto[]> {
     return apsHttp.get<PiPositionDto[]>({
       url: `/api/pi-position/${encodeURIComponent(productionInstructionNo)}`,
+      params: { planVersionId },
+      silent: true
+    })
+  },
+
+  /**
+   * **单 PI 位置总量**（5号位 2026-12-01 复函 §二 落码）
+   *
+   * 口径＝该 PI 全部 Position 行的 `Quantity` 之和；**不是 PSA 供给量**
+   * （PSA 没有 PI 类供给行）⇒ 页面按「PI 位置总量」语义展示。
+   */
+  async total(productionInstructionNo: string, planVersionId: number): Promise<PiPositionTotalDto> {
+    return apsHttp.get<PiPositionTotalDto>({
+      url: `/api/pi-position/${encodeURIComponent(productionInstructionNo)}/total`,
       params: { planVersionId },
       silent: true
     })

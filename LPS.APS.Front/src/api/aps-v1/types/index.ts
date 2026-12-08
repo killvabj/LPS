@@ -28,7 +28,7 @@
  *  - productionWorkCalendar.ts 工厂/部门上级工作日历 DTO（v1.4 专项 G1 候选 + 5号位 2026-10-13 对接函）
  *  - material.ts         物料主数据查询 DTO（lookup 端点；Opm.vue / Domain.vue 等页面用）
  *  - taskSplitRuleConfig.ts 执行批拆分规则 / Batch Policy 批量策略 DTO（3号位 2026-10-07 v1.0 契约）
- *  - stage.ts             大工艺阶段字典（StageDict，冻结 §1.9 29 码 → 中文阶段名）
+ *  - stage.ts             阶段字典（StageDict，冻结 §1.9 29 码 → 中文阶段名）
  *  - backend-aligned.ts 后端 Core DTO 类型对齐（只读参考）
  *  - orderTree.ts      P02 行展开 / P03 深链「订单完整树」DTO（5号位 2026-11-17 复函B3B4 / r14260-62）
  *  - orderPool.ts      P09 选单池 DTO（5号位 2026-11-18 知会C2 / r14268-70；新老判据=ACTIVE PV 参与关系）

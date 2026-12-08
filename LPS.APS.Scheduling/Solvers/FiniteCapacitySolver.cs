@@ -46,9 +46,14 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
 
     /// <summary>
     /// 把 Phase2 的份额字典（`FinalDraftId → (DemandKey, ShareQty)`）转成 K06 事件所需的
-    /// `AllocationTaskShare`；`AllocationSequence` 从 `AllocationLineage` 按需求键回查，查不到填 0。
+    /// `AllocationTaskShare`。
+    ///
+    /// <para>**份额身份只按真实分配行反查**（v1.31 K06-4）：在该需求的 `AllocationLineage` 中取
+    /// `AllocationSequence &gt; 0` 且 `Quantity == ShareQty` 的**唯一**一行。唯一 ⇒ 用该序号；
+    /// 查不到/同量多义 ⇒ 留 <c>0</c>（未知），由 `BuildQuantityTimeEvents` 判
+    /// `K06_SHARE_IDENTITY_UNKNOWN`。**不取 First、不认 0 为合法序号、不用需求键顶替份额**。</para>
     /// </summary>
-    private static List<AllocationTaskShare> BuildK06Shares(
+    internal static List<AllocationTaskShare> BuildK06Shares(
         InitialScheduleResult scheduleResult, DomainSolveRequest request)
     {
         if (scheduleResult.AllocationTaskShare is not { Count: > 0 } shareMap)
@@ -56,20 +61,54 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
             return new List<AllocationTaskShare>();
         }
 
-        var seqByDemand = (request.AllocationLineage ?? Array.Empty<AllocationLineage>())
-            .Where(l => !string.IsNullOrEmpty(l.DemandKey))
-            .GroupBy(l => l.DemandKey, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First().AllocationSequence, StringComparer.Ordinal);
+        // ── 2026-12-04（v2.15 §3 键域纠正）：份额表键是 **LDK**，`AllocationLineage.DemandKey`
+        //   是**原始需求键**（`PeggingOrchestrator.cs:20375` vs `:21417`）——
+        //   旧实现按原始键分组、再用 LDK 查 ⇒ 恒不命中 ⇒ seq 恒 0 ⇒ 全部份额被拒
+        //   （合批的数量-时间事件在生产上静默消失）。
+        //   现以 LPD 为桥：LDK → LPD → 其自身 `AllocationSequence` → 该序号的真实分配行。
+        //   **序号是身份，不再按 `Quantity` 相等反推**（v1.31 K06-4 已禁止）。
+        var lpdByLdk = K06BatchLedger.BuildLpdByLogicalKey(request);
+
+        var lineageBySeq = new Dictionary<long, AllocationLineage>();
+        var ambiguousSeq = new HashSet<long>();
+        foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+        {
+            if (row is null || row.AllocationSequence <= 0) continue;
+            if (lineageBySeq.TryGetValue(row.AllocationSequence, out var existing))
+            {
+                if (!string.Equals(existing.DemandKey, row.DemandKey, StringComparison.Ordinal)
+                    || existing.Quantity != row.Quantity)
+                {
+                    ambiguousSeq.Add(row.AllocationSequence);   // 同序号互相矛盾 ⇒ 多义，不挑 First
+                }
+                continue;
+            }
+            lineageBySeq[row.AllocationSequence] = row;
+        }
 
         var shares = new List<AllocationTaskShare>();
         foreach (var kv in shareMap)
         {
             foreach (var (demandKey, shareQty) in kv.Value)
             {
+                var seq = 0L;
+                if (lpdByLdk.TryGetValue(demandKey, out var lpd))
+                {
+                    var lpdSeq = lpd.AllocationSequence;
+                    if (lpdSeq > 0
+                        && !ambiguousSeq.Contains(lpdSeq)
+                        && lineageBySeq.TryGetValue(lpdSeq, out var row)
+                        && (string.IsNullOrEmpty(lpd.DemandKey)
+                            || string.Equals(lpd.DemandKey, row.DemandKey, StringComparison.Ordinal)))
+                    {
+                        seq = lpdSeq;
+                    }
+                }
+
                 shares.Add(new AllocationTaskShare
                 {
                     FinalDraftId = kv.Key,
-                    AllocationSequence = seqByDemand.TryGetValue(demandKey, out var seq) ? seq : 0L,
+                    AllocationSequence = seq,
                     ComponentQty = shareQty
                 });
             }

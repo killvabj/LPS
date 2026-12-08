@@ -87,8 +87,12 @@ internal static class DemandProtectionTriggerEvaluator
     }
 
     /// <summary>
-    /// 派生单条需求的保护资格。任一触发命中即 `PROTECTED`；全部不命中即 `UNPROTECTED`。
-    /// **不按触发条数加权、不设第二套优先级**（B4 §3.2「合成规则」，冻结 §42.2 只要求这一个二值）。
+    /// 派生单条需求的保护资格（2026-12-02 模型）：**订单类型必须前置门槛（AND）＋ 其余触发 OR**。
+    /// <para>
+    /// <c>保护 ⇔ OrderType ∈ ProtectedOrderTypes（必须门槛） ∧（T1 剩余时间 ∨ T2 延期 ∨ T3 VIP ∨ T5 成熟度）</c>
+    /// </para>
+    /// 门槛不命中/为空 ⇒ 整条 <c>UNPROTECTED</c>，**不再判其余触发**；仅门槛命中、其余 OR 全不中 ⇒ **也不保护**
+    /// （门槛是必要条件，不是触发本身）。**不按触发条数加权、不设第二套优先级**（B4 §3.2「合成规则」，冻结 §42.2 只要求这一个二值）。
     /// </summary>
     /// <param name="block">冻结快照的 Lock 子块；<c>null</c> 视为「未配置任何触发」。</param>
     /// <param name="facts">需求事实。</param>
@@ -118,12 +122,31 @@ internal static class DemandProtectionTriggerEvaluator
                 + "请先完成 3号位 DNF 触发口径与执行侧接线后再启用。");
         }
 
-        // ── 0号位 2026-11-30 §4：必须 SALES_ORDER（强制 AND 闸）──
-        //   非 SALES_ORDER 一律不保护；VIP/PMC 等现有配置只在 SO 内生效，不扩大 OR 范围。
+        // ── 第一道闸：0号位 2026-11-30 §4「必须 SALES_ORDER」──
+        //   非 SALES_ORDER 一律不保护（VIP/PMC 等现有配置只在 SO 内生效，不扩大范围）；
+        //   留痕文案仍点明 SALES_ORDER（既有用例 `非销售订单_触发全命中也不保护` 钉住此缺口语义）。
         if (!string.Equals(facts.OrderType, "SALES_ORDER", StringComparison.Ordinal))
         {
             return new Verdict(false, null,
                 "OrderType≠SALES_ORDER ⇒ 需求保护不适用（0号位 2026-11-30 §4）");
+        }
+
+        // ── 第二道闸：2026-12-02 模型「订单类型必须前置门槛」──
+        //   保护 ⇔ OrderType ∈ ProtectedOrderTypes ∧（T1 ∨ T2 ∨ T3 ∨ T5）。
+        //   · 门槛为空（未配置 ProtectedOrderTypes）⇒ 整条不保护，且**不刷 Gap**（属配置缺失，非「无法判定」噪声）；
+        //   · OrderType 不在门槛集合 ⇒ 整条不保护、**不再判其余触发**（门槛只是必要条件，不是触发本身）；
+        //   · 门槛「配了却永远不通（词表不一致，如 ["SO"] vs SALES_ORDER）」由
+        //     PeggingOrchestrator.DeriveDemandProtectionStatus 的 gatePassedCount 独立诊断，
+        //     此处不刷 Gap、也**不把缩写猜成全称**（T4 用例钉死「不许猜配」）。
+        if (trigger.ProtectedOrderTypes is not { Count: > 0 })
+        {
+            return new Verdict(false, null, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(facts.OrderType)
+            || !trigger.ProtectedOrderTypes.Contains(facts.OrderType, StringComparer.Ordinal))
+        {
+            return new Verdict(false, null, null);
         }
 
         // T1 剩余交期短于阈值
@@ -147,7 +170,7 @@ internal static class DemandProtectionTriggerEvaluator
     }
 
     /// <summary>
-    /// 判 T2~T5（T1 已在 <see cref="Evaluate"/> 里判过）。
+    /// 判 T2 / T3 / T5（T1 已在 <see cref="Evaluate"/> 里判过；T4 已升格为必须前置门槛）。
     /// 单列出来只为让 T1 的「缺值留痕」不打断其余触发，避免一条缺值把整条需求判死。
     /// </summary>
     private static Verdict EvaluateRest(
@@ -182,18 +205,8 @@ internal static class DemandProtectionTriggerEvaluator
             }
         }
 
-        // T4 指定订单类型
-        if (trigger.ProtectedOrderTypes is { Count: > 0 })
-        {
-            if (string.IsNullOrWhiteSpace(facts.OrderType))
-            {
-                gap ??= "OrderType 为空 ⇒ T4(ProtectedOrderTypes) 无法判定";
-            }
-            else if (trigger.ProtectedOrderTypes.Contains(facts.OrderType, StringComparer.Ordinal))
-            {
-                return new Verdict(true, ProtectionTrigger.OrderTypes, null);
-            }
-        }
+        // T4（指定订单类型）已升格为 `Evaluate` 里的**必须前置门槛**（2026-12-02 模型），
+        // 不在此处参与 OR：仅门槛命中不等于保护（还需 T1/T2/T3/T5 任一命中）。
 
         // T5 需求成熟度（2026-11-06 补加；`MaturityStatusValues` 为 IN 集）
         if (trigger.ProtectMaturityStatus && trigger.MaturityStatusValues is { Count: > 0 })

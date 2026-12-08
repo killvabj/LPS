@@ -61,7 +61,7 @@ public class UnresolvedCrossFactorySupplyQueryService : IUnresolvedCrossFactoryS
 
         try
         {
-            var rows = await _connectionManager.QueryAsync<UnresolvedCrossFactorySupplyQueryDtoRow>(
+            var rows = await _connectionManager.QueryPooledHeavyAsync<UnresolvedCrossFactorySupplyQueryDtoRow>(
                 sql.ToString(),
                 new
                 {

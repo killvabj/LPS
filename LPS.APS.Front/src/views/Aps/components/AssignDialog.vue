@@ -249,70 +249,84 @@ const handleSubmit = async (): Promise<void> => {
 .assign-dialog-alert {
   margin-bottom: 16px;
 }
+
 .assign-dialog-alert-detail {
   margin-top: 4px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--el-text-color-regular);
 }
+
 .assign-group {
-  margin-bottom: 16px;
   padding: 12px;
+  margin-bottom: 16px;
   background: var(--el-fill-color-light);
   border-radius: 4px;
 }
+
 .assign-empty {
   padding: 24px 12px;
-  text-align: center;
   font-size: 13px;
   color: var(--el-text-color-secondary);
+  text-align: center;
 }
+
 .assign-group-header {
   display: flex;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
   align-items: center;
   gap: 12px;
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
 }
+
 .assign-group-label {
-  font-weight: 600;
   font-size: 14px;
+  font-weight: 600;
 }
+
 .assign-group-meta {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+
 .assign-group-actions {
-  margin-left: auto;
   display: flex;
+  margin-left: auto;
   gap: 8px;
 }
+
 .assign-options {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
+
 .assign-option {
   width: 100%;
 }
+
 .assign-option-label {
   font-weight: 500;
 }
+
 .assign-option-sub {
   margin-left: 8px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+
 .assign-dialog-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
+
 .assign-dialog-stat {
   font-size: 13px;
   color: var(--el-text-color-secondary);
 }
+
 .assign-dialog-actions {
   display: flex;
   gap: 8px;

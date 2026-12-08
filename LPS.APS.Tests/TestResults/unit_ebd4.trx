@@ -1,0 +1,51 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="2ee07ceb-e338-41b0-a672-fec71c2eb014" name="C02525@CN1000-7050D4HV 2026-12-07 15:12:16" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-07T15:12:16.8793156+08:00" queuing="2026-12-07T15:12:16.8793160+08:00" start="2026-12-07T15:12:15.8596959+08:00" finish="2026-12-07T15:12:16.8877606+08:00" />
+  <TestSettings name="default" id="541a7de3-00a7-42a5-acc5-a47e7ed56e15">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-07_15_12_16" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="ec46f07b-ef3a-4655-a205-9e4d15cd87ce" testId="e5679af6-dcf3-becf-afbc-91eefe0b065b" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量" computerName="CN1000-7050D4HV" duration="00:00:00.2274730" startTime="2026-12-07T15:12:16.7981541+08:00" endTime="2026-12-07T15:12:16.7981641+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ec46f07b-ef3a-4655-a205-9e4d15cd87ce">
+      <Output>
+        <ErrorInfo>
+          <Message>实际批组=EB|D1|001=[STAGE1:2,STAGE1:2,STAGE2:2,STAGE2:2] | EB|D1|002=[STAGE1:3,STAGE2:3] | EB|D1|003=[STAGE1:3,STAGE2:3]</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\ExecutionBatchDraftTests.cs:line 745&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e5679af6-dcf3-becf-afbc-91eefe0b065b">
+      <Execution id="ec46f07b-ef3a-4655-a205-9e4d15cd87ce" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="Phase4逐批修复_各批带本批键与本批数量" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="e5679af6-dcf3-becf-afbc-91eefe0b065b" executionId="ec46f07b-ef3a-4655-a205-9e4d15cd87ce" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.57]       实际批组=EB|D1|001=[STAGE1:2,STAGE1:2,STAGE2:2,STAGE2:2] | EB|D1|002=[STAGE1:3,STAGE2:3] | EB|D1|003=[STAGE1:3,STAGE2:3]&#xD;
+[xUnit.net 00:00:00.57]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.57]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\ExecutionBatchDraftTests.cs(745,0): at LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量()&#xD;
+[xUnit.net 00:00:00.57]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.58]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-07T15:12:16.7971110+08:00">
+        <Text>[xUnit.net 00:00:00.57]     LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

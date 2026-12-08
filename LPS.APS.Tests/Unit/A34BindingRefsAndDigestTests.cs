@@ -140,8 +140,10 @@ public class A34BindingRefsAndDigestTests
     }
 
     // ── ③ BindingRefs 真实边 ────────────────────────────────────────────────
+    // 2026-12-04（PM 联合裁决 §55.5）：`Qty` 只承载**真实父边必要需求量**；
+    //   取不到就是 null，**不得**回退需求净量（旧实现单边时给 NetOutputQty，已按裁决撤掉）。
     [Fact]
-    public void 单边_证据带BindingRefs且给数量()
+    public void 单边无真实父边量_不给数量_标未提供()
     {
         var bindings = new Dictionary<string, IReadOnlyList<DemandStageChainBinding>>(StringComparer.Ordinal)
         {
@@ -156,11 +158,80 @@ public class A34BindingRefsAndDigestTests
         ev.Should().Contain("BindingRefs", "G4 07 v5.1.18 §A34 逐字字段名");
         ev.Should().Contain("EDGE|B1|PA|11");
         ev.Should().Contain("\"ParentMaterialCode\":\"PA\"", "真实边身份要能不经解析就读到父件");
-        ev.Should().Contain("\"Qty\":10");
+        ev.Should().NotContain("\"Qty\":10", "需求净量不是父边必要量，不得冒充");
+        ev.Should().Contain("\"Qty\":null");
     }
 
     [Fact]
-    public void 多边_不凭空拆数量_标DEMAND_LEVEL()
+    public void 有真实父边量与边级父LPD_逐边写入()
+    {
+        var bindings = new Dictionary<string, IReadOnlyList<DemandStageChainBinding>>(StringComparer.Ordinal)
+        {
+            ["K1"] = new[]
+            {
+                Binding("K1", "EDGE|B1|PA|11", "PA"),
+                Binding("K1", "EDGE|B1|PB|11", "PB")
+            }
+        };
+
+        var consumerLpds = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PA|11")] = new[] { "PV_1_100" },
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PB|11")] = new[] { "PV_1_200" }
+        };
+        var edgeQty = new Dictionary<string, decimal?>(StringComparer.Ordinal)
+        {
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PA|11")] = 60m,
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PB|11")] = 40m
+        };
+
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain, new[] { Demand("K1", 100m) }, new[] { Fact("K1") },
+            bindingsByDemandKey: bindings,
+            consumerLpdsByBinding: consumerLpds,
+            edgeQtyByBinding: edgeQty);
+
+        var ev = r.Rows.Single().EvidenceJson!;
+        ev.Should().Contain("\"Qty\":60", "A→X 真实父边必要量");
+        ev.Should().Contain("\"Qty\":40", "B→X 真实父边必要量");
+        ev.Should().Contain("\"ConsumerLogicalDemandKey\":\"PV_1_100\"", "边级父 LPD 逐边透传");
+        ev.Should().Contain("\"ConsumerLogicalDemandKey\":\"PV_1_200\"");
+        ev.Should().Contain("\"QtyScope\":\"EDGE_REQUIRED\"");
+        ev.Should().NotContain("\"Qty\":100", "合并节点总量 100 不是任何一条父边的量");
+    }
+
+    [Fact(DisplayName = "父需求被切片：保留多条关联，Qty 只挂第一条（不重复累计）")]
+    public void 切片父需求_多关联保留_Qty只一条()
+    {
+        var bindings = new Dictionary<string, IReadOnlyList<DemandStageChainBinding>>(StringComparer.Ordinal)
+        {
+            ["K1"] = new[] { Binding("K1", "EDGE|B1|PA|11", "PA") }
+        };
+        var lpds = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PA|11")] = new[] { "P_1/WO:9001#S1", "P_1/WO:9001#S2" }
+        };
+        var qty = new Dictionary<string, decimal?>(StringComparer.Ordinal)
+        {
+            [DemandStageTimingProjector.BindingMetaKey("K1", "EDGE|B1|PA|11")] = 60m
+        };
+
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain, new[] { Demand("K1", 60m) }, new[] { Fact("K1") },
+            bindingsByDemandKey: bindings,
+            consumerLpdsByBinding: lpds,
+            edgeQtyByBinding: qty);
+
+        var ev = r.Rows.Single().EvidenceJson!;
+        ev.Should().Contain("P_1/WO:9001#S1", "多合法关联必须保留");
+        ev.Should().Contain("P_1/WO:9001#S2");
+        ev.Should().Contain("\"Qty\":60");
+        ev.Should().Contain("EDGE_SLICED_NO_QTY", "第二条关联不再携带 Qty");
+        ev.Should().NotContain("\"Qty\":120", "不得把源级量按切片重复累计");
+    }
+
+    [Fact]
+    public void 多边_无父边量时_全部null且标未提供()
     {
         var bindings = new Dictionary<string, IReadOnlyList<DemandStageChainBinding>>(StringComparer.Ordinal)
         {
@@ -176,10 +247,10 @@ public class A34BindingRefsAndDigestTests
             bindingsByDemandKey: bindings);
 
         var ev = r.Rows.Single().EvidenceJson!;
-        ev.Should().Contain("DEMAND_LEVEL_NOT_SPLIT", "两条边各分多少我们并不知道，编不出来");
         ev.Should().Contain("\"EdgeCount\":2");
         ev.Should().NotContain("\"Qty\":10", "多边时给总量会被读成逐边量，等于造假拆分");
         ev.Should().Contain("\"Qty\":null");
+        ev.Should().Contain("\"QtyScope\":\"EDGE_PARTIAL_OR_NOT_PROVIDED\"");
     }
 
     [Fact]

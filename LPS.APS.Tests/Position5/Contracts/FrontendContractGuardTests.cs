@@ -29,6 +29,13 @@ namespace LPS.APS.Tests.Position5.Contracts;
 /// | isMatched | manual-eta 行 | 未判定（withMatched 未开/探测失败） | ≠ false（未命中） |
 /// | reported | mes/status 行 | false=快照无行=未判定 | ≠「零报工」≠「未开工」 |
 /// | mesRequirementCategory | mes/status 行 | 恒 null=分类权威未建（Q-a） | 禁由工单号空值反推 |
+/// | nodeKey | bom-structure 节点 | 空串=非 OK 态绑定四键不全（不可定位） | ≠Path；不含 WorksetId（易失号，裁决§4.3）；勿以名称/物料码导航 |
+/// | mergedDemandKey | bom-structure 节点 | null=不可可靠关联（厂判定缺失/主档无码/键要素缺） | ≠零供给≠无需求；禁物料码反查父需求/厂（甲禁用）；多父边同键=共享账只计一次 |
+/// | demandFactoryBasis | bom-structure 节点 | ORDER_FALLBACK/ANCESTOR_INHERITED=继承推定（页面须标注）；NONE=无键 | ≠边自值（EDGE 才是） |
+/// | demandFactoryEdgeRaw | bom-structure 节点 | 仅 UNKNOWN_EDGE_VALUE 态非 null | 是原码回显，**非**判定厂，勿当厂用 |
+/// | parentEdgeDemandQty | bom-structure 节点 | null＝未提供（无行/该边 Qty 缺/多值冲突/JSON 非法/未回填） | **禁 0、禁结构倍率/需求净量补位、禁按边分摊**（裁决 §五/§六） |
+/// | parentEdgeConsumerLpd | bom-structure 节点 | null＝多合法消费或不可判定 | **不取首条**（裁决 §4.2）；≠父件物料码 |
+/// | parentEdgeBasis | bom-structure 节点 | null＝未回填；EDGE_REQUIRED 才有量；EDGE_NOT_PROVIDED/A34_NO_ROW/NO_MATCH/EDGE_MULTI_QTY/INVALID_JSON 分态 | 各态均≠"零需求"≠"无供给"；MULTI_QTY 显"多值未裁" |
 /// （新键入表时**必须同时登记语义行**，否则该键不得进"已落码"函。）
 /// </summary>
 public class FrontendContractGuardTests
@@ -223,6 +230,18 @@ public class FrontendContractGuardTests
         {
             Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderBomNodeDto), k));
         }
+        // P02/P03 联合裁决（12-04）§七职责⑤：后端产定位键/关联键三注记（钉语义，页面原样展示）。
+        foreach (var k in new[] { "NodeKeyBasis", "MergedDemandKeyBasis", "SupplyLedgerBasis", "ParentEdgeQtyBasis" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderBomStructureResultDto), k));
+        }
+        foreach (var k in new[] { "NodeKey", "DemandFactoryCode", "DemandFactoryId",
+                                  "DemandFactoryBasis", "DemandFactoryEdgeRaw", "MergedDemandKey",
+                                  // 层②（12-05，职责②）：A34 BindingRefs 父边回填三键
+                                  "ParentEdgeDemandQty", "ParentEdgeConsumerLpd", "ParentEdgeBasis" })
+        {
+            Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.OrderBomNodeDto), k));
+        }
         // 甘特/清单/详情（12-02 R1/R2/R3）：工序名+Stage 名/执行批两列/根订单/订单侧三字段。
         foreach (var k in new[] { "OperationName", "StageName", "RootOrderNo", "RootOrderCount" })
         {
@@ -327,5 +346,112 @@ public class FrontendContractGuardTests
         }
         // A6（11-23 承诺）：列表行键 materialType（Dapper 静默丢列=本测试存在的唯一理由）。
         Assert.NotNull(Prop(typeof(OrderListItemDto), "MaterialType"));
+    }
+
+    [Fact]
+    public void LateAndStructureWarehouse_1207_KeysPresent()
+    {
+        // 12-07 4号位件 R1/R2：晚到两键（int?，无承接行=省略≠0）＋结构节点仓两键（List<string> 恒出 []）。
+        var li = typeof(LPS.APS.Core.Dto.OrderListItemDto);
+        Assert.Equal(typeof(int?), Prop(li, "SupplyLateCount")!.PropertyType);
+        Assert.Equal(typeof(int?), Prop(li, "SupplyLateUndeterminedCount")!.PropertyType);
+        var nd = typeof(LPS.APS.Core.Dto.OrderBomNodeDto);
+        Assert.Equal(typeof(List<string>), Prop(nd, "SupplyWarehouseCodes")!.PropertyType);
+        Assert.Equal(typeof(List<string>), Prop(nd, "SupplyWarehouseNames")!.PropertyType);
+    }
+
+    [Fact]
+    public void BomDemandKeyResolver_1207_HandoverPriority()
+    {
+        // 12-07 R1（4号位件）：合并需求键的厂位＝**承接侧 PSA 需求厂优先**，归属链仅兜底。
+        var master = new Dictionary<string, int>(StringComparer.Ordinal) { ["CN"] = 2, ["BJ"] = 3, ["TJ"] = 6 };
+        var edge = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.Resolve("BJ", null, "CN", master);
+        Assert.Equal(LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BasisEdge, edge.Basis);
+
+        // ① PSA 唯一厂 CN ⇒ 键厂位=CN（HANDOVER_PSA），不再用边值 BJ（磁环实测形态）
+        var fin = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.ApplyHandoverPriority(edge, "CN", 1, master);
+        Assert.Equal(LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BasisHandoverPsa, fin.Basis);
+        Assert.Equal("CN", fin.Code);
+        Assert.Equal(2, fin.Id);
+        Assert.Equal("ORDER_9_X_2", LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BuildMergedDemandKey(9, "X", fin.Id));
+
+        // ② PSA 多厂 ⇒ null 键，不择一
+        var multi = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.ApplyHandoverPriority(edge, null, 2, master);
+        Assert.Equal(LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BasisHandoverMulti, multi.Basis);
+        Assert.Null(multi.Id);
+        Assert.Null(LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BuildMergedDemandKey(9, "X", multi.Id));
+
+        // ③ PSA 无行（count=0 由调用方短路，不进本函数）/码查无 ⇒ 保留归属链
+        var unk = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.ApplyHandoverPriority(edge, "XX", 1, master);
+        Assert.Equal(LPS.APS.BusinessRules.Services.BomDemandKeyResolver.BasisEdge, unk.Basis);
+        Assert.Equal(3, unk.Id);
+
+        // ④ 归属边值为 UNKNOWN_EDGE_VALUE 态时 EdgeRaw 透传不丢
+        var u = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.Resolve("ZZ", null, "CN", master);
+        var hu = LPS.APS.BusinessRules.Services.BomDemandKeyResolver.ApplyHandoverPriority(u, "TJ", 1, master);
+        Assert.Equal("ZZ", hu.EdgeRawCode);
+        Assert.Equal("TJ", hu.Code);
+    }
+
+    [Fact]
+    public void PeggingSupplyGroupDto_1204_ArrayKeys()
+    {
+        // 12-04 4号位 R1/R2-①：归组行**数组键**（键名逐字；空数组＝无值，缺键＝未提供——
+        // List 初始化为空集合，序列化出 []，与"缺键"两种状态前端可分）。
+        var g = typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto);
+        foreach (var key in new[] { "DemandFactoryCodes", "SupplyWarehouseCodes", "SupplyWarehouseNames" })
+        {
+            var p = Prop(g, key);
+            Assert.NotNull(p);
+            Assert.Equal(typeof(List<string>), p!.PropertyType);
+        }
+        // 单值仓码/仓名保留兼容，但语义已收紧：仅"唯一仓"时有值（多仓=null，不再 MIN 冒充）。
+        Assert.Equal(typeof(string), Prop(g, "SupplyWarehouseCode")!.PropertyType);
+    }
+
+    [Fact]
+    public void P07AndP05_1203_NullableContract()
+    {
+        // 12-03：两处**语义改为可空**（4号位 已按此接前端）——
+        //   P07 R5-b：列表不带 4 个 COUNT(DISTINCT)，键保留、值 null（真值走 supplySourceKey 下钻）；
+        //   P05 R3：withTotal=false 时不做 COUNT，total=null（不得当 0）。
+        var g = typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto);
+        foreach (var key in new[] { "MaterialCount", "DemandCount", "SalesOrderCount", "PiOrderCount" })
+        {
+            var p = Prop(g, key);
+            Assert.NotNull(p);
+            Assert.Equal(typeof(int?), p!.PropertyType);
+        }
+        // AllocationCount 是 COUNT(*)，**必须仍是非空 int**（不在 R5-b 省略之列）。
+        Assert.Equal(typeof(int), Prop(g, "AllocationCount")!.PropertyType);
+
+        var t = typeof(LPS.APS.Core.Dto.TaskListResultDto);
+        Assert.Equal(typeof(int?), Prop(t, "Total")!.PropertyType);
+
+        // 12-03 R1（4号位）：P05 清单行补**所属订单号** `orderNo`（≠ rootOrderNo，前端按此键名已落地）。
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.TaskListItemDto), "OrderNo"));
+    }
+
+    [Fact]
+    public void OrderTaskDto_P02DetailTenExtraKeys()
+    {
+        // 12-02（Owner 令"显示吧"）：订单详情生产任务列表补「大工艺/物料/工序名/执行批/人工槽」五组键。
+        // Dapper 静默丢列 = 键恒不出现，DB 预跑对映射层免疫失效 ⇒ 类型层钉死。
+        var t = typeof(LPS.APS.Core.Dto.OrderTaskDto);
+        foreach (var key in new[] { "OperationName", "StageCode", "StageName",
+                                    "MaterialCode", "MaterialName",
+                                    "ResourceCode", "ResourceName",
+                                    "ManualSlotId", "ManualSlotName", "ResourceKind",
+                                    "StageExecutionBatchKey", "StageExecutionBatchQty" })
+        {
+            Assert.NotNull(Prop(t, key));
+        }
+        // 关键路径/锁定＝非空 bool：false 是"已判定且否"，不是缺键、不是 null（页面不得按空值渲染）。
+        var cp = Prop(t, "IsCriticalPath");
+        var lk = Prop(t, "IsLocked");
+        Assert.Equal(typeof(bool), cp!.PropertyType);
+        Assert.Equal(typeof(bool), lk!.PropertyType);
+        // 资源配置三态恒有值（DEVICE / MANUAL_SLOT / NONE）——空串=SQL 没给，属实现缺口。
+        Assert.Equal(typeof(string), Prop(t, "ResourceKind")!.PropertyType);
     }
 }

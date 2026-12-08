@@ -287,17 +287,21 @@ const cases = [
   },
   {
     // 资源名称又塞回行标签（占宽度把部门挤成半截）⇒ 应转红
+    // ⚠️ 2026-12-03：设备行第三段已改显「本行任务的执行部门」⇒ 锚点跟着改
+    //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT99',
     file: GANTT,
-    from: 'label: laneLabel(identity, r.factoryName, r.productionDepartmentName),',
-    to: 'label: laneLabel(`${identity} | ${r.resourceName}`, r.factoryName, r.productionDepartmentName),'
+    from: 'label: laneLabel(identity, factory, execDeptText || null),',
+    to: 'label: laneLabel(`${identity} | ${r.resourceName}`, factory, execDeptText),'
   },
   {
     // 名称不再进悬停（行标签删了、悬停也没有 ⇒ 名称彻底看不到）⇒ 应转红
+    // ⚠️ 2026-12-03：悬停块自 P04 H3 起拆成「人工槽 / 设备名称」两分支（不再是单行三元）⇒ 锚点跟着改
+    //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT99',
     file: GANTT,
-    from: '...(lane.resourceName ? [`设备名称：${lane.resourceName}`] : []),',
-    to: ''
+    from: '                : `设备名称：${lane.resourceName}`',
+    to: '                : `设备名称：`'
   },
 
   /* ===== GT105：小时档可读性（11-05 用户截图标红：小时刻度挤成一团）=====

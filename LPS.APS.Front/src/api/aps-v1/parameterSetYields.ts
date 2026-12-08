@@ -34,7 +34,7 @@ export const PLANNING_YIELDS_PATH = ['PlanningYields'] as const
 export interface PlanningYieldItem {
   /** 物料**编码**（运行期按编码匹配） */
   MaterialId?: string
-  /** 工序（大工艺）码；空 = 物料级默认 */
+  /** 工序（阶段）码；空 = 物料级默认 */
   StageCode?: string | null
   /** 良率百分数（0 < p <= 100） */
   YieldPercent?: number

@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using LPS.APS.Core.Dto;
+using LPS.APS.Scheduling.Solvers;
+using Xunit;
+
+namespace LPS.APS.Tests.Unit;
+
+/// <summary>
+/// **0号位 v2.22 §2.1：P5 压缩/修复/最终硬校验不许再用「未扣的完整 timeline」推日期**。
+///
+/// <para>判别场景：T1 供 60、T2 供 40；业务顺序是 **B 在前、A 在后**，
+/// 但实际承接是 **A 拿走 T1 的 40、B 拿 T1 剩 20 + T2 的 20**。</para>
+///
+/// <list type="bullet">
+///   <item>旧「按业务顺序累加必要量」口径：B 前缀 40 ⇒ T1、A 前缀 80 ⇒ **T2**（错：A 的 40 全在 T1）；</item>
+///   <item>逐父 + 逐来源余额：A 扣掉 B 的 T1 20 后 T1 余 40 ⇒ **T1**；B 扣掉 A 的 T1 40 后
+///     需 T1 20 + T2 20 ⇒ **T2**（与实际承接一致）。</item>
+/// </list>
+///
+/// <para>同时钉住零回归与保守方向：逐父来源账缺失或与总量对不上时，退回旧口径，
+/// 不据此把父件算早。</para>
+/// <para>纯内存、合成夹具，不连库。</para>
+/// </summary>
+public sealed class K06P5SourceBalanceTests
+{
+    private static readonly DateTime D0 = new(2026, 12, 27, 8, 0, 0);
+    private const string Stage = "STAGE1";
+
+    /// <summary>业务顺序 B 在前、A 在后；实际承接 A 拿 T1 40，B 拿 T1 20 + T2 20。</summary>
+    private static ConstraintContext Baseline()
+    {
+        var constraints = Edges("A", "B");
+        constraints.SharedSupplyCommittedByEdge[("A", "C")] = 40m;
+        constraints.SharedSupplyCommittedByEdge[("B", "C")] = 40m;
+        constraints.SharedSupplyConsumedQty["C"] = 80m;
+        constraints.SharedSupplyConsumedBySource[("C", "LINEAGE:1")] = 60m;   // A40 + B20
+        constraints.SharedSupplyConsumedBySource[("C", "LINEAGE:2")] = 20m;   // B20
+        constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:1")] = 40m;
+        constraints.SharedSupplyCommittedByParentSource[("B", "C", "LINEAGE:1")] = 20m;
+        constraints.SharedSupplyCommittedByParentSource[("B", "C", "LINEAGE:2")] = 20m;
+        return constraints;
+    }
+
+    [Fact]
+    public void 后序A实际占T1_逐来源口径_A在T1_B在T2()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        // A：T1 60 − B 的 20 = 40 ⇒ A 的 40 在 T1 齐套。
+        Assert.True(ready.ContainsKey(("A", "C")), "A 应拿到台账下界；实际键=" + string.Join(",", ready.Keys));
+        Assert.Equal(t1, ready[("A", "C")]);
+
+        // B：T1 60 − A 的 40 = 20，再叠 T2 的 40 ⇒ B 的 40 在 T2 齐套。
+        Assert.True(ready.ContainsKey(("B", "C")), "B 应拿到台账下界；实际键=" + string.Join(",", ready.Keys));
+        Assert.Equal(t2, ready[("B", "C")]);
+    }
+
+    /// <summary>
+    /// 同一条基线，**只保留两个总量账**（旧快照/旧写入路径缺逐父来源账）⇒ 退回业务顺序前缀：
+    /// B 前缀 40 ⇒ T1、A 前缀 80 ⇒ T2。与上一条成对，证明差异来自逐父来源账。
+    /// </summary>
+    [Fact]
+    public void 缺逐父来源账_旧口径把A推到T2()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+        constraints.SharedSupplyCommittedByParentSource.Clear();
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        Assert.Equal(t1, ready[("B", "C")]);
+        Assert.Equal(t2, ready[("A", "C")]);
+    }
+
+    /// <summary>释放后序 B：B 的逐来源足迹清空，A 仍只剩自己的 T1 40（不虚增）。</summary>
+    [Fact]
+    public void 释放B后_A仍在T1_B回落到可用下界()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+
+        Assert.True(SharedSupplyLedger.TryReleaseCommittedParent(
+            request, constraints, "B", Array.Empty<FinalTaskDraft>(), out var released, out var failure), failure);
+        Assert.Equal(40m, released["C"]);
+        Assert.False(constraints.SharedSupplyCommittedByParentSource
+            .Any(kv => string.Equals(kv.Key.Parent, "B", StringComparison.Ordinal)));
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        // 账上只剩 A 的 T1 40；A 仍 T1（自己的承接不扣自身）。
+        Assert.Equal(t1, ready[("A", "C")]);
+        // B 已无承接，但 T1 的 40 仍被 A 占着 ⇒ T1 只剩 20，B 的 40 要等 T2。
+        Assert.Equal(t2, ready[("B", "C")]);
+    }
+
+    /// <summary>逐父来源账与两个总量账对不上 ⇒ 不用逐来源口径（不据此算早）。</summary>
+    [Fact]
+    public void 逐父来源账与总量对不上_退回旧口径()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+        // 抹掉 A 的一半（模拟写入点遗漏）⇒ 与总量对不上。
+        constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:1")] = 20m;
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        // 旧口径：B 前缀 40 ⇒ T1；A 前缀 80 ⇒ T2。
+        Assert.Equal(t1, ready[("B", "C")]);
+        Assert.Equal(t2, ready[("A", "C")]);
+    }
+
+    /// <summary>歧义边 ⇒ 该父件不注记（与旧口径同判：遇歧义即停，不猜）。</summary>
+    [Fact]
+    public void 多义边_该父件不注记()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+        constraints.CrossMaterialEdgeAmbiguous.Add(("A", "C"));
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        // 歧义父件一律不给台账下界（调用方按 max(子件完工)+lag 保守处理）。
+        Assert.DoesNotContain(("A", "C"), ready.Keys);
+        // 其余合法父件仍按旧口径注记（B 在前，前缀 40 ⇒ T1）。
+        Assert.Equal(t1, ready[("B", "C")]);
+    }
+
+    /// <summary>
+    /// 0号位 v2.23 §2.2：**总数全相等但来源错位**必须被拒（旧实现只比三个子件级总数会照样通过）。
+    /// 把 A/B 的 T1 明细互换后，来源总账仍是 60/20、子件总 80、逐父边 40/40 —— 只看总数完全一致，
+    /// 但 A 的边提交 40 ≠ A 的来源明细 20 ⇒ 必须退回业务顺序前缀：B 前缀 40 ⇒ T1、A 前缀 80 ⇒ T2。
+    /// </summary>
+    [Fact]
+    public void 等总错位_逐父明细与边不对应_退回前缀口径()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+        constraints.SharedSupplyCommittedByParentSource.Clear();
+        constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:1")] = 20m;   // 真实应为 40
+        constraints.SharedSupplyCommittedByParentSource[("B", "C", "LINEAGE:1")] = 40m;   // 20 + 20
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        Assert.Equal(t1, ready[("B", "C")]);
+        Assert.Equal(t2, ready[("A", "C")]);   // 退回前缀，不是逐来源口径给出的 T1
+    }
+
+    /// <summary>
+    /// 0号位 v2.23 §2.2：父件本次只合法承接 20（边总 40、另一批 U20）⇒ 按**已落批必要量**检查，
+    /// 不能被全边 40 推到 T2。供给 T1=20、T2=40。
+    /// </summary>
+    [Fact]
+    public void 部分落定20_按已提交必要量检查_T1即可_不被全边40推翻()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithSupply(20m, t1, 40m, t2);
+        var constraints = new ConstraintContext();
+        constraints.CrossMaterialEdges[("A", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "A", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+        constraints.SharedSupplyCommittedByEdge[("A", "C")] = 20m;
+        constraints.SharedSupplyConsumedQty["C"] = 20m;
+        constraints.SharedSupplyConsumedBySource[("C", "LINEAGE:1")] = 20m;
+        constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:1")] = 20m;
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        Assert.True(ready.ContainsKey(("A", "C")),
+            "应按已落批 20 给出时点；实际键=" + string.Join(",", ready.Keys));
+        Assert.Equal(t1, ready[("A", "C")]);
+    }
+
+    private static ConstraintContext Edges(params string[] parents)
+    {
+        var constraints = new ConstraintContext();
+        foreach (var parent in parents)
+        {
+            constraints.CrossMaterialEdges[(parent, "C")] = new List<ConstraintContext.CrossMaterialEdge>
+            {
+                new() { ParentKey = parent, ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+            };
+        }
+        return constraints;
+    }
+
+    /// <summary>业务顺序：C(1) → B(2) → A(3)，即 B 在 A 之前。</summary>
+    private static DomainSolveRequest RequestWithT1T2(DateTime t1, DateTime t2)
+        => RequestWithSupply(60m, t1, 40m, t2);
+
+    /// <summary>同上，两笔供给的数量可配（用于「部分落定」类判别例）。</summary>
+    private static DomainSolveRequest RequestWithSupply(decimal s1, DateTime t1, decimal s2, DateTime t2)
+        => new()
+        {
+            PlanVersionId = 1,
+            DomainKey = "DOMAIN",
+            PlanningStart = D0,
+            PlanningEnd = D0.AddDays(30),
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new()
+                {
+                    LogicalDemandKey = "C", DemandKey = "C", AllocationSequence = 1, MaterialId = 901,
+                    FactoryId = 1, StartStageCode = Stage, NetOutputQty = 100m,
+                    PlannedProcessQty = 100m, DemandSequence = 1,
+                    RequiredAvailableTime = D0.AddDays(30), QuantityAuthority = QuantityAuthorityValues.None
+                },
+                new()
+                {
+                    LogicalDemandKey = "B", DemandKey = "B", AllocationSequence = 3, MaterialId = 903,
+                    FactoryId = 1, StartStageCode = Stage, NetOutputQty = 40m,
+                    PlannedProcessQty = 40m, DemandSequence = 2,
+                    RequiredAvailableTime = D0.AddDays(30), QuantityAuthority = QuantityAuthorityValues.None
+                },
+                new()
+                {
+                    LogicalDemandKey = "A", DemandKey = "A", AllocationSequence = 2, MaterialId = 902,
+                    FactoryId = 1, StartStageCode = Stage, NetOutputQty = 40m,
+                    PlannedProcessQty = 40m, DemandSequence = 3,
+                    RequiredAvailableTime = D0.AddDays(30), QuantityAuthority = QuantityAuthorityValues.None
+                }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new()
+                {
+                    AllocationSequence = 1, DemandKey = "C", MaterialId = 901,
+                    SupplyType = "INVENTORY", SupplyKey = "T1", Quantity = s1, AvailableTime = t1
+                },
+                new()
+                {
+                    AllocationSequence = 2, DemandKey = "C", MaterialId = 901,
+                    SupplyType = "INVENTORY", SupplyKey = "T2", Quantity = s2, AvailableTime = t2
+                }
+            }
+        };
+}

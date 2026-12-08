@@ -43,6 +43,11 @@ public class DatabaseConnectionManager : IDisposable
     private readonly SemaphoreSlim _apsSemaphore;
     private readonly SemaphoreSlim _odsSemaphore;
     private readonly SemaphoreSlim _authSemaphore;
+    // 只读重查询闸门（每库一份）：限制"同时压库的重查询条数"，与连接池上限（MaxPoolSize）是两件事。
+    // 只被 QueryPooledHeavyAsync / QueryFirstOrDefaultPooledHeavyAsync 使用；轻查询不过闸。
+    private readonly SemaphoreSlim _apsReadGate;
+    private readonly SemaphoreSlim _odsReadGate;
+    private readonly SemaphoreSlim _authReadGate;
     private readonly ILogger<DatabaseConnectionManager>? _logger;
     private SqlConnection? _apsConnection;
     private SqlConnection? _odsConnection;
@@ -66,6 +71,12 @@ public class DatabaseConnectionManager : IDisposable
         _apsSemaphore = new SemaphoreSlim(1, 1);
         _odsSemaphore = new SemaphoreSlim(1, 1);
         _authSemaphore = new SemaphoreSlim(1, 1);
+
+        // 重查询闸门按库各一份（APS / ODS / Auth 是三个不同的服务器，互不该牵连）。
+        // 下限保护为 1：配置成 0 或负数时退化为"重查询串行"，绝不出现 0 槽死锁。
+        _apsReadGate = new SemaphoreSlim(Math.Max(1, _options.APS.HeavyReadConcurrency));
+        _odsReadGate = new SemaphoreSlim(Math.Max(1, _options.ODS.HeavyReadConcurrency));
+        _authReadGate = new SemaphoreSlim(Math.Max(1, _options.Auth.HeavyReadConcurrency));
     }
 
     /// <summary>
@@ -152,6 +163,20 @@ public class DatabaseConnectionManager : IDisposable
             DatabaseId.APS => (_apsSemaphore, _options.APS),
             DatabaseId.ODS => (_odsSemaphore, _options.ODS),
             DatabaseId.Auth => (_authSemaphore, _options.Auth),
+            _ => throw new ArgumentOutOfRangeException(nameof(db), db, "不支持的数据库标识")
+        };
+    }
+
+    /// <summary>
+    /// 获取指定数据库的只读重查询闸门
+    /// </summary>
+    private SemaphoreSlim GetReadGate(DatabaseId db)
+    {
+        return db switch
+        {
+            DatabaseId.APS => _apsReadGate,
+            DatabaseId.ODS => _odsReadGate,
+            DatabaseId.Auth => _authReadGate,
             _ => throw new ArgumentOutOfRangeException(nameof(db), db, "不支持的数据库标识")
         };
     }
@@ -246,6 +271,242 @@ public class DatabaseConnectionManager : IDisposable
         finally
         {
             ReleaseConnection(db);
+        }
+    }
+
+    // ===== 只读池化查询（0号位 2026-12-02 批准的最小增量；2026-12-03 落码） =====
+    // 背景：GetConnectionAsync/ReleaseConnection 是「每库一条进程级共享连接 + SemaphoreSlim(1,1)」，
+    //       全站读按**语句**串行 ⇒ 四发并发墙钟＝四发单发之和（5号位 P02 实测 13.6s / 库侧并发 4.16s）。
+    // 边界：写 / 事务 / SqlBulkCopy / 需要"同一连接从头到尾"的路径**一律不动**，继续走原方法。
+    //       本组方法只给**确定的只读查询**用；调用方逐点把 QueryAsync 换成 QueryPooledAsync 即可，
+    //       回退＝把调用点换回去，不涉及配置、不影响其它调用方。
+    // 前提：连接串的 Pooling=true / MaxPoolSize / MinPoolSize 已由 BuildConnectionString() 写入，无需另配。
+    // 禁止：①事务内不得调用（看不到本事务未提交的数据）；
+    //       ②依赖"跨调用同一会话"的语句（如先建 #temp 再在另一次调用里读）不得拆到本组方法 ——
+    //         这类 SQL 必须保持单批次执行（现有 #temp 用法均为单批次，已核对）。
+
+    /// <summary>
+    /// 只读查询（池化连接）：每次调用从 ADO.NET 连接池取一条物理连接，用完即还；
+    /// **不获取**进程级共享连接的信号量，因此不与其他读/写按语句排队。
+    /// </summary>
+    /// <param name="commandTimeout">命令超时时间（秒），null表示使用配置的默认超时</param>
+    public virtual async Task<IEnumerable<T>> QueryPooledAsync<T>(string sql, object? parameters = null, CommandType commandType = CommandType.Text, DatabaseId db = DatabaseId.APS, int? commandTimeout = null)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var (_, connOptions) = GetDbResources(db);
+        var timeout = commandTimeout ?? connOptions.CommandTimeout;
+
+        await using var connection = new SqlConnection(connOptions.BuildConnectionString());
+        await connection.OpenAsync();
+        return await connection.QueryAsync<T>(sql, parameters, commandType: commandType, commandTimeout: timeout);
+    }
+
+    /// <summary>
+    /// 只读查询（池化连接，返回单个对象）。
+    /// </summary>
+    /// <param name="commandTimeout">命令超时时间（秒），null表示使用配置的默认超时</param>
+    public virtual async Task<T?> QueryFirstOrDefaultPooledAsync<T>(string sql, object? parameters = null, CommandType commandType = CommandType.Text, DatabaseId db = DatabaseId.APS, int? commandTimeout = null)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var (_, connOptions) = GetDbResources(db);
+        var timeout = commandTimeout ?? connOptions.CommandTimeout;
+
+        await using var connection = new SqlConnection(connOptions.BuildConnectionString());
+        await connection.OpenAsync();
+        return await connection.QueryFirstOrDefaultAsync<T>(sql, parameters, commandType: commandType, commandTimeout: timeout);
+    }
+
+    /// <summary>
+    /// 只读**重查询**（池化连接 + 并发闸门）：适合扫整个 PlanVersion 的聚合类查询
+    /// （列表页、汇总、筛选条件、交付 KPI 等）。
+    ///
+    /// <para>与 <see cref="QueryPooledAsync{T}"/> 的唯一区别：先进本库的重查询闸门
+    /// （槽数 = <see cref="DatabaseConnectionOptions.HeavyReadConcurrency"/>，默认 8）。
+    /// 闸门满时在应用内排队，等的是**闸门**，不是进程级单连接；因此 4 发并发互不拖累，
+    /// 20 发并发也只会分批进库、不会把库压垮。</para>
+    /// </summary>
+    /// <param name="commandTimeout">命令超时时间（秒），null表示使用配置的默认超时</param>
+    public virtual async Task<IEnumerable<T>> QueryPooledHeavyAsync<T>(string sql, object? parameters = null, CommandType commandType = CommandType.Text, DatabaseId db = DatabaseId.APS, int? commandTimeout = null)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var (_, connOptions) = GetDbResources(db);
+        var timeout = commandTimeout ?? connOptions.CommandTimeout;
+        var gate = GetReadGate(db);
+
+        await gate.WaitAsync();
+        try
+        {
+            await using var connection = new SqlConnection(connOptions.BuildConnectionString());
+            await connection.OpenAsync();
+            return await connection.QueryAsync<T>(sql, parameters, commandType: commandType, commandTimeout: timeout);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 只读**重查询**（池化连接 + 并发闸门，返回单个对象）。
+    /// 适用同 <see cref="QueryPooledHeavyAsync{T}"/>（如 summary / facets 这类整体聚合）。
+    /// </summary>
+    /// <param name="commandTimeout">命令超时时间（秒），null表示使用配置的默认超时</param>
+    public virtual async Task<T?> QueryFirstOrDefaultPooledHeavyAsync<T>(string sql, object? parameters = null, CommandType commandType = CommandType.Text, DatabaseId db = DatabaseId.APS, int? commandTimeout = null)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var (_, connOptions) = GetDbResources(db);
+        var timeout = commandTimeout ?? connOptions.CommandTimeout;
+        var gate = GetReadGate(db);
+
+        await gate.WaitAsync();
+        try
+        {
+            await using var connection = new SqlConnection(connOptions.BuildConnectionString());
+            await connection.OpenAsync();
+            return await connection.QueryFirstOrDefaultAsync<T>(sql, parameters, commandType: commandType, commandTimeout: timeout);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 打开一条**只读池化连接**，供调用方在同一条连接上执行多条语句。
+    ///
+    /// <para><b>⚠ 本方法不过重查询闸门</b>：只适合确定的**轻查询**。若这组语句里有扫整个 PlanVersion 的聚合
+    /// （典型：页查询 + <c>COUNT(*)</c>），必须改用 <see cref="OpenPooledHeavyConnectionAsync"/>，
+    /// 否则这组重查询会绕开 `HeavyReadConcurrency` 槽数限制（5号位 2026-12-03 指出）。</para>
+    ///
+    /// <para>用途之二：同一页面的多条查询需要落在**同一数据时点**时，由调用方在这条连接上开一个短
+    /// <c>SNAPSHOT</c> 事务包住这组语句，避免两次查询跨过一次提交（同 PV ≠ 同提交点）。</para>
+    ///
+    /// <para>调用方负责 Dispose（<c>await using</c>）。该连接不占用进程级写信号量。</para>
+    /// <para>禁止：事务内调用（应继续使用传入的 <c>conn/tx</c>）。</para>
+    /// </summary>
+    public Task<SqlConnection> OpenPooledConnectionAsync(DatabaseId db = DatabaseId.APS)
+        => OpenPooledConnectionCoreAsync(db);
+
+    /// <summary>
+    /// 打开一条**只读池化连接并占用本库的重查询闸门**（多语句重查询专用）。
+    ///
+    /// <para>返回 <see cref="HeavyPooledConnectionLease"/>：**Dispose 时先归还连接、再释放闸门**
+    /// （幂等，重复 Dispose 不会多释放）。调用方必须 Dispose，否则闸门槽位泄漏、
+    /// 后续重查询会被永久拖慢。</para>
+    ///
+    /// <para>典型用法（列表页两条语句落在同一数据时点）：</para>
+    /// <code>
+    /// await using var lease = await cm.OpenPooledHeavyConnectionAsync();
+    /// var conn = lease.Connection;
+    /// using var tx = conn.BeginTransaction(IsolationLevel.Snapshot);
+    /// var rows  = conn.Query&lt;T&gt;(listSql, p, tx);
+    /// var total = conn.QueryFirstOrDefault&lt;int&gt;(countSql, p, tx);
+    /// tx.Commit();
+    /// </code>
+    /// <para>若调用方中途异常，<c>await using</c> 仍会释放闸门。</para>
+    /// </summary>
+    public async Task<HeavyPooledConnectionLease> OpenPooledHeavyConnectionAsync(DatabaseId db = DatabaseId.APS)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var gate = GetReadGate(db);
+        await gate.WaitAsync();
+        SqlConnection? connection = null;
+        try
+        {
+            connection = await OpenPooledConnectionCoreAsync(db);
+            return new HeavyPooledConnectionLease(connection, gate);
+        }
+        catch
+        {
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+            }
+            gate.Release();
+            throw;
+        }
+    }
+
+    private async Task<SqlConnection> OpenPooledConnectionCoreAsync(DatabaseId db)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(DatabaseConnectionManager));
+        }
+
+        var (_, connOptions) = GetDbResources(db);
+        var connection = new SqlConnection(connOptions.BuildConnectionString());
+        try
+        {
+            await connection.OpenAsync();
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 「带闸门的只读池化连接」租约：Dispose 时归还连接并释放重查询闸门（幂等）。
+    /// </summary>
+    public sealed class HeavyPooledConnectionLease : IAsyncDisposable, IDisposable
+    {
+        private readonly SemaphoreSlim _gate;
+        private int _released;
+
+        /// <summary>
+        /// 由 <see cref="OpenPooledHeavyConnectionAsync"/> 构造；**调用方不要自行 new**
+        /// （否则闸门与连接的所有权会与管理器脱钩）。
+        /// </summary>
+        public HeavyPooledConnectionLease(SqlConnection connection, SemaphoreSlim gate)
+        {
+            Connection = connection ?? throw new ArgumentNullException(nameof(connection));
+            _gate = gate ?? throw new ArgumentNullException(nameof(gate));
+        }
+
+        /// <summary>本租约持有的连接；只在 Dispose 之前有效。</summary>
+        public SqlConnection Connection { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Connection.DisposeAsync();
+            ReleaseGateOnce();
+        }
+
+        public void Dispose()
+        {
+            Connection.Dispose();
+            ReleaseGateOnce();
+        }
+
+        private void ReleaseGateOnce()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                _gate.Release();
+            }
         }
     }
 
@@ -904,6 +1165,9 @@ OUTPUT INSERTED.Id, src.__i;";
             _apsSemaphore?.Dispose();
             _odsSemaphore?.Dispose();
             _authSemaphore?.Dispose();
+            _apsReadGate?.Dispose();
+            _odsReadGate?.Dispose();
+            _authReadGate?.Dispose();
             _disposed = true;
         }
     }

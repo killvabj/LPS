@@ -202,7 +202,8 @@ public class CrossMaterialTimingConstraintTests
         var request = Build(
             new[]
             {
-                D("child", 1, 1, new DateTime(2026, 9, 3), 1),
+                // 子件产出 2：两个父件各需 1，供给守恒（v2.19 不允许 1 件被两家重复消费）。
+                D("child", 1, 1, new DateTime(2026, 9, 3), 1, qty: 2m),
                 D("parent1", 2, 2, new DateTime(2026, 9, 6), 2),
                 D("parent2", 3, 3, new DateTime(2026, 9, 6), 3),
             },
@@ -318,6 +319,7 @@ public class CrossMaterialTimingConstraintTests
         public DateTime RequiredAvailableTime;
         public int DemandSequence;
         public DateTime? MaterialAvailableTime; // 静态到货（null = 无静态约束）
+        public decimal Qty = 1m;                // 本需求净量（v2.19：共享供给必须守恒）
     }
 
     private sealed class LinkSpec
@@ -328,7 +330,7 @@ public class CrossMaterialTimingConstraintTests
 
     private static DemandSpec D(
         string key, int materialId, long allocSeq, DateTime requiredTime, int demandSeq,
-        DateTime? materialAvailableTime = null)
+        DateTime? materialAvailableTime = null, decimal qty = 1m)
         => new DemandSpec
         {
             Key = key,
@@ -336,7 +338,8 @@ public class CrossMaterialTimingConstraintTests
             AllocationSequence = allocSeq,
             RequiredAvailableTime = requiredTime,
             DemandSequence = demandSeq,
-            MaterialAvailableTime = materialAvailableTime
+            MaterialAvailableTime = materialAvailableTime,
+            Qty = qty
         };
 
     private static LinkSpec L(string parentKey, string childKey)
@@ -373,8 +376,8 @@ public class CrossMaterialTimingConstraintTests
             MaterialId = d.MaterialId,
             FactoryId = 1,
             StartStageCode = stage,
-            NetOutputQty = 1m,
-            PlannedProcessQty = 1m,
+            NetOutputQty = d.Qty,
+            PlannedProcessQty = d.Qty,
             RequiredAvailableTime = d.RequiredAvailableTime,
             DemandSequence = d.DemandSequence
         }).ToList();

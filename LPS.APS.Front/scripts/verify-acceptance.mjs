@@ -126,6 +126,9 @@
  *  - P09 选单池「老单档隐藏」段：GROUP=ctp-pool-scope node scripts/verify-acceptance.mjs（CP01-CP03 静态，不登录；2026-11-27）
  *  - 候选版本页「显式空态 + 可读原因」段：GROUP=candidate-failed-empty node scripts/verify-acceptance.mjs
  *    （CF01-CF08 静态，不登录；2026-11-27，依据 3号位 11-26 回执 BL2 裁乙）
+ *  - 候选版本页 **BL5 接入**段：GROUP=candidate-bl5 node scripts/verify-acceptance.mjs
+ *    （CB01-CB11 静态，不登录；2026-12-03，依据 3号位 11-29 回执 BL5 裁甲＋落码规格；
+ *      前端接入归属 4号位）
  *  - ManualETA 精简段：GROUP=me-eta node scripts/verify-acceptance.mjs（ME01-ME02 静态，顶部使用说明已撤）
  *  - 资源日历段：GROUP=r-resource-calendar node scripts/verify-acceptance.mjs
  *  - Domain 段：GROUP=d-domain node scripts/verify-acceptance.mjs
@@ -231,6 +234,83 @@
  *     **不得**混「供给类型」那套七码（借错域 ⇒ 2号位 落冻结五值后，下拉选任何一项都静默 0 行）。
  *   · 判据只切**词典本体**（`export const SUPPLY_DOCUMENT_TYPE_LABELS` → 第一个收尾 `}`）
  *     ⇒ 文件头注释里提到的码不参与判断（否则注释一改就假红）。
+ *
+ * 2026-12-01（依据用户 2026-12-01 给的读面筛选要求表 F1～F5）：
+ *   · 新增 **PT29**：「需求工厂 / 供给工厂」两处**由手填框改成下拉**，显示**代码＋名称**
+ *     （`BJ（北京工厂）`）；候选取不到时回落手填框 ⇒ 判据要求下拉与回落两条分支都在。
+ *   · 新增 **PT30**：选了采购类来源单据类型（采购订单 / 在途）⇒ 页面出现
+ *     「来源单据号请填采购单号（PO 号）」提示（F5 与 F4 联动）。
+ *   · 配套：`scripts/selfverify-pegging-1113.mjs` 已加 PT29/PT30 反向破坏变异；
+ *     `scripts/check-pegging-1113.mjs` 已加 ⑳a/⑳b/⑳c 三条实看断言。
+ *
+ * 2026-12-01（依据**用户 2026-12-01 拍板「筛选区只要这几项」** ＋ 4号位致5号位 v1.3 函 R15～R20）：
+ *   · **PT09 反转**：页面上的「供给来源」卡片块**已撤除**（连同承诺状态/订单号/供给工厂三个筛选控件）
+ *     ⇒ 判据从「卡片可点」改成「**代码里不得再有这些入口**」。
+ *     ⚠️ 负向判据先剥 JS 注释与 HTML 注释（`ptTpl`）——文件头变更日志里就写着
+ *       「撤掉『供给来源』卡片区」这句 ⇒ 不剥必假红。
+ *   · **PT27 反转**：旧口径「不摆仓库筛选（后端无谓词）」**作废**（用户要摆）⇒ 改成
+ *     「走真实仓库字典 + 选中后写明**暂未生效** + 不假称筛过」。
+ *     依据 dev 实测：`supplyWarehouseCode=970108` 时 count total 767,999 → 767,999（被忽略）。
+ *   · **PT29 反转**：工厂下拉**只留一个**（绑 `demandFactoryCode`），旧口径「需求/供给两个独立下拉」作废。
+ *   · **PT19 改写**：字段名仍由 placeholder 自带（无 label 行、无订单 ID 输入框），
+ *     但**占位文字换成 F1～F5 五项**（物料编码或品名／工厂／仓库／全部来源单据类型／来源单据号）。
+ *   · **PT09 判据收窄**：负向锚点改用**卡片块标记**（`class="source-card"`）与点击句柄
+ *     （`store.toggleSupplyType(`）—— 「供给来源」这四个字是**表格列名**（三张表都有），
+ *     用字面量判会误红。
+ *   · **PT31 新增**：筛选条 `.filter-item` **恰好 5 个**，且五个绑定各就各位、物料可手输。
+ *   · 配套：`scripts/selfverify-pegging-1113.mjs` 的 PT09/PT27/PT29 变异锚点已同步；
+ *     `scripts/check-pegging-1113.mjs` 已删 ③⑦⑦b⑦c、⑳a/⑳b 改为单工厂下拉。
+ *
+ * 2026-12-01（依据**用户 2026-12-01 给的展开行示例** ＋ 稿 v0.2 §4 P07 第 228～239 行）：
+ *   · **PT33 改写**：展开行从「四列小表」改成「来源摘要 ＋ 逐笔分配」⇒ 判据改成
+ *     store 必须给编号（`seq` / `demandSeq` / `demandFirst`）＋ 后端缺位一律写
+ *     「未提供（后端未给…）」并注明原因。
+ *   · **PT33b 新增**：顶层订单只给真实单号（根订单号 → MTS 指令号），**不许回落到内部订单 ID**
+ *     （判据框在 `rootOrderText` 函数体内；页面别处用 `rootOrderId` 走「独立详情」是合法的）。
+ *   · **PT33c 新增**：「未承接的需求（分配量 0）」那条占位**不是一笔分配** ⇒ 不得挂 `.chain-alloc`
+ *     （挂着会让任何按 `.chain-alloc` 数笔数的读法把它算成第 N 笔）。
+ *   · 配套：`scripts/selfverify-pegging-1113.mjs` 加 PT33/PT33b/PT33c 三条变异；
+ *     `scripts/check-pegging-1113.mjs` ⑲ 改读 `.chain-src` / `.chain-alloc`。
+ *
+ * 2026-12-01（依据 0号位 2026-12-01《致4和5号位：BOM/Demand逐层树现状审核与最小核证回执 v1.0》
+ *   §二 4号位 第 1 条、第 2 条）：**新增两条「锁现状」判据，本轮前端业务代码零改动**。
+ *   · **OD33g 新增**：树位**不渲染任何 Task 树结构**（模板里不许有 `ElTree`/`el-tree`、
+ *     不许有 `nodeRows`/`edgeRows` 节点表，`.nodes`/`.edges` 引用**≤1 处**，仅 `hasTreeNodes`
+ *     左栏收窄判定）⇒ 防后续有人把 Task 承接图悄悄接回成「树」。
+ *   · **OD33h 新增**：四个证据层在**模板**里各有名（「BOM / Demand 逐层树」「需求数量账」
+ *     「制造净量账（Q / S / U）」「Stage 表（只到阶段）」）⇒ 读**剥掉 HTML 注释**的模板
+ *     （不会被文件头注释顶掉）；Stage 表的「工艺链来源」列仍由 OD36d 单独锁，不重复。
+ *   · 配套：`scripts/selfverify-order-tree-1129.mjs` 加 OD33g / OD33h 两条**反向破坏**变异。
+ *
+ * 2026-12-02（依据**用户 2026-12-02 指令**「订单详情中把这块儿(BOM / Demand 逐层树)先去掉吧。
+ *   现在没有数据，所以先去掉吧。」）：**OD33f / OD33h 两条判据改判**（本轮前端业务代码改动在
+ *   `views/Aps/components/OrderTreePanel.vue`，本组判据同步跟着改，否则探针假红）：
+ *   · **OD33f 改判**：原判据（0号位 2026-12-01 §二 4号位 第 1 条「维持准确空态」）要求那一栏
+ *     **保留并显「未提供」** ⇒ 用户指令撤除 ⇒ 改判「**该栏已撤除**」（读剥掉 HTML 注释的模板，
+ *     否则文件头变更日志里写着这一节的名字 ⇒ 假绿，坑 #4）；
+ *     实质禁令「不许拿 Task 承接图冒充层级」**继续锁**（反向断言）。
+ *   · **OD33h 改判**：四个证据层里，**BOM结构层**改由独立分栏 `OrderBomStructurePanel.vue`
+ *     （标题「BOM结构树（当前计划版本采用）」）承担 ⇒ 判据改为「BOM结构树分栏 ＋ 需求数量账 ＋
+ *     制造净量账（Q / S / U） ＋ Stage 表（只到阶段）」各有名。
+ *   · **OD33g 不变**（判据仍成立；`nodes`/`edges` 引用处数由 1 变 0，仍 ≤1）。
+ *   · 配套：`scripts/selfverify-order-tree-1129.mjs` 的 **OD33f 变异锚点重锚**
+ *     （原锚「不拿任务承接图替代」随那一节一起撤了 ⇒ 必须改锚成「把那一节接回去」）。
+ *
+ * 2026-12-01（依据 5号位 2026-12-01《复函4号位：P07 五项回执》＋ 本轮两处真缺陷修复）：
+ *   · 新增 **PT38**：展开事件必须用 `expand-change`（Element Plus 2.9 的表**没有** `row-expand`
+ *     ⇒ 原先写 `@row-expand` 是**死绑定** ⇒ 点了展开箭头明细永远不取数，页面停在「展开后显示…」）。
+ *     判据含负向项「代码里不得再有 `@row-expand`」（**剥注释后**判，否则文件头说明会顶成假红）。
+ *   · 新增 **PT39**：需求「已承接 / 缺口」**两阶段出数**（阶段一先落链条、数字位显「正在补齐订单口径」；
+ *     阶段二订单口径回来后回填真数字）⇒ 判据锁两个阶段调用与两级 pending 标记。
+ *   · 新增 **PT40**：需求「需」取**行内聚合真值**（同一需求在多笔分配上重复 ⇒ 取组内 max），
+ *     **不许写死 0**（0 是假数）。
+ *   · 新增 **PT41**：订单口径**取不全**（截断/失败）的需求**不落**「已承接 / 缺口」数字。
+ *   · **PT32 判据改写（存在性 ⇒ 全量否定）**：原判据 `/needBy: null,/` 只要求**存在**一处 null
+ *     ⇒ 本轮给需求节点加 `scopePending` 后 `needBy: null,` 从 1 处变 3 处 ⇒ 变异打不红（假绿）。
+ *     改成「**代码里不许出现任何 `needBy: <非 null>` / `late: <非 null>` 的赋值**」
+ *     （接口签名 `needBy: string | null` 先剔除）⇒ 命中与否不再受别处还有没有 null 影响。
+ *   · 配套：`scripts/selfverify-pegging-1113.mjs` 加 PT38×2 / PT39×2 / PT40 / PT41 六条**反向破坏**变异；
+ *     `scripts/check-pegging-1113.mjs` 加 **⑲c**（订单口径补齐后「已承接 / 缺口」落成真数字）。
  */
 
 import { readFileSync, existsSync } from 'node:fs'
@@ -243,7 +323,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 
 const API_BASE = process.env.API_BASE || 'https://localhost:7044'
-const GROUP = process.env.GROUP || 'all' // all | interfaces | rbac-negate | current-user | static | business-rules | j-10a | m-10a1 | v14-additions | parameter-set-drafts | o-opm | r-resource-calendar | d-domain | domain-permission | a-ctp-domainkey | me-eta | t-tsrc | dp-freeze | dplive | e-freeze | explanation-factory | setup | setup-unc | setup-unc-live | pwc | menu | overview | candidate | run | gantt | pi | pi-static | order | order-static | rules | version-rows | governance-delete | reason-code | icons | publish-concept | delivery | parameter-maintenance
+const GROUP = process.env.GROUP || 'all' // all | interfaces | rbac-negate | current-user | static | business-rules | j-10a | m-10a1 | v14-additions | parameter-set-drafts | o-opm | r-resource-calendar | d-domain | domain-permission | a-ctp-domainkey | me-eta | t-tsrc | dp-freeze | dplive | e-freeze | explanation-factory | setup | setup-unc | setup-unc-live | pwc | menu | overview | candidate | run | gantt | pi | pi-static | order | order-static | rules | version-rows | governance-delete | reason-code | icons | publish-concept | delivery | parameter-maintenance | candidate-failed-empty | candidate-bl5
 // ⚠️ 本脚本**保留 admin**：验收范围含 rbac-users/roles、/aps/domain 等仅 admin 可达的部分（3号位 2026-11-19 回执 §3.2 过渡期乙：dev 与生产共用 APS_Auth，admin 登录会顶掉生产会话）
 const ADMIN_CODE = 'admin'
 const ADMIN_PWD = 'Admin@123456'
@@ -9226,7 +9306,7 @@ async function verifySetupPages() {
     st05Hits.length === 0 ? `已扫 ${st05Files.length} 文件全清零` : `残留：${st05Hits.join(', ')}`
   )
 
-  // composable 必须真的打了三个 lookup 端点，且大工艺由 stageCode 派生
+  // composable 必须真的打了三个 lookup 端点，且阶段由 stageCode 派生
   const mdSrc = readSrc('views/Aps/composables/useSetupMasterData.ts')
   const st05Endpoints =
     mdSrc.includes("'/api/governance/lookups/departments'") === false &&
@@ -9235,7 +9315,7 @@ async function verifySetupPages() {
     mdSrc.includes('materialLookupApi.listActiveMaterials()')
   const st05StageDerived = /stageCode[\s\S]{0,200}seen\.add|seen\.add\(code\)/.test(mdSrc)
   assert(
-    'ST05 静态：useSetupMasterData 走 department/resource/material 三个 lookup，大工艺由 stageCode 派生',
+    'ST05 静态：useSetupMasterData 走 department/resource/material 三个 lookup，阶段由 stageCode 派生',
     st05Endpoints && st05StageDerived,
     `endpoints=${st05Endpoints} stageDerived=${st05StageDerived}`
   )
@@ -9280,11 +9360,11 @@ async function verifySetupPages() {
     st06ThreeTierHint ? 'tooltip 三行齐全' : 'tooltip 缺失或三层说不全'
   )
 
-  /* -------- ST07 静态：部门/大工艺筛选不得列「必然 0 条」的选项（10-15 4号位）--------
+  /* -------- ST07 静态：部门/阶段筛选不得列「必然 0 条」的选项（10-15 4号位）--------
    *  依据：用户 10-15 指令「页面中不要有假数据……一定要保证能前后端联调成功，用户能用」
    *  - 原写法：两个下拉列 lookups 的全量主数据，用户选一个当前版本没有规则的部门 → 列表必然 0 条
    *  - 现写法：选项 = 当前版本规则里真实出现过的 departmentCode / stageCode（数据仍是后端返回的真规则）
-   *  - 补部门→大工艺级联 + 换版本清空，避免留下必然 0 条的组合
+   *  - 补部门→阶段级联 + 换版本清空，避免留下必然 0 条的组合
    *  - 反向探针自证可失败：改回 masterData.departments / 去掉 watch 级联 → 转红
    */
   const st07Pages = [
@@ -9300,7 +9380,7 @@ async function verifySetupPages() {
         src
       )
     assert(
-      `ST07a 静态：${pageName} 部门/大工艺选项取自当前版本真实规则，不再列 lookups 全量主数据`,
+      `ST07a 静态：${pageName} 部门/阶段选项取自当前版本真实规则，不再列 lookups 全量主数据`,
       optsDerived,
       optsDerived ? '两个选项均已按规则实有值收窄' : '选项仍取全量主数据，会列出必然 0 条的项'
     )
@@ -9319,7 +9399,7 @@ async function verifySetupPages() {
       /watch\(filterDepartment[\s\S]{0,400}stageOptions\.value\.some/.test(src) &&
       /watch\(selectedRuleSetVersionId[\s\S]{0,300}filterDepartment\.value = ''/.test(src)
     assert(
-      `ST07c 静态：${pageName} 部门→大工艺级联收窄 + 换规则集版本清空两个筛选`,
+      `ST07c 静态：${pageName} 部门→阶段级联收窄 + 换规则集版本清空两个筛选`,
       hasCascade,
       hasCascade ? '两条 watch 齐全' : '缺级联或换版本未清空，会留下必然 0 条的组合'
     )
@@ -9387,7 +9467,7 @@ async function verifySetupPages() {
    *  解法：
    *   ST10d 远程搜索（api 层 search* 三个方法一直存在却从未被调用）
    *   ST10a/b 设备下拉改由 eligibility.resources 驱动（该集合不限 200、已按 Department Scope 过滤）
-   *   ST10e 大工艺由所选部门自动带出（部门→大工艺 1:1）
+   *   ST10e 阶段由所选部门自动带出（部门→阶段 1:1）
    *   ST10f §19.2「一台或多台设备」：create 多选 + **串行**提交（并发会丢规则）
    *  反向探针：把 resourceOptions 改回 masterData.resources / 把 for 改成 Promise.all / 去掉 remote → 转红
    */
@@ -9465,7 +9545,7 @@ async function verifySetupPages() {
       : '有下拉未接远程搜索（TOP 200 之外的项选不到）'
   )
 
-  // ST10e：大工艺由所选部门自动带出
+  // ST10e：阶段由所选部门自动带出
   const st10e =
     /watch\(\s*\(\) => form\.departmentCode[\s\S]{0,300}masterData\.stageOfDepartment\(code\)[\s\S]{0,200}form\.stageCode = stage/.test(
       exactDialogSrc
@@ -9474,9 +9554,9 @@ async function verifySetupPages() {
       defaultDialogSrc
     )
   assert(
-    'ST10e 静态：大工艺由所选部门自动带出（部门→大工艺 1:1，仍可手动改）',
+    'ST10e 静态：阶段由所选部门自动带出（部门→阶段 1:1，仍可手动改）',
     st10e,
-    st10e ? '两个 Dialog 均有 stageOfDepartment 联动' : '有 Dialog 未做部门→大工艺联动'
+    st10e ? '两个 Dialog 均有 stageOfDepartment 联动' : '有 Dialog 未做部门→阶段联动'
   )
 
   // ST10f：create 多选 + 串行提交（并发必丢规则：后端 create 是读改写 ContentSnapshotJson）
@@ -9616,7 +9696,7 @@ async function verifySetupPages() {
  * 三个坑（都在探针里锁死）：
  *   1. departmentId/resourceId/materialId 是**内部主键 Id**，不是 Code。
  *      发 Code 后端绑不上 ⇒ 筛选**静默失效**（不报错，返回全量）。
- *   2. 后端**没有 stageCode 形参** ⇒ 大工艺只能作为输出维度展示，不能当筛参。
+ *   2. 后端**没有 stageCode 形参** ⇒ 阶段只能作为输出维度展示，不能当筛参。
  *   3. 输出行**没有** fromMaterialCode/toMaterialCode/lastOccurrence ⇒
  *      「去补明确产品转换」拿不到前产品 ⇒ 出口降级为只补 DEFAULT
  *      （SetupRuleExactInput 必须同时给前/后产品主键，缺任一即 422）。
@@ -9717,9 +9797,9 @@ function verifySetupUncoveredStatic() {
     `bind=${unc05Bind} opt.id×${unc05OptIdCount} opt.value×${unc05OptValueCount}`
   )
 
-  // SET-UNC06：没有大工艺筛参（后端无 stageCode 形参），但列表保留大工艺列
+  // SET-UNC06：没有阶段筛参（后端无 stageCode 形参），但列表保留阶段列
   assert(
-    'SET-UNC06 静态：页面无大工艺筛选控件（后端无 stageCode 形参），列表仍展示大工艺列',
+    'SET-UNC06 静态：页面无阶段筛选控件（后端无 stageCode 形参），列表仍展示阶段列',
     !/queryForm\.stageCode/.test(viewSrc) && /prop="stageCode"/.test(viewSrc),
     `filter=${!/queryForm\.stageCode/.test(viewSrc)} column=${/prop="stageCode"/.test(viewSrc)}`
   )
@@ -9772,13 +9852,13 @@ function verifySetupUncoveredStatic() {
   )
 
   /* SET-UNC10（2026-10-28 用户要求；10-29 扩口径）：撤除顶部 KPI 条。
-   * 四张卡（未覆盖转换对 / 涉及部门 / 涉及大工艺 / 兜底换型时间）占掉首屏高度，
+   * 四张卡（未覆盖转换对 / 涉及部门 / 涉及阶段 / 兜底换型时间）占掉首屏高度，
    * 且「未覆盖转换对」与分页器「共 N 条」重复 ⇒ 用户要求整块去掉。
    * 10-29：后端分页对象自带 2 个 KPI 计数，用户口径「只取 total，其余不展示」⇒ 一并锁死。
    * 反向锁：KPI 条加回来、前端 distinct 分组 getter 复活、后端 KPI 被渲染出来 → 红。 */
   const unc10 =
     !/kpi-row|kpi-card|kpi-value|kpi-label/.test(viewSrc) &&
-    !/涉及部门|涉及大工艺|兜底换型时间|未覆盖转换对/.test(viewSrc) &&
+    !/涉及部门|涉及阶段|兜底换型时间|未覆盖转换对/.test(viewSrc) &&
     !/statsByDepartment|statsByStage/.test(storeSrc) &&
     !/departmentCount|stageCount/.test(viewSrc) &&
     !/departmentCount|stageCount/.test(storeSrc) &&
@@ -9787,7 +9867,7 @@ function verifySetupUncoveredStatic() {
   assert(
     'SET-UNC10 静态：顶部 KPI 条已撤除（页面无 kpi-* 节点与四卡文案；store 不产出前端 distinct 分组、不落后端 KPI 计数；total 取后端分页值而非 stats.length）',
     unc10,
-    `kpi=${/kpi-row|kpi-card|kpi-value|kpi-label/.test(viewSrc)} 文案=${/涉及部门|涉及大工艺|兜底换型时间|未覆盖转换对/.test(viewSrc)} getter=${/statsByDepartment|statsByStage/.test(storeSrc)} 后端KPI=${/departmentCount|stageCount/.test(viewSrc) || /departmentCount|stageCount/.test(storeSrc)} total=${/const\s+total\s*=\s*ref/.test(storeSrc)}`
+    `kpi=${/kpi-row|kpi-card|kpi-value|kpi-label/.test(viewSrc)} 文案=${/涉及部门|涉及阶段|兜底换型时间|未覆盖转换对/.test(viewSrc)} getter=${/statsByDepartment|statsByStage/.test(storeSrc)} 后端KPI=${/departmentCount|stageCount/.test(viewSrc) || /departmentCount|stageCount/.test(storeSrc)} total=${/const\s+total\s*=\s*ref/.test(storeSrc)}`
   )
 
   // SET-UNC11：规则集版本列 —— 用 #11 映射成「编码 / 版本号」，**不直出内部 Id**
@@ -10089,7 +10169,7 @@ async function verifySetupUncoveredLive(token) {
   const r2 = await call('GET', `${base}?runId=${dataRunId}&stageCode=__NO_SUCH_STAGE__`, { token })
   const rows2 = Array.isArray(r2.json?.data) ? r2.json.data : []
   assert(
-    'SET-UNCL03 动态：后端不认识 stageCode 形参 ⇒ 静默忽略（返全量、不报错）⇒ 前端不得用大工艺做筛参',
+    'SET-UNCL03 动态：后端不认识 stageCode 形参 ⇒ 静默忽略（返全量、不报错）⇒ 前端不得用阶段做筛参',
     r2.ok && rows2.length === arrData.length,
     `rows=${rows2.length} vs 全量=${arrData.length} code=${r2.code}`
   )
@@ -16232,6 +16312,9 @@ function verifyGantt() {
   //   5号位 2026-11-06 裁决改时间序（人工/设备按计划开始穿插）⇒ 置顶会与任务流错位。
   //   现口径：设备行 + 人工行合并后，按各自第一条任务在 data.tasks 里的下标排序；
   //   设备行仍只列已加载任务里出现过的资源（不铺全量空行）。
+  //   ⚠️ 2026-12-03：泳道集合与首现序的取数由 `data.tasks`（未过滤）改 `filteredTasks`
+  //     （命中「只看延期 / 工序 / 生产部门 / 关键词」）⇒ 与其余六档口径一致
+  //     （此前开「只看延期」时按资源仍铺满全部设备空行）。
   //   ⚠️ 只允许排**显示行序**；任务流本身不得本地重排（游标必须与后端同尺）。
   const gt66ResIdx = ganttCode.indexOf("groupBy.value === 'resource'")
   const gt66ResEnd =
@@ -16240,7 +16323,9 @@ function verifyGantt() {
     gt66ResIdx >= 0 && gt66ResEnd > gt66ResIdx ? ganttCode.slice(gt66ResIdx, gt66ResEnd + 220) : ''
   const gt66FirstSeen =
     /const firstSeenOrder = new Map<string, number>\(\)/.test(gt66ResourceBranch) &&
-    /data\.tasks\.forEach\(\(t: GanttTaskDto, i: number\) => \{/.test(gt66ResourceBranch) &&
+    /filteredTasks\.value\.forEach\(\(t: GanttTaskDto, i: number\) => \{/.test(
+      gt66ResourceBranch
+    ) &&
     /firstSeenOrder\.set\(id, i\)/.test(gt66ResourceBranch) &&
     /return \[\.\.\.rows, \.\.\.laborRows\]\.sort\(/.test(gt66ResourceBranch) &&
     !/rows\.unshift\(\.\.\.laborRows\)/.test(gt66ResourceBranch)
@@ -16250,15 +16335,21 @@ function verifyGantt() {
     /data\.resources\s*\.filter\(\(r\) => loadedResourceIds\.has\(r\.resourceId\)\)\s*\.map\(/.test(
       gt66ResourceBranch
     )
+  // ⚠️ 2026-12-03：泳道集合必须取**筛选后**的任务（`filteredTasks`），不能取未过滤的 `data.tasks`
+  //   ⇒ 否则「按资源」与其余六档在同一个筛选器下表现不一致（判红点）。
+  const gt66FilterAligned =
+    /for \(const t of filteredTasks\.value\)/.test(gt66ResourceBranch) &&
+    !/for \(const t of data\.tasks\)/.test(gt66ResourceBranch) &&
+    !/data\.tasks\.forEach\(/.test(gt66ResourceBranch)
   const gt66OnlyDisplaySort =
     gt66LoadedOnly &&
     !/\[\s*\.\.\.data\.resources\s*\]\.sort\(/.test(gt66ResourceBranch) &&
     !/data\.resources\s*\n?\s*\.filter\([^)]*\)\s*\.sort\(/.test(gt66ResourceBranch) &&
     (gt66ResourceBranch.match(/\.sort\(/g) ?? []).length === 1
   assert(
-    'GT66 静态：泳道行按任务流首现序（人工不再置顶）、设备泳道只列已加载任务里的资源',
-    gt66FirstSeen && gt66OnlyDisplaySort,
-    `首现序=${gt66FirstSeen} 只列已加载=${gt66LoadedOnly} 仅显示层排序=${gt66OnlyDisplaySort} sort数=${
+    'GT66 静态：泳道行按任务流首现序（人工不再置顶）、设备泳道只列已加载且命中筛选的资源',
+    gt66FirstSeen && gt66OnlyDisplaySort && gt66FilterAligned,
+    `首现序=${gt66FirstSeen} 只列已加载=${gt66LoadedOnly} 筛选口径=${gt66FilterAligned} 仅显示层排序=${gt66OnlyDisplaySort} sort数=${
       (gt66ResourceBranch.match(/\.sort\(/g) ?? []).length
     } 资源分支长度=${gt66ResourceBranch.length}`
   )
@@ -16872,9 +16963,9 @@ function verifyGantt() {
   // ---- GT128：三种组织方式按稿命名并置顶 +「按部门定位」筛选 + 常驻计数 ----
   const groupByBody = sliceFrom(ganttCode, 'const GROUP_BY_OPTIONS', 1200)
   const gt128Three =
-    /value:\s*'orderChain',\s*label:\s*'按根订单→大工艺→部门→任务'/.test(groupByBody) &&
-    /value:\s*'resource',\s*label:\s*'按资源→时间顺序'/.test(groupByBody) &&
-    /value:\s*'department',\s*label:\s*'按生产部门→资源→任务'/.test(groupByBody)
+    /value:\s*'orderChain',\s*label:\s*'按根订单→阶段→部门'/.test(groupByBody) &&
+    /value:\s*'resource',\s*label:\s*'按资源'/.test(groupByBody) &&
+    /value:\s*'department',\s*label:\s*'按生产部门→资源'/.test(groupByBody)
   // 置顶：稿点名的三种必须排在补充视角（按阶段/按工厂/按订单/按物料）**之前**
   const gt128Top3 = (() => {
     const iChain = groupByBody.indexOf("value: 'orderChain'")
@@ -17309,6 +17400,8 @@ function verifyGantt() {
 
   /* ===== GT91~GT96：2026-11-03 A 组三项（纯前端、零后端依赖）=====
    *   A1 按订单 / 按物料分组；A3 只看延期 / 只看工序过滤；A4 条尾任务号标签。
+   *   ⚠️ 2026-12-03：A1 的「按订单」视角**整档撤除**（与组织方式①第一层同键 ⇒ 纯重复）
+   *     ⇒ GT91 改判「按订单不在 + 剩 6 项」，GT92 改盯仍存在的「按物料」与「组织方式①」。
    *   三项的风险都不是「没写」，而是**写一半**：
    *     - A1：泳道行 id 与任务 parent 不同源 ⇒ 任务条找不到自己的行 ⇒ 整批条子静默消失（看着像没数据）；
    *     - A3：控件绑了但没进 filteredTasks ⇒ 点了没反应；
@@ -17318,49 +17411,77 @@ function verifyGantt() {
   // 模板另剥 HTML 注释：`.vue` 的 `<!-- -->` 不在 stripComments 覆盖范围内（陷阱第 11 条）
   const ganttTpl = ganttVue.replace(/<!--[\s\S]*?-->/g, '')
 
-  // ---- GT91：A1 新增两个分组维度选项（不新增后端维度，纯前端分组）----
+  // ---- GT91：分组维度下拉的选项清单（2026-12-03「按订单」撤除后为 6 项）----
   const groupOptionsBody = sliceFrom(ganttCode, 'const GROUP_BY_OPTIONS', 900)
-  const gt91Order = /value:\s*'order',\s*label:\s*'按订单'/.test(groupOptionsBody)
+  // 取**整个数组**（不是定长窗口）⇒ 数选项个数不会被窗口边界切坏
+  const groupOptionsArray = (() => {
+    const i = ganttCode.indexOf('const GROUP_BY_OPTIONS')
+    if (i < 0) return ''
+    const j = ganttCode.indexOf('\n]', i)
+    return j > i ? ganttCode.slice(i, j) : ''
+  })()
+  // ⚠️ 2026-12-03：「按订单」整档撤除 —— 它与「按根订单→阶段→部门」的第一层**同键**
+  //   （两边同走 orderGroupValue＝t.orderNo）⇒ 纯重复视角、独有信息为零。
+  //   ⇒ 判据改为「**按订单不在** ＋「按物料仍在」＋ 下拉共 6 项」。
+  const gt91OrderGone = !/value:\s*'order',\s*label:\s*'按订单'/.test(groupOptionsBody)
   const gt91Material = /value:\s*'material',\s*label:\s*'按物料'/.test(groupOptionsBody)
-  // 类型联合必须含这两个值，否则 TS 编译不过（静态探针补一层，防类型被收窄）
+  const gt91OptionCount = (groupOptionsArray.match(/\{ value: '/g) ?? []).length === 6
+  // 类型联合必须**不含** 'order'（含了就等于撤得不彻底）；'material' 必须还在
   const gt91Type =
-    /type GroupByKey =([\s\S]{0,300}?)'order'/.test(ganttCode) &&
+    !/type GroupByKey =([\s\S]{0,300}?)'order'/.test(ganttCode) &&
     /type GroupByKey =([\s\S]{0,300}?)'material'/.test(ganttCode)
   assert(
-    'GT91 静态：A1 分组维度新增「按订单 / 按物料」（纯前端维度，不新增后端字段）',
-    gt91Order && gt91Material && gt91Type,
-    `按订单=${gt91Order} 按物料=${gt91Material} 类型联合=${gt91Type}`
+    'GT91 静态：分组维度「按订单」已撤除（与组织方式①第一层同键⇒纯重复），剩 6 项且「按物料」仍在',
+    gt91OrderGone && gt91Material && gt91OptionCount && gt91Type,
+    `按订单已撤=${gt91OrderGone} 按物料=${gt91Material} 选项数6=${gt91OptionCount} 类型联合=${gt91Type}`
   )
 
-  // ---- GT92：A1 泳道行 id 与任务 parent 必须同源 ----
-  const lanesOrderBody = sliceFrom(ganttCode, "if (groupBy.value === 'order')", 2200)
+  // ---- GT92：泳道行 id 与任务 parent 必须同源 ----
+  // ⚠️ 2026-12-03：「按订单」撤除 ⇒ 本组改盯**仍存在**的两档：
+  //   ①「按物料」（平铺）：泳道 id `lane-material-{code}` ↔ parent `lane-material-${materialGroupValue(task)}`；
+  //   ②「按根订单→阶段→部门」（三级）：两端**都走 orderChainParts()** 取 laneId。
+  const lanesMaterialBody = sliceFrom(ganttCode, "if (groupBy.value === 'material')", 1600)
+  const lanesChainBody = sliceFrom(ganttCode, "if (groupBy.value === 'orderChain')", 3200)
   // 2026-11-21：窗口 900 → 1500（getTaskGroupKey 增了 department / orderChain 两个分支，
   //   `case 'material'` 被推出 900 字窗口外 ⇒ 假红）
   const groupKeyBody = sliceFrom(ganttCode, 'function getTaskGroupKey', 1500)
   const gt92LaneIds =
-    /id:\s*`lane-order-\$\{orderNo\}`/.test(lanesOrderBody) &&
-    /id:\s*`lane-material-\$\{code\}`/.test(lanesOrderBody)
+    /id:\s*`lane-material-\$\{code\}`/.test(lanesMaterialBody) &&
+    /id:\s*`lane-oc-d-\$\{orderKey\}::\$\{stageKey\}::\$\{deptKey\}`/.test(lanesChainBody)
   const gt92KeyIds =
-    /case\s+'order':\s*return\s*`lane-order-\$\{orderGroupValue\(task\)\}`/.test(groupKeyBody) &&
     /case\s+'material':\s*return\s*`lane-material-\$\{materialGroupValue\(task\)\}`/.test(
+      groupKeyBody
+    ) &&
+    /case\s+'orderChain':[\s\S]{0,220}?return\s+orderChainParts\(task, r\)\.laneId/.test(
       groupKeyBody
     )
   // 同源：两端都走同一个取值助手（各写各的 ⇒ 改一处就断链）
   // ⚠️ 判**调用形**（助手名 + 实参），不判「文件里出现过这个名字」——
-  //   只判名字的话，把 `orderGroupValue` 改名成 `orderGroupValueX` 探针照绿（假绿）。
+  //   只判名字的话，把 `materialGroupValue` 改名成 `materialGroupValueX` 探针照绿（假绿）。
   const gt92SameHelper =
-    /const key = orderGroupValue\(t\)/.test(lanesOrderBody) &&
-    /const key = materialGroupValue\(t\)/.test(lanesOrderBody) &&
-    /lane-order-\$\{orderGroupValue\(task\)\}/.test(groupKeyBody) &&
-    /lane-material-\$\{materialGroupValue\(task\)\}/.test(groupKeyBody)
+    /const key = materialGroupValue\(t\)/.test(lanesMaterialBody) &&
+    /lane-material-\$\{materialGroupValue\(task\)\}/.test(groupKeyBody) &&
+    /const p = orderChainParts\(t, r\)/.test(lanesChainBody) &&
+    /orderChainParts\(task, r\)\.laneId/.test(groupKeyBody)
   // 分组键只能取后端已给的字段（不自造字段名）
   const gt92Fields =
     /t\.orderNo\?\.trim\(\)/.test(sliceFrom(ganttCode, 'function orderGroupValue', 200)) &&
     /t\.materialCode\?\.trim\(\)/.test(sliceFrom(ganttCode, 'function materialGroupValue', 200))
+  // 组织方式①：`orderChainParts()` 算出的 laneId 与**泳道分支**的行 id 必须是同一个字面量
+  //   （只改一处 ⇒ 任务条的 parent 找不到叶子行 ⇒ 整批条子静默消失 ⇒ 必须逐字比对，不能只看「都有」）
+  //   ⚠️ 只认**叶子行** id（`lane-oc-d-`）：泳道分支里还有订单行 `lane-oc-o-` 与阶段行 `lane-oc-s-`，
+  //   抓首个 `lane-oc-` 会抓到订单行 ⇒ 假红。
+  const gt92ChainIdSame = (() => {
+    const m1 = /laneId:\s*`(lane-oc-d-[^`]*)`/.exec(
+      sliceFrom(ganttCode, 'function orderChainParts', 2400)
+    )
+    const m2 = /id:\s*`(lane-oc-d-[^`]*)`/.exec(lanesChainBody)
+    return !!m1 && !!m2 && m1[1] === m2[1]
+  })()
   assert(
-    'GT92 静态：A1 泳道行 id 与任务 parent 同源（同一取值助手 + 只取后端已给字段 ⇒ 不会静默丢条）',
-    gt92LaneIds && gt92KeyIds && gt92SameHelper && gt92Fields,
-    `泳道行id=${gt92LaneIds} parent=${gt92KeyIds} 同源=${gt92SameHelper} 字段=${gt92Fields}`
+    'GT92 静态：泳道行 id 与任务 parent 同源（同一取值助手 + 只取后端已给字段 ⇒ 不会静默丢条）',
+    gt92LaneIds && gt92KeyIds && gt92SameHelper && gt92Fields && gt92ChainIdSame,
+    `泳道行id=${gt92LaneIds} parent=${gt92KeyIds} 同源=${gt92SameHelper} 字段=${gt92Fields} ①链id同字面量=${gt92ChainIdSame}`
   )
 
   // ---- GT93：A3 工具栏两个筛选控件 ----
@@ -17512,7 +17633,8 @@ function verifyGantt() {
       ganttCode
     )
   const gt122Equip =
-    /label: laneLabel\(identity, r\.factoryName, r\.productionDepartmentName\)/.test(ganttCode) &&
+    // 2026-12-03：设备行第三段改显「本行任务的执行部门」（原＝设备归属部门）⇒ 判据跟着改
+    /label: laneLabel\(identity, factory, execDeptText \|\| null\)/.test(ganttCode) &&
     !/\$\{identity\} \| \$\{r\.factoryName\} \//.test(ganttCode)
   const laborBody = sliceFrom(ganttCode, 'const laborByDept = new Map', 2000)
   const gt122Labor =
@@ -17524,18 +17646,24 @@ function verifyGantt() {
     /label: laneLabel\('人工', v\.factory, v\.dept\)/.test(laborBody) &&
     /return \[\.\.\.rows, \.\.\.laborRows\]\.sort\(/.test(laborBody) &&
     !/'未分配资源 \| 无指定设备'/.test(ganttCode)
+  // ⚠️ 2026-12-03 校准（断言与实现同源；实现已是 P04 H3 / 11-24 权限兜底后的形状，判据没跟上）：
+  //   · 人工任务按**槽**成行（P04 H3），`laborLaneId`（按部门合并）降为兜底
+  //   · 工厂字典：`domainApi.listFactories()` 被 prettier 折行；部门名兜底多一层「资源行部门名」
   const gt122Parent =
-    /return isLaborTask\(task\) \? laborLaneId\(task\) : UNASSIGNED_LANE_ID/.test(ganttCode) &&
-    /return `lane-manual-\$\{t\.productionDepartmentId \?\? 0\}`/.test(ganttCode)
+    /return isLaborTask\(task\) \? laborTaskLaneId\(task, resourceMap\) : UNASSIGNED_LANE_ID/.test(
+      ganttCode
+    ) && /return `lane-manual-\$\{t\.productionDepartmentId \?\? 0\}`/.test(ganttCode)
   const gt122Factory =
     /departmentLookupApi\.listDepartments\(500\)/.test(ganttCode) &&
-    /domainApi\.listFactories\(\)/.test(ganttCode) &&
+    /domainApi\s*\n?\s*\.listFactories\(\)/.test(ganttCode) &&
     /deptFactoryName\.value\.get\(deptId\) \?\? resourceDeptFactoryName\.value\.get\(deptId\)/.test(
       ganttCode
     )
   const gt122Dims =
     /return t\.stageCode\?\.trim\(\) \|\| DIM_UNCONFIGURED_LABEL/.test(ganttCode) &&
-    /return t\.departmentName\?\.trim\(\) \|\| DIM_UNCONFIGURED_LABEL/.test(ganttCode)
+    /t\.departmentName\?\.trim\(\) \|\| r\?\.productionDepartmentName\?\.trim\(\) \|\| DIM_UNCONFIGURED_LABEL/.test(
+      ganttCode
+    )
   const gt122Bands =
     /if \(group\.resourceId === UNASSIGNED_RESOURCE_ID\) continue/.test(ganttCode) &&
     !/group\.resourceId === UNASSIGNED_RESOURCE_ID \? UNASSIGNED_LANE_ID/.test(ganttCode)
@@ -17558,6 +17686,114 @@ function verifyGantt() {
       gt122StartText &&
       gt122LookupLimit,
     `标签=${gt122LaneLabel} 设备行=${gt122Equip} 人工行=${gt122Labor} parent=${gt122Parent} 工厂字典=${gt122Factory} 维度=${gt122Dims} 负荷带=${gt122Bands} 开始列=${gt122StartText} 部门limit=${gt122LookupLimit}`
+  )
+
+  // ---- GT131：按资源泳道第三段＝**本行任务的执行部门**（2026-12-03 用户裁决）----
+  // 背景：第三段原＝设备归属部门（`Resource.ProductionDepartmentId`，主数据，回答「设备归谁管」），
+  //   看甘特的人要答的是「这台设备现在替谁干活」⇒ 用户 12-03 裁决改显执行部门。
+  // ⚠️ 设备本身没有「执行部门」——执行部门是**任务**的属性，一台设备窗内可承接多个执行部门的活
+  //   ⇒ 必须**按行聚合**（同源 `getTaskGroupKey`），多值显「A 等 N 个部门」，不许硬绑一个。
+  const gt131Aggregate =
+    // 聚合源＝任务字段 `Task.ProductionDepartmentId`（`t.departmentName`），不是资源字段
+    /const dept = t\.departmentName\?\.trim\(\)/.test(ganttCode) &&
+    // 分组键与「任务挂哪一行」同源 ⇒ 行上的部门与行上的条数永远对得上
+    /const laneKey = getTaskGroupKey\(t, resourceRowsMap\)/.test(ganttCode) &&
+    /const execDeptText = execDeptTextOf\(laneKey\)/.test(ganttCode) &&
+    /label: laneLabel\(identity, factory, execDeptText \|\| null\)/.test(ganttCode) &&
+    // 反向：第三段不得再取设备归属部门
+    !/label: laneLabel\(identity, factory, r\.productionDepartmentName\)/.test(ganttCode)
+  const gt131Multi =
+    /if \(deptCount === 1\) return topName/.test(ganttCode) &&
+    /等 \$\{deptCount\} 个部门/.test(ganttCode)
+  // 设备归属部门不丢：只进悬停；且与执行部门**分列标注**（两个事实不混用）
+  const gt131Hover =
+    /本行任务执行部门：\$\{lane\.execDeptText\}/.test(ganttCode) &&
+    /设备归属部门：\$\{lane\.ownDeptName\}/.test(ganttCode)
+  assert(
+    'GT131 静态：按资源泳道第三段＝本行任务的执行部门（按行聚合，多部门显「等 N 个部门」），设备归属部门只进悬停',
+    gt131Aggregate && gt131Multi && gt131Hover,
+    `聚合=${gt131Aggregate} 多部门文案=${gt131Multi} 悬停两条=${gt131Hover}`
+  )
+
+  // ---- GT132：计划版本可见性门（信封 409）——「这一版当前读不了」不当故障（2026-12-03）----
+  // 背景：5号位 2026-12-03 回执 §五 Q1 —— 后端对**非 ACTIVE/ARCHIVED** 的计划版本，
+  //   甘特读面**五个端点**（`gantt` / `gantt/buckets` / `tasks` / `resource-load` / `summary`）
+  //   返 **HTTP 200 + 信封 code=409 + message**（本项目错误码走**信封**不走 HTTP 状态）。
+  //   页内口径：**不是查询失败** ⇒ 不说「加载失败」、不重试；照后端 message 原文说明。
+  const gt132Store = stripComments(readSrc('store/modules/aps/schedule.ts'))
+  // ① 状态位 + 409 判定（只认 409 这一个 code，且必须是 ApiError）
+  const gt132State =
+    /const versionBlocked = ref<string \| null>\(null\)/.test(gt132Store) &&
+    /err instanceof ApiError && err\.code === 409/.test(gt132Store) &&
+    /function applyVersionBlocked\(err: unknown, pv: number \| null\): boolean/.test(gt132Store) &&
+    // 换版本 ⇒ 上一版的提示作废（后端 message 是**按版本**给的）
+    /if \(planVersionId !== currentVersionId\.value\) versionBlocked\.value = null/.test(gt132Store)
+  // ② 五个读面 catch **都**接了分流（gantt / loadMore / buckets / resource-load / taskList）
+  const gt132CatchCount = (gt132Store.match(/applyVersionBlocked\(err, id\)/g) || []).length
+  // ③ gantt 本体：先分流 409、再走普通错误路径（顺序反了 ⇒ 409 仍会弹「加载失败」）
+  const gt132FetchGantt = sliceFrom(gt132Store, 'async function fetchGantt(', 2200)
+  const gt132OrderOk =
+    gt132FetchGantt.indexOf('applyVersionBlocked(err, id)') >= 0 &&
+    gt132FetchGantt.indexOf('applyVersionBlocked(err, id)') <
+      gt132FetchGantt.indexOf('handleError(err)')
+  // ④ 页面：提示位照后端原话，且**让位**掉「加载失败 / 加载更多失败」
+  const gt132Page =
+    /const versionBlockedNotice = computed/.test(ganttCode) &&
+    /请换一个计划版本查看/.test(ganttCode) &&
+    /v-if="versionBlockedNotice"/.test(ganttTpl) &&
+    /v-if="error && !versionBlocked"/.test(ganttTpl) &&
+    /scheduleStore\.moreError && !versionBlocked/.test(ganttTpl)
+  assert(
+    'GT132 静态：甘特读面 409（信封 code）＝「这一版当前读不了」—— 照后端原话提示，不说「加载失败」、不重试',
+    gt132State && gt132CatchCount === 5 && gt132OrderOk && gt132Page,
+    `状态位=${gt132State} 五个catch=${gt132CatchCount} 分流顺序=${gt132OrderOk} 页面=${gt132Page}`
+  )
+
+  // ---- GT133：P05 任务清单 keyword 第四路（所属订单号）＋「所属订单号」列（2026-12-03）----
+  // 依据 5号位-2026-12-02《复4号位-P05任务清单keyword补订单号第四路回执…》（后端 r14657～r14658 已落码）：
+  //   R1 四路（物料码/物料名/任务号/**所属订单号**）；R2 裁定＝**只匹配所属订单**（不 OR 根订单）；
+  //   R4 带 keyword 6.8s→9～10s ⇒ 前端超时放宽到 60s；
+  //   §七「所属订单号」键后端**可补但等我方一句再落** ⇒ 前端先按可选键登记、缺键显「未提供」。
+  const gt133Types = readSrc('api/aps-v1/types/schedule.ts')
+  const gt133Dto = sliceFrom(gt133Types, 'export interface TaskListItemDto', 4000)
+  const gt133TypeOk = /orderNo\?: string \| null/.test(gt133Dto)
+  const gt133Api = readSrc('api/aps-v1/schedule.ts')
+  const gt133GetTasks = sliceFrom(gt133Api, 'async getTasks(', 4000)
+  const gt133Timeout = /timeout: opts\.keyword\?\.trim\(\) \? 60_000 : 30_000/.test(gt133GetTasks)
+  // 搜索框口径升级到四路（旧的「三路」文案不得残留）
+  const gt133Placeholder =
+    /placeholder="物料编码 \/ 物料名称 \/ 任务号 \/ 所属订单号"/.test(ganttTpl) &&
+    !/placeholder="物料编码 \/ 物料名称 \/ 任务号"/.test(ganttTpl)
+  // 「所属订单号」列：模板有列 + 取 row.orderNo + 可选列登记 + 显隐表登记
+  const gt133Col = /label="所属订单号"/.test(ganttTpl) && /row\.orderNo/.test(ganttTpl)
+  const gt133ColReg =
+    /\{ key: 'orderNo', label: '所属订单号' \}/.test(ganttCode) && /orderNo: true/.test(ganttCode)
+  // ⚠️ 与「顶层订单号」**不混显**：新列不得读 rootOrderNo（两个不同的数）
+  const gt133NoMix = !/label="所属订单号"[\s\S]{0,400}row\.rootOrderNo/.test(ganttTpl)
+  // 导出同步（CSV 表头与取值同序同数 ⇒ AU02 另行核条数）
+  const gt133Export = /'所属订单号'/.test(ganttCode) && /ownOrderText\(t\)/.test(ganttCode)
+  // ⚠️ 本地复核改按**请求键**：后端第四路客户端无从复核（所属订单号键未投影）
+  //   ⇒ 不得再按本地字段逐行丢行（否则「按订单号搜出来」会被清空＝假故障）
+  const gt133Store = readSrc('store/modules/aps/schedule.ts')
+  const gt133StoreOk =
+    /const taskListLoadedKeyword = ref\(''\)/.test(gt133Store) &&
+    /taskListLoadedKeyword\.value = request\.keyword \?\? ''/.test(gt133Store) &&
+    /taskListLoadedKeyword,/.test(gt133Store)
+  const gt133LocalOk =
+    /taskListLoadedKeyword\.value\.trim\(\)\.toLowerCase\(\)/.test(ganttCode) &&
+    !/const hay = /.test(ganttCode)
+  assert(
+    'GT133 静态：P05 任务清单 keyword 四路（物料/物料名/任务号/所属订单号）＋ 新增「所属订单号」列（与顶层订单号不混显）＋ 带 keyword 超时 60s',
+    gt133TypeOk &&
+      gt133Timeout &&
+      gt133Placeholder &&
+      gt133Col &&
+      gt133ColReg &&
+      gt133NoMix &&
+      gt133Export &&
+      gt133StoreOk &&
+      gt133LocalOk,
+    `类型位=${gt133TypeOk} 超时=${gt133Timeout} 搜索框=${gt133Placeholder} 列=${gt133Col} 登记=${gt133ColReg} 不混显=${gt133NoMix} 导出=${gt133Export} store=${gt133StoreOk} 本地复核=${gt133LocalOk}`
   )
 
   // ---- GT123：分组维度不再提供「按 Domain」（2026-11-06 用户拍板）----
@@ -17623,7 +17859,8 @@ function verifyGantt() {
   const gt99Lane =
     /const identity = resourceCodeNameParts\(r\)\[0\]/.test(ganttCode) &&
     // 2026-11-06：行标签统一走三段式 laneLabel（名称 | 工厂 | 部门），不再内联拼串
-    /label: laneLabel\(identity, r\.factoryName, r\.productionDepartmentName\)/.test(ganttCode) &&
+    // 2026-12-03：第三段改显「本行任务的执行部门」（原＝设备归属部门）⇒ 判据跟着改
+    /label: laneLabel\(identity, factory, execDeptText \|\| null\)/.test(ganttCode) &&
     !/label: `[^`]*\$\{r\.resourceName\}/.test(ganttCode)
   const gt99LaneHover = /`设备名称：\$\{lane\.resourceName\}`/.test(ganttCode)
   const gt99Dropdown = /resourceCodeNameParts\(r\)\.join\(' '\)/.test(ganttCode)
@@ -17963,6 +18200,8 @@ function verifyPeggingTraceStatic() {
   // 2026-11-26：承诺状态标签已改走共享词典 `codeLabels.ts`（不再在页面里各造一份常量），
   //   PT05 的「未知码原样显示」判据随之落到共享取词函数上。
   const codeLabelsSrc = readSrc('api/aps-v1/codeLabels.ts')
+  // 2026-12-04：仓库解析在公共封装里（组级解析 + 并发限 3）⇒ PT58 要读它
+  const warehouseSrc = readSrc('views/Aps/composables/useSupplyWarehouse.ts')
 
   // PT01 路由：绝对 path + 权限码 + 组件存在
   //   ⚠️ 必须**框死在本路由对象内**再判：整文件搜 `apsRequiredPermissions: ['aps.plan.view']`
@@ -18185,14 +18424,15 @@ function verifyPeggingTraceStatic() {
     filterBarBlock.length > 0 &&
     !/<label>/.test(filterBarBlock) &&
     !/rootOrderId/.test(filterBarBlock) &&
-    /placeholder="订单号/.test(filterBarBlock) &&
-    /placeholder="物料编码"/.test(filterBarBlock) &&
-    /placeholder="来源单据号"/.test(filterBarBlock) &&
-    /placeholder="全部承诺状态"/.test(filterBarBlock)
+    /placeholder="物料编码或品名"/.test(filterBarBlock) &&
+    /placeholder="工厂/.test(filterBarBlock) &&
+    /placeholder="仓库/.test(filterBarBlock) &&
+    /placeholder="全部来源单据类型"/.test(filterBarBlock) &&
+    /placeholder="来源单据号"/.test(filterBarBlock)
   assert(
-    'PT19 静态：筛选栏无字段名标签行、无订单 ID 输入框（字段名由 placeholder 自带说明）',
+    'PT19 静态：筛选栏无字段名标签行、无订单 ID 输入框（字段名由 placeholder 自带说明；12-01 起为 F1～F5 五项）',
     pt19,
-    `无label=${!/<label>/.test(filterBarBlock)} 无订单ID=${!/rootOrderId/.test(filterBarBlock)} 订单号=${/placeholder="订单号/.test(filterBarBlock)} 物料=${/placeholder="物料编码"/.test(filterBarBlock)} 单据=${/placeholder="来源单据号"/.test(filterBarBlock)} 承诺=${/placeholder="全部承诺状态"/.test(filterBarBlock)}`
+    `无label=${!/<label>/.test(filterBarBlock)} 无订单ID=${!/rootOrderId/.test(filterBarBlock)} 物料=${/placeholder="物料编码或品名"/.test(filterBarBlock)} 工厂=${/placeholder="工厂/.test(filterBarBlock)} 仓库=${/placeholder="仓库/.test(filterBarBlock)} 单据类型=${/placeholder="全部来源单据类型"/.test(filterBarBlock)} 单据号=${/placeholder="来源单据号"/.test(filterBarBlock)}`
   )
 
   // ===== PT20 跨厂判定按**供给类型**（2026-11-14 用户实看发现）=====
@@ -18253,10 +18493,15 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT21b store 层：count 与列表**共用同一组筛选参数**（同一 base），结果落 filteredTotal
+  //
+  // 2026-12-01 收口：块**必须锚在主列表那次 count 调用**（`const countPromise = peggingTraceApi`），
+  //   不能用 `indexOf('.count({')` 全局取第一次 —— 来源下钻又新增了一次
+  //   `count({ planVersionId, supplySourceKey }).catch(() => null)`，全局匹配会被它顶掉
+  //   ⇒ 变异主列表的 catch 也照样绿（假绿）。
   const countCallBlock = (() => {
-    const i = storeSrc.indexOf('.count({')
+    const i = storeSrc.indexOf('const countPromise = peggingTraceApi')
     if (i < 0) return ''
-    return storeSrc.slice(i, i + 220)
+    return storeSrc.slice(i, i + 260)
   })()
   const pt21b =
     /const base = currentFilterParams\(id\)/.test(storeSrc) &&
@@ -18275,13 +18520,18 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT21c 计数取不到**不编数**（计数失败不阻断列表，页面改说「总条数暂不可用」）
+  //
+  // 2026-12-01 收口：判据**必须落在主列表那次 count 调用**上（同一 countPromiseBlock）。
+  //   全局正则 `/\.count\(\{[\s\S]{0,240}?\.catch\(\(\)\s*=>\s*null\)/` 会被来源下钻的
+  //   `count({ ...supplySourceKey }).catch(() => null)` 满足 ⇒ 变异主列表的 catch 仍绿（假绿）。
   const pt21c =
-    /\.count\(\{[\s\S]{0,240}?\.catch\(\(\)\s*=>\s*null\)/.test(storeSrc) &&
+    /\.count\(\{/.test(countCallBlock) &&
+    /\.catch\(\(\)\s*=>\s*null\)/.test(countCallBlock) &&
     /filteredTotal\.value\s*=\s*null/.test(storeSrc)
   assert(
     'PT21c 静态：计数失败不编数（catch 成 null，列表照常出）',
     pt21c,
-    `计数失败落null=${/\.count\(\{[\s\S]{0,240}?\.catch\(\(\)\s*=>\s*null\)/.test(storeSrc)} 兜底置null=${/filteredTotal\.value\s*=\s*null/.test(storeSrc)}`
+    `主列表count落null=${/\.count\(\{/.test(countCallBlock) && /\.catch\(\(\)\s*=>\s*null\)/.test(countCallBlock)} 兜底置null=${/filteredTotal\.value\s*=\s*null/.test(storeSrc)}`
   )
 
   // PT21d 视图：有计数显示真总数，取不到就明说不可用（不拿当页行数冒充总数）
@@ -18318,7 +18568,7 @@ function verifyPeggingTraceStatic() {
   const pt22a =
     /function isGroupScopeComplete\(groupOrderNo: string\): boolean/.test(storeSrc) &&
     /if \(orderScopeTruncated\.value\) return false/.test(storeSrc) &&
-    /if \(f\.supplyType \|\| f\.commitmentStatus \|\| f\.supplyDocumentNo\.trim\(\)\) return false/.test(
+    /if \(f\.supplyType \|\| f\.commitmentStatus \|\| filterText\(f\.supplyDocumentNo\)\) return false/.test(
       storeSrc
     ) &&
     /if \(q && groupOrderNo !== q\) return false/.test(storeSrc) &&
@@ -18331,11 +18581,20 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT22b 视图层：不可信的行不显示缺口数字 + 页面出提示
+  //   ⚠️ 2026-12-01（本轮五）：页面现在有**两个**「缺口」列 ——
+  //     ① 供给清单展开行的「承接明细表」（需求级，判据字段 `row.gapQty`）
+  //     ②「订单齐套」表（分配级，判据字段 `row.gapReliable` / `row.shortage`）
+  //   ⇒ 必须按**内容**挑块；取第一个 `<ElTableColumn label="缺口"` 会被新表顶替 ⇒ 假红。
   const gapColBlock = (() => {
-    const i = vueSrc.indexOf('<ElTableColumn label="缺口"')
-    if (i < 0) return ''
-    const j = vueSrc.indexOf('</ElTableColumn>', i)
-    return j > 0 ? vueSrc.slice(i, j) : vueSrc.slice(i, 900)
+    const re = /<ElTableColumn label="缺口"/g
+    let m = re.exec(vueSrc)
+    while (m !== null) {
+      const j = vueSrc.indexOf('</ElTableColumn>', m.index)
+      const blk = j > 0 ? vueSrc.slice(m.index, j) : vueSrc.slice(m.index, 900)
+      if (blk.includes('gapReliable')) return blk
+      m = re.exec(vueSrc)
+    }
+    return ''
   })()
   const gapGuardIdx = gapColBlock.indexOf('v-if="!row.gapReliable"')
   const gapValueIdx = gapColBlock.indexOf('v-else-if="row.shortage > 0"')
@@ -18405,17 +18664,22 @@ function verifyPeggingTraceStatic() {
     `pickDefaultVersion=${/pickDefaultVersion\(versions\.value\)/.test(storeSrc)} 未退回versions[0]=${!/versions\.value\[0\]\?\.id/.test(storeSrc)}`
   )
 
-  // PT09 供给来源卡片：点一下即按来源筛（走后端 supplyType 参数，不在前端过滤）
+  // PT09 供给来源卡片块**已撤除**（2026-12-01 用户拍板：筛选区只留 F1～F5 五项）
+  //   ⇒ 页面上不得再有「点卡片切 supplyType」的入口，也不得再有承诺状态/订单号/供给工厂三个筛选控件。
+  //   ⚠️ 负向判据必须先**剥掉 JS 注释与 HTML 注释**：
+  //   文件头变更日志里就写着「撤掉『供给来源』卡片区」这句话本身 ⇒ 不剥会假红。
+  const ptTpl = vueSrc.replace(/<!--[\s\S]*?-->/g, '')
+  const pt09Code = stripComments(ptTpl)
   const pt09 =
-    /store\.toggleSupplyType\(/.test(vueSrc) &&
-    /filter\.value\.supplyType = filter\.value\.supplyType === supplyType \? '' : supplyType/.test(
-      storeSrc
-    ) &&
-    /supplyType: filter\.value\.supplyType \|\| undefined/.test(storeSrc)
+    !/class="source-card/.test(pt09Code) &&
+    !/store\.toggleSupplyType\(/.test(pt09Code) &&
+    !/v-model="filter\.commitmentStatus"/.test(pt09Code) &&
+    !/v-model="filter\.orderNo"/.test(pt09Code) &&
+    !/v-model="filter\.supplyFactoryCode"/.test(pt09Code)
   assert(
-    'PT09 静态：供给来源卡片可点且走后端 supplyType 筛选（不在前端过滤）',
+    'PT09 静态：「供给来源」卡片块与承诺状态/订单号/供给工厂筛选入口已撤除（用户 12-01 拍板）',
     pt09,
-    `卡片点击=${/store\.toggleSupplyType\(/.test(vueSrc)} 切回传参=${/supplyType: filter\.value\.supplyType \|\| undefined/.test(storeSrc)}`
+    `卡片块=${!/class="source-card/.test(pt09Code)} 点卡=${!/store\.toggleSupplyType\(/.test(pt09Code)} 承诺状态=${!/v-model="filter\.commitmentStatus"/.test(pt09Code)} 订单号=${!/v-model="filter\.orderNo"/.test(pt09Code)} 供给厂=${!/v-model="filter\.supplyFactoryCode"/.test(pt09Code)}`
   )
 
   // PT10 订单口径：订单号 / 根订单 ID 都走列表端点，一次取满（后端 take 上限 500）
@@ -18494,12 +18758,33 @@ function verifyPeggingTraceStatic() {
   )
 
   // PT15 齐套表三列齐全：需求量 / 已分配 / 缺口（缺一列就答不了「齐没齐」）
+  //   ⚠️ 2026-12-01（本轮五）：页面现在有**两个**「缺口」列 ——
+  //     供给清单展开行的「承接明细表」（需求级）与「订单齐套」表（分配级）
+  //   ⇒ 必须按**内容**挑块（取含「已分配」的那张表），否则新表把齐套表的列顶替 ⇒ 假绿。
+  const kitTableBlock = (() => {
+    const i = vueSrc.indexOf('label="已分配"')
+    if (i < 0) return ''
+    // ⚠️ 必须用 `<ElTable(?!\w)` 找表头：`<ElTableColumn` 也以 `<ElTable` 开头
+    //   ⇒ 用 `lastIndexOf('<ElTable')` 会命中**列**标签（把三列切掉一列）。
+    const re = /<ElTable(?!\w)/g
+    let start = -1
+    let m = re.exec(vueSrc)
+    while (m !== null && m.index < i) {
+      start = m.index
+      m = re.exec(vueSrc)
+    }
+    const end = vueSrc.indexOf('</ElTable>', i)
+    return start >= 0 && end > start ? vueSrc.slice(start, end) : ''
+  })()
   const pt15 =
-    /label="需求量"/.test(vueSrc) && /label="已分配"/.test(vueSrc) && /label="缺口"/.test(vueSrc)
+    kitTableBlock.length > 0 &&
+    /label="需求量"/.test(kitTableBlock) &&
+    /label="已分配"/.test(kitTableBlock) &&
+    /label="缺口"/.test(kitTableBlock)
   assert(
     'PT15 静态：订单齐套表有「需求量 / 已分配 / 缺口」三列',
     pt15,
-    `需求量=${/label="需求量"/.test(vueSrc)} 已分配=${/label="已分配"/.test(vueSrc)} 缺口=${/label="缺口"/.test(vueSrc)}`
+    `需求量=${/label="需求量"/.test(kitTableBlock)} 已分配=${/label="已分配"/.test(kitTableBlock)} 缺口=${/label="缺口"/.test(kitTableBlock)}`
   )
 
   // PT16 明细表不占位恒空列（dev 实测 ETA / 分配时间 / 供给单据 大量缺键）
@@ -18560,48 +18845,120 @@ function verifyPeggingTraceStatic() {
     `表块=${ptDetailTable.length > 0} 列=${/label="订单类型"/.test(ptDetailTable)} 取值=${/orderTypeLabel\(row\.orderType\)/.test(ptDetailTable)}`
   )
 
-  // PT25 store：供给清单（Supply-first 主表）的归组口径（2026-12-01 改版）
-  //   ① **Source 身份**怎么认：有来源单据号 ⇒（类型, 工厂, 单据号）；
-  //      没有来源单据号 ⇒（类型, 工厂, 物料编码）—— 库存这类必须**合成一行**，
-  //      **不许整批剔掉**（旧口径「无单据号不成组」会把大半数据面凭空删掉）。
-  //   ② 受影响顶层订单要分开数「客户订单 / 生产指示」（稿的 SO/PI）。
-  //   ③ 供给清单取数走**独立窗口**（不分页）⇒ 归组数不随明细翻页跳动。
-  const supplyListBlock = (() => {
-    const i = storeSrc.indexOf('const supplyList = computed')
-    if (i < 0) return ''
-    const j = storeSrc.indexOf('const supplyWindowTruncated', i)
-    return j > i ? storeSrc.slice(i, j) : storeSrc.slice(i, 4000)
-  })()
+  // PT25 store：供给清单（Supply-first 主表）改**服务端归组**
+  //   （依据 5号位 2026-12-01《复函4号位：P07 五项回执》§一 **P07-R13**）
+  //   ① 归组口径**只有一份**：后端 `GET /api/pegging-trace/supplies`（一行＝一个来源，
+  //      覆盖本次筛选下的**全部来源**）⇒ 前端**不再**从「前 N 笔窗口」重算来源
+  //      （旧口径只能看到几百笔、跨页跳动，且与后端归组表达式可能不一致）。
+  //   ② 来源身份 `supplySourceKey` **由后端给**（前端不拼 DOC:/MAT:）。
+  //   ③ 受影响顶层订单分开数「客户订单 / 生产指示」。
+  //   ④ 旧的客户端窗口（`supplyWindow` / `supplyWindowTruncated` / `supplyList`）**必须已撤除**。
+  //   ⚠️ 负向判据要打在**剥掉注释**的源码上：store 文件头的整改说明里出现过这些名字
+  //     （写的是「已撤除」），不剥注释会被自己的整改说明顶成假绿。
+  const storeCode = stripComments(storeSrc)
   const pt25 =
-    supplyListBlock.length > 0 &&
-    /\$\{docNo\}/.test(supplyListBlock) &&
-    /物料:\$\{row\.materialCode\}/.test(supplyListBlock) &&
-    !/if \(!docNo\) continue/.test(supplyListBlock) &&
-    /customerOrderCount/.test(supplyListBlock) &&
-    /productionInstructionCount/.test(supplyListBlock) &&
-    /const supplyWindow = ref/.test(storeSrc)
+    /peggingTraceApi\.supplies\(/.test(storeSrc) &&
+    /peggingTraceApi\.suppliesCount\(/.test(storeSrc) &&
+    /function toGroupRow/.test(storeSrc) &&
+    /key: dto\.supplySourceKey/.test(storeSrc) &&
+    /supplySourceKey: dto\.supplySourceKey/.test(storeSrc) &&
+    /allocatedQty: Number\(dto\.allocatedQtySum \?\? 0\)/.test(storeSrc) &&
+    // ⚠️ 2026-12-04：四个计数改走 `uncomputedCount()`（列表端点的 0 是「没算」不是「真是 0」
+    //   ⇒ 归一成 null ⇒ 页面显「点开查看」，不许把「没给」说成「是 0」）。
+    /salesOrderCount: uncomputedCount\(dto\.salesOrderCount, dto\.allocationCount\)/.test(
+      storeSrc
+    ) &&
+    /piOrderCount: uncomputedCount\(dto\.piOrderCount, dto\.allocationCount\)/.test(storeSrc) &&
+    !/const supplyWindow = ref/.test(storeCode) &&
+    !/supplyWindowTruncated/.test(storeCode) &&
+    !/const supplyList = computed/.test(storeCode)
   assert(
-    'PT25 静态：供给清单按「有单据号按单据、无单据号按物料+工厂」归组（不丢弃），并分开数客户订单/生产指示',
+    'PT25 静态：供给清单走服务端归组（/supplies + /supplies/count，来源身份后端给），前端旧窗口已撤除',
     pt25,
-    `块=${supplyListBlock.length > 0} 按单据归组=${/\$\{docNo\}/.test(supplyListBlock)} 按物料归组=${/物料:\$\{row\.materialCode\}/.test(supplyListBlock)} 无单据号不成组=${/if \(!docNo\) continue/.test(supplyListBlock)} 客户订单=${/customerOrderCount/.test(supplyListBlock)} 生产指示=${/productionInstructionCount/.test(supplyListBlock)} 独立窗口=${/const supplyWindow = ref/.test(storeSrc)}`
+    `取列表=${/peggingTraceApi\.supplies\(/.test(storeSrc)} 取计数=${/peggingTraceApi\.suppliesCount\(/.test(storeSrc)} 映射=${/function toGroupRow/.test(storeSrc)} 来源键=${/supplySourceKey: dto\.supplySourceKey/.test(storeSrc)} 承接量=${/allocatedQty: Number\(dto\.allocatedQtySum \?\? 0\)/.test(storeSrc)} 客户订单=${/salesOrderCount: uncomputedCount\(dto\.salesOrderCount, dto\.allocationCount\)/.test(storeSrc)} 生产指示=${/piOrderCount: uncomputedCount\(dto\.piOrderCount, dto\.allocationCount\)/.test(storeSrc)} 旧窗口残留=${/const supplyWindow = ref/.test(storeCode) || /supplyWindowTruncated/.test(storeCode) || /const supplyList = computed/.test(storeCode)}`
   )
 
-  // PT26 页面：「供给清单」主表（8 列）+「不是可用量」口径说明 + 未闭合结果独立页签
+  // PT26 页面：「供给清单」主表（**2026-12-01 改版 8 列**：供给事实/物料/工厂/仓库/可承接量/
+  //   真实供给时间/承诺性/承接去向）+ **展开行＝来源摘要 + 承接明细表**
+  //   +「不是可用量」口径说明 + 未闭合结果独立页签
   //   （稿第 235 行：非正式、非承诺结果**不得**与正式 Supply/Allocation 混表）
+  //   ⚠️ 2026-12-01（用户拍板甲案）：第 ⑧ 列「承接（分配带）」**改名「承接去向」并撤掉条形图**
+  //     ⇒ 判据随列名改（PT42 另立一条锁「分配带不许回来 + 不许显示 500 行上限假数」）。
+  //   ⚠️ 2026-12-01（本轮五，用户拍板）：展开行的「逐笔分配」**卡片改表格**
+  //     ⇒ 本条只管主表 8 列 + 来源摘要；表格的 10 列与分页单列 PT26b。
   const pt26 =
     /label="供给清单"/.test(vueSrc) &&
-    /label="承接概览"/.test(vueSrc) &&
+    /label="供给事实"/.test(vueSrc) &&
+    /label="可承接量"/.test(vueSrc) &&
+    /label="真实供给时间"/.test(vueSrc) &&
+    /label="承诺性"/.test(vueSrc) &&
+    /label="承接去向"/.test(vueSrc) &&
+    /class="chain-src"/.test(vueSrc) &&
+    /class="dest-table"/.test(vueSrc) &&
     /<strong>不是该来源的可用量<\/strong>/.test(vueSrc) &&
     /name="uncommitted"/.test(vueSrc) &&
     /label="非承诺结果"/.test(vueSrc)
   assert(
-    'PT26 静态：页面有「供给清单」主表、写明承接量不是可用量、未闭合结果单列页签',
+    'PT26 静态：页面有「供给清单」主表（8 列 ＋ 展开行＝来源摘要 + 承接明细表）、写明承接量不是可用量、未闭合结果单列页签',
     pt26,
-    `供给清单=${/label="供给清单"/.test(vueSrc)} 承接概览列=${/label="承接概览"/.test(vueSrc)} 口径说明=${/<strong>不是该来源的可用量<\/strong>/.test(vueSrc)} 非承诺页签=${/name="uncommitted"/.test(vueSrc)}`
+    `供给清单=${/label="供给清单"/.test(vueSrc)} 供给事实=${/label="供给事实"/.test(vueSrc)} 可承接量=${/label="可承接量"/.test(vueSrc)} 真实供给时间=${/label="真实供给时间"/.test(vueSrc)} 承诺性=${/label="承诺性"/.test(vueSrc)} 承接去向=${/label="承接去向"/.test(vueSrc)} 来源摘要=${/class="chain-src"/.test(vueSrc)} 承接明细表=${/class="dest-table"/.test(vueSrc)} 口径说明=${/<strong>不是该来源的可用量<\/strong>/.test(vueSrc)} 非承诺页签=${/name="uncommitted"/.test(vueSrc)}`
   )
 
-  // PT27 不摆「假仓库筛选」：后端查询参数里没有仓码/仓名这一项（dev 实测传了也不生效），
-  //   摆出来就是点了没反应的控件 ⇒ 不许往查询参数里塞仓码。
+  // PT26b 展开行「承接明细表」（2026-12-01 本轮五，用户拍板：逐笔卡片 → 表格 + 分页）
+  //   - **10 列**（用户 2026-12-01 指示的字段清单）：顶层订单 / 订单类型 / 物料 / 需要 /
+  //     已承接 / 缺口 / NeedBy / 客户交期 / 承诺交期 / 独立详情链接
+  //   - **分页**：ElPagination + 每页条数切换 + 总数走后端 count 真值
+  //   - **负向**：旧的逐笔卡片（`.chain-alloc` / 分配#N / 需求①）**不许回来**
+  //     （卡片里的「分配量 / 晚到 / 承接工序」按用户字段清单已下线）
+  //   ⚠️ 判据必须框在 `class="dest-table"` 那一段 ElTable 里：
+  //     「物料」在主表也有 ⇒ 不框会假绿（主表有列就判过）。
+  const destTableBlock = (() => {
+    const i = ptTpl.indexOf('class="dest-table"')
+    if (i < 0) return ''
+    const start = ptTpl.lastIndexOf('<ElTable', i)
+    const end = ptTpl.indexOf('</ElTable>', i)
+    return start >= 0 && end > start ? ptTpl.slice(start, end) : ''
+  })()
+  const destTablePlain = stripComments(destTableBlock)
+  const destCols = [
+    '顶层订单',
+    '订单类型',
+    '物料',
+    '需要',
+    '已承接',
+    '缺口',
+    'NeedBy',
+    '客户交期',
+    '承诺交期',
+    '独立详情'
+  ]
+  const pt26b =
+    destTableBlock.length > 0 &&
+    destCols.every((c) => destTablePlain.includes(`label="${c}"`)) &&
+    // 分页器：当前页 / 每页条数 / 总数 / 翻页事件
+    /<ElPagination/.test(ptTpl) &&
+    /:current-page="destPageOf\(row\)"/.test(ptTpl) &&
+    /:page-size="destPageSizeOf\(row\)"/.test(ptTpl) &&
+    /@current-change="\(p: number\) => onDestPageChange\(row, p\)"/.test(ptTpl) &&
+    /@size-change="\(s: number\) => onDestPageSizeChange\(row, s\)"/.test(ptTpl) &&
+    /:total="destTotalOf\(row\) \?\? destRowsOf\(row\)\.length"/.test(ptTpl) &&
+    // 负向：逐笔卡片不许回来（含 CSS 类名 ⇒ 死样式也算残留）
+    //   ⚠️ 必须打在**剥掉注释**的源码上：文件头变更日志里写着「摘掉 `.chain-alloc` 类名」
+    //      这句话本身 ⇒ 不剥注释会被自己的整改说明顶成假红。
+    !/chain-alloc/.test(stripComments(vueSrc)) &&
+    !/分配#\{\{/.test(stripComments(vueSrc)) &&
+    !/需求\{\{/.test(stripComments(vueSrc))
+  assert(
+    'PT26b 静态：展开行「承接明细表」＝用户给的 10 列 + 分页；旧逐笔卡片（分配#N/需求①）已撤除',
+    pt26b,
+    `表块=${destTableBlock.length > 0} 列齐=${destCols.every((c) => destTablePlain.includes(`label="${c}"`))} 分页器=${/<ElPagination/.test(ptTpl)} 当前页=${/:current-page="destPageOf\(row\)"/.test(ptTpl)} 每页条数=${/:page-size="destPageSizeOf\(row\)"/.test(ptTpl)} 翻页=${/@current-change="\(p: number\) => onDestPageChange\(row, p\)"/.test(ptTpl)} 改条数=${/@size-change="\(s: number\) => onDestPageSizeChange\(row, s\)"/.test(ptTpl)} 总数=${/:total="destTotalOf\(row\) \?\? destRowsOf\(row\)\.length"/.test(ptTpl)} 无卡片类=${!/chain-alloc/.test(stripComments(vueSrc))} 无分配号=${!/分配#\{\{/.test(stripComments(vueSrc))} 无需求号=${!/需求\{\{/.test(stripComments(vueSrc))}`
+  )
+
+  // PT27 仓库筛选：**2026-12-01 用户拍板要摆**（旧口径「不摆仓库筛选」作废）。
+  //   口径演进（5号位 2026-12-01 复函 **P07-R9**）：后端**谓词已上线**（零 DDL），
+  //   但 PSA 那一列**现值全空** ⇒ 选任意仓库码 = **明确零行**（不是查询失败，也不是「筛不生效」）。
+  //   页面必须①走真实仓库字典（不是硬编码假列表）②如实写明「明确零行」，
+  //   **不得假称筛过**（不许出现「已按仓库筛选」这类断言），也**不许**再写旧的「暂未生效」。
   const currentFilterParamsBlock = (() => {
     const i = storeSrc.indexOf('function currentFilterParams')
     if (i < 0) return ''
@@ -18609,13 +18966,19 @@ function verifyPeggingTraceStatic() {
     return j > i ? storeSrc.slice(i, j) : storeSrc.slice(i, 1200)
   })()
   const pt27 =
+    /warehouseDictionaryApi\.listWarehouses\(\)/.test(vueSrc) &&
+    /v-model="filter\.warehouseCode"/.test(ptTpl) &&
+    /明确零行/.test(stripComments(ptTpl)) &&
+    !/暂未生效/.test(stripComments(ptTpl)) &&
     currentFilterParamsBlock.length > 0 &&
-    !/warehouseCode/i.test(currentFilterParamsBlock) &&
-    !/v-model="filter\.[^"]*[wW]arehouse/i.test(vueSrc)
+    /supplyWarehouseCode: filterText\(filter\.value\.warehouseCode\) \|\| undefined/.test(
+      currentFilterParamsBlock
+    ) &&
+    !/已按仓库筛选/.test(stripComments(ptTpl))
   assert(
-    'PT27 静态：查询参数不含仓码、页面不摆仓库筛选（后端无该谓词 ⇒ 不摆假筛选）',
+    'PT27 静态：仓库下拉走真实仓库字典、谓词已上线⇒写明「明确零行」（旧口径「暂未生效」作废），不假称筛过',
     pt27,
-    `参数块=${currentFilterParamsBlock.length > 0} 参数无仓码=${!/warehouseCode/i.test(currentFilterParamsBlock)} 页面无仓码控件=${!/v-model="filter\.[^"]*[wW]arehouse/i.test(vueSrc)}`
+    `取字典=${/warehouseDictionaryApi\.listWarehouses\(\)/.test(vueSrc)} 控件=${/v-model="filter\.warehouseCode"/.test(ptTpl)} 明确零行=${/明确零行/.test(stripComments(ptTpl))} 无旧口径=${!/暂未生效/.test(stripComments(ptTpl))} 传参=${/supplyWarehouseCode: filterText\(filter\.value\.warehouseCode\) \|\| undefined/.test(currentFilterParamsBlock)}`
   )
 
   // PT28 「来源单据类型」的**值域**＝冻结 07 v5.1.17 §5 PSA 表第 4221 行的五值
@@ -18643,6 +19006,861 @@ function verifyPeggingTraceStatic() {
     'PT28 静态：来源单据类型值域＝冻结五值（不混「供给类型」七码），下拉与行内取词同词典',
     pt28,
     `块=${sdtDictBlock.length > 0} 五值齐=${pt28Five.every((c) => new RegExp(`\\b${c}:`).test(sdtDictBlock))} 无七码=${!/\b(INVENTORY|WIP|INTER_FACTORY_ORDER|NEW_REQUIREMENT)\s*:/.test(sdtDictBlock)} 下拉走词典=${/Object\.entries\(SUPPLY_DOCUMENT_TYPE_LABELS\)/.test(vueSrc)} 行内取词=${/supplyDocumentTypeLabel\(row\.supplyDocumentType\)/.test(vueSrc)}`
+  )
+
+  // PT29 F2 工厂下拉（代码＋名称）：候选源 = `GET /api/governance/factories`（挂 aps.plan.view）
+  //   ⚠️ **2026-12-01 用户拍板：页面只留一个工厂下拉**，绑**需求工厂** `demandFactoryCode`
+  //      （旧口径「需求/供给两个独立下拉」作废；后端 `supplyFactoryCode` 谓词仍在，只是不再有控件）。
+  //   ⚠️ 候选取不到 ⇒ 回落手填框（谓词只认码，手填照样生效）⇒ 不摆空下拉（假筛选）。
+  const pt29 =
+    /domainApi\.listFactories\(\)/.test(vueSrc) &&
+    /`\$\{f\.code\}（\$\{f\.name\}）`/.test(vueSrc) &&
+    /v-model="filter\.demandFactoryCode"/.test(ptTpl) &&
+    !/v-model="filter\.supplyFactoryCode"/.test(ptTpl) &&
+    /v-if="factoryOptions\.length"/.test(ptTpl) &&
+    /v-else/.test(ptTpl) &&
+    /factoryOptionsFailed/.test(ptTpl)
+  assert(
+    'PT29 静态：F2 工厂下拉走工厂字典（代码＋名称）、只留一个下拉绑需求工厂、取不到回落手填',
+    pt29,
+    `取候选=${/domainApi\.listFactories\(\)/.test(vueSrc)} 代码＋名称=${/`\$\{f\.code\}（\$\{f\.name\}）`/.test(vueSrc)} 需求厂=${/v-model="filter\.demandFactoryCode"/.test(ptTpl)} 无供给厂控件=${!/v-model="filter\.supplyFactoryCode"/.test(ptTpl)} 候选判据=${/v-if="factoryOptions\.length"/.test(ptTpl)} 回落=${/v-else/.test(ptTpl)} 失败说明=${/factoryOptionsFailed/.test(ptTpl)}`
+  )
+
+  // PT30 F5 来源单据号 与 来源单据类型 联动（选采购类 ⇒ 提示填 PO 号）
+  //   ⚠️ 判据锚**代码**（`PO_LIKE_DOCUMENT_TYPES` 这行常量），不锚页面文案
+  //      （文案在文件头变更日志里也出现过 ⇒ 锚文案会假绿）。
+  const pt30 =
+    /const PO_LIKE_DOCUMENT_TYPES = \['PURCHASE_ORDER', 'PIPELINE'\]/.test(vueSrc) &&
+    /const supplyDocumentNoHint = computed/.test(vueSrc) &&
+    /v-if="supplyDocumentNoHint"/.test(vueSrc) &&
+    /来源单据号请填采购单号（PO 号）/.test(stripComments(vueSrc))
+  assert(
+    'PT30 静态：F5 选采购类来源单据类型 ⇒ 提示来源单据号填 PO 号',
+    pt30,
+    `采购类码表=${/const PO_LIKE_DOCUMENT_TYPES = \['PURCHASE_ORDER', 'PIPELINE'\]/.test(vueSrc)} 提示计算=${/const supplyDocumentNoHint = computed/.test(vueSrc)} 模板挂载=${/v-if="supplyDocumentNoHint"/.test(vueSrc)} 文案=${/来源单据号请填采购单号（PO 号）/.test(stripComments(vueSrc))}`
+  )
+
+  // PT31 筛选条**只留 F1～F5 五项**（2026-12-01 用户拍板「筛选区只要这几项」）
+  //   ① 计数锁死：`.filter-item` 必须**恰好 5 个**（多一个控件就是没照做；少一个也是）。
+  //   ② 五个控件各锁自己的绑定：物料 / 工厂(需求) / 仓库 / 来源单据类型 / 来源单据号。
+  //   ③ F1 必须是**可输入**下拉（`allow-create`）⇒ 候选端点未开放时手输即生效。
+  const pt31Items = (ptTpl.match(/class="filter-item"/g) || []).length
+  const pt31 =
+    pt31Items === 5 &&
+    /v-model="filter\.materialCode"/.test(ptTpl) &&
+    /v-model="filter\.demandFactoryCode"/.test(ptTpl) &&
+    /v-model="filter\.warehouseCode"/.test(ptTpl) &&
+    /v-model="supplyDocumentTypes"/.test(ptTpl) &&
+    /v-model="filter\.supplyDocumentNo"/.test(ptTpl) &&
+    /allow-create/.test(ptTpl)
+  assert(
+    'PT31 静态：筛选条只留 F1～F5 五项（物料/工厂/仓库/来源单据类型/来源单据号），物料可手输',
+    pt31,
+    `控件数=${pt31Items} 物料=${/v-model="filter\.materialCode"/.test(ptTpl)} 工厂=${/v-model="filter\.demandFactoryCode"/.test(ptTpl)} 仓库=${/v-model="filter\.warehouseCode"/.test(ptTpl)} 单据类型=${/v-model="supplyDocumentTypes"/.test(ptTpl)} 单据号=${/v-model="filter\.supplyDocumentNo"/.test(ptTpl)} 可手输=${/allow-create/.test(ptTpl)}`
+  )
+
+  // PT32 供给清单的三条**不许编**的纪律（2026-12-01 供给清单改版）：
+  //   ① **晚到判不出来**：晚到＝供给可用时间 > 需求需用时间；后端 PSA **没有需求时点**
+  //      ⇒ `needBy` 恒 null、`late` 恒 null ⇒ 页面写「未判定（晚到定义待裁定）」，
+  //      **不许拿 ETA / 供给时间顶替需求时点**，也**不许**写成「晚到 0」（那是「没有晚到」）。
+  //   ② **缺口按需求聚合**（稿 §2.3.3 / UI-05）：需求节点在 `demandNodes` 里，
+  //      缺口＝需求量 − 已承接合计，**不是**逐笔 Allocation 相减。
+  //   ③ **口径不完整不落数字**：`gapReliable=false` ⇒ `gapQty=null`（沿用 11-26 假缺口止血）。
+  // ⚠️ 2026-12-01 修正判据写法（**存在性 ⇒ 全量否定**）：
+  //   原来判据是 `/needBy: null,/`（**存在**一处 null 就算过）
+  //   ⇒ 只要代码里**别处**还有一处 `needBy: null,`，变异打不红 ⇒ 假绿。
+  //   起因：本轮给需求节点加了 `scopePending` 字段 ⇒ `needBy: null,` 从 1 处变 3 处。
+  //   ⇒ 改成「**代码里不许出现任何 `needBy: <非 null>` 的赋值**」（全量否定），
+  //   命中与否都不再受「别处还有没有 null」影响。
+  //   接口签名 `needBy: string | null` / `late: boolean | null` 是**类型声明**，先剔除。
+  // ⚠️ 2026-12-01（用户拍板甲案）：主表第 ⑧ 列的分配带行头「晚到未判定（晚到定义待裁定）」
+  //   连同分配带**一起撤了** ⇒ 判据改锚到**展开行逐笔**的「未判定（晚到定义待裁定）」，
+  //   并加一条负向（不许出现「晚到 0 / 晚到 0 笔」）。
+  // ⚠️ 2026-12-01（本轮五）：逐笔卡片改**表格** ⇒ 卡片里的「晚到」整块下线
+  //   ⇒ 判据改成**负向**：页面**不许再出现晚到列/晚到判定**（用户字段清单里没有「晚到」），
+  //     但**必须仍写明「晚到判不出来 + 定义待裁定」**（不许悄悄把晚到判成 0 或直接消失）。
+  // ⚠️ 表格行（`destRows`）多了一个 `needBy: d.needBy` —— 那是**纯搬运**（节点值恒 null）
+  //   ⇒ 负向判据放行「null」与「d.needBy」两种，其它一律算违规（真值/字面量都算）。
+  const pt32Code = storeCode
+    .replace(/needBy: string \| null/g, '')
+    .replace(/late: boolean \| null/g, '')
+  const pt32 =
+    !/needBy:(?!\s*null)(?!\s*d\.needBy)/.test(pt32Code) &&
+    !/late:(?!\s*null)/.test(pt32Code) &&
+    /needBy: null/.test(storeSrc) &&
+    /late: null/.test(storeSrc) &&
+    /demandNodes/.test(storeSrc) &&
+    /gapReliable/.test(storeSrc) &&
+    !/label="晚到"/.test(stripComments(ptTpl)) &&
+    !/未判定（晚到定义待裁定）/.test(stripComments(ptTpl)) &&
+    !/晚到\s*0(\s*笔|\s*条)?/.test(stripComments(ptTpl)) &&
+    /晚到判不出来/.test(stripComments(ptTpl)) &&
+    /晚到定义/.test(stripComments(ptTpl)) &&
+    /本次口径不完整，算不准/.test(stripComments(ptTpl)) &&
+    !/已按需求时点筛选/.test(stripComments(ptTpl))
+  assert(
+    'PT32 静态：供给清单晚到判不出来（不用 ETA 顶替需求时点）、晚到列未上线、缺口按需求聚合、口径不完整显「—」',
+    pt32,
+    `needBy无非null赋值=${!/needBy:(?!\s*null)(?!\s*d\.needBy)/.test(pt32Code)} late无非null赋值=${!/late:(?!\s*null)/.test(pt32Code)} needBy恒null=${/needBy: null/.test(storeSrc)} late恒null=${/late: null/.test(storeSrc)} 需求节点=${/demandNodes/.test(storeSrc)} 缺口可靠性=${/gapReliable/.test(storeSrc)} 无晚到列=${!/label="晚到"/.test(stripComments(ptTpl))} 无晚到未判定=${!/未判定（晚到定义待裁定）/.test(stripComments(ptTpl))} 无晚到0=${!/晚到\s*0(\s*笔|\s*条)?/.test(stripComments(ptTpl))} 晚到判不出来=${/晚到判不出来/.test(stripComments(ptTpl))} 晚到定义待裁=${/晚到定义/.test(stripComments(ptTpl))} 口径不完整=${/本次口径不完整，算不准/.test(stripComments(ptTpl))}`
+  )
+
+  // PT33 展开行（2026-12-01 本轮五：改成「来源摘要 + 承接明细表」）：
+  //   ① store 必须给**需求级**表格行（`destRows`：一行 = 一个需求，同一需求不重复成行）；
+  //   ② 后端给不出的位必须**写未提供并注明原因**（需求时点 / 需求级清单 / 订单号），
+  //      **不许留空、不许编**。
+  //   ⚠️ 2026-12-01（P07-R12）：**订单交期后端已给**（客户交期 / 承诺交期两列）
+  //      ⇒ 旧判据「未提供（后端未给订单交期）」作废，改为「缺值走 dueDateText 写「未提供」」。
+  //      「未承接的需求（分配量 0）」的说明也改了措辞（后端确实没有需求级清单）。
+  //   ⚠️ 2026-12-01（本轮五）：逐笔卡片的「分配#N / 需求①」编号**整套下线**
+  //      （表格一行 = 一个需求 ⇒ 不需要编号）⇒ 旧判据（`seq: i + 1` 等）作废。
+  // 顶层订单的显示文本：**只给真实单号**（根订单号 → MTS 指令号），
+  //   **不许回落到内部订单 ID**（项目铁律：列表不显示自增 ID）。
+  //   判据框在 store 的 `destRows` 构造块里（`rootOrderId` 只用于「独立详情」跳转，是合法的）。
+  const destRowsBuilderBlock = (() => {
+    const i = storeCode.indexOf('const destRows: PeggingDestRow[]')
+    if (i < 0) return ''
+    // 取一段窗口即可：判据只读其中的 `rootOrderNo:` 那一行
+    // （⚠️ 不能切到 `return {` 为止 —— 那样刚好把要判的行切掉了）
+    return storeCode.slice(i, i + 1200)
+  })()
+  const rootOrderNoLine = (destRowsBuilderBlock.match(/rootOrderNo:[^\n]*/) || [''])[0]
+  const pt33 =
+    /destRows: PeggingDestRow\[\]/.test(storeSrc) &&
+    /const firstAllocOf = new Map<string, PeggingTraceDto>\(\)/.test(storeSrc) &&
+    /未提供（后端没有给需求级清单，未承接的需求不在分配表里）/.test(stripComments(ptTpl)) &&
+    /未提供（后端未给订单号）/.test(stripComments(ptTpl)) &&
+    /row\.needBy \?\? '未提供'/.test(stripComments(ptTpl)) &&
+    /function dueDateText/.test(vueSrc) &&
+    /v \? String\(v\)\.slice\(0, 10\) : '未提供'/.test(vueSrc)
+  assert(
+    'PT33 静态：展开行给需求级表格行（destRows）+ 后端缺位写「未提供」并注明原因（交期已由后端给，走 dueDateText）',
+    pt33,
+    `需求级行=${/destRows: PeggingDestRow\[\]/.test(storeSrc)} 首笔映射=${/const firstAllocOf = new Map<string, PeggingTraceDto>\(\)/.test(storeSrc)} 需求级清单=${/未提供（后端没有给需求级清单，未承接的需求不在分配表里）/.test(stripComments(ptTpl))} 订单号=${/未提供（后端未给订单号）/.test(stripComments(ptTpl))} 需求时点=${/row\.needBy \?\? '未提供'/.test(stripComments(ptTpl))} 交期取值=${/v \? String\(v\)\.slice\(0, 10\) : '未提供'/.test(vueSrc)}`
+  )
+
+  // PT33d 承诺性：来源摘要里的承诺性是**整组**的。
+  //   ⚠️ 2026-12-01（本轮五）：逐笔卡片下线 ⇒ 表格行是**需求级**，
+  //      同一需求的多笔分配**承诺性可能不同** ⇒ 在需求行上给一个承诺性就是**编** ⇒
+  //      表格里**不许**出现承诺性列；承诺性仍留在来源摘要（整组真值）。
+  const commitmentKvCount = (stripComments(ptTpl).match(/chain-k">承诺性</g) || []).length
+  const pt33d = commitmentKvCount >= 1 && !/label="承诺性"/.test(destTablePlain)
+  assert(
+    'PT33d 静态：承诺性只在来源摘要给整组真值；需求级表格不许单列承诺性（同需求多笔可能不同）',
+    pt33d,
+    `来源摘要承诺性处数=${commitmentKvCount}（须≥1） 表格无承诺性列=${!/label="承诺性"/.test(destTablePlain)}`
+  )
+
+  // PT33b 顶层订单的显示文本：**只给真实单号**（根订单号 → MTS 指令号），
+  //   **不许回落到内部订单 ID**（项目铁律：列表不显示自增 ID）。
+  //   判据框在 store 的 `destRows` 构造块里，只看 `rootOrderNo:` 那一行
+  //   （`rootOrderId` 另有一行，给「独立详情」跳转用，是合法的）。
+  const pt33b =
+    destRowsBuilderBlock.length > 0 &&
+    /rootOrderNo: fa\?\.rootOrderNo \?\? fa\?\.rootInstructionNo \?\? null/.test(rootOrderNoLine) &&
+    !/rootOrderId/.test(rootOrderNoLine)
+  assert(
+    'PT33b 静态：展开行顶层订单只给真实单号（根订单号 / MTS 指令号），不回落到内部订单 ID',
+    pt33b,
+    `构造块取到=${destRowsBuilderBlock.length > 0} 单号行=${rootOrderNoLine.trim()} 不含内部ID=${!/rootOrderId/.test(rootOrderNoLine)}`
+  )
+
+  // PT33c 「未承接的需求（分配量 0）」那条占位：**它不是一笔分配、也不是表格的一行**
+  //   ⇒ 不得挂 `.chain-alloc`，也不许落进表格里（落进表格会被读成「一条需求行」）。
+  const ptTplPlain = stripComments(ptTpl)
+  // ⚠️ 2026-12-01（本轮七）：prettier 会按 printWidth **折行中文正文**
+  //   （`未承接的需求（分配量 0）` 被拆成「…（分配量」＋「0）：…」两行）
+  //   ⇒ 判据不能拿**连续字面量**去搜模板 ⇒ 这里用**压平空白**的副本来定位。
+  const ptTplFlat = ptTplPlain.replace(/\s+/g, ' ')
+  const unfilledBlock = (() => {
+    const i = ptTplFlat.indexOf('未承接的需求（分配量 0）')
+    if (i < 0) return ''
+    const start = ptTplFlat.lastIndexOf('<div', i)
+    const end = ptTplFlat.indexOf('>', i)
+    return start >= 0 && end > start ? ptTplFlat.slice(start, end + 1) : ''
+  })()
+  const pt33c =
+    unfilledBlock.length > 0 &&
+    /chain-unfilled/.test(unfilledBlock) &&
+    !/chain-alloc/.test(stripComments(vueSrc)) &&
+    !/dest-table/.test(unfilledBlock)
+  assert(
+    'PT33c 静态：「未承接的需求（分配量 0）」占位不是分配行（不挂 .chain-alloc、不落进承接明细表）',
+    pt33c,
+    `占位取到=${unfilledBlock.length > 0} 挂未承接类名=${/chain-unfilled/.test(unfilledBlock)} 全页无卡片类=${!/chain-alloc/.test(stripComments(vueSrc))} 不在表格内=${!/dest-table/.test(unfilledBlock)}`
+  )
+
+  /* ===== PT34～PT37：5号位 2026-12-01《复函4号位：P07 五项回执》本轮落码 =====
+   *
+   * 本轮四件已落码的前端对应面：
+   *   · **P07-R13 归组端点 + 来源键下钻** ⇒ 主表走 `/supplies`，「只看这个来源」按来源键下钻
+   *   · **P07-R12 需求交期两列** ⇒ 展开行给「客户交期 / 承诺交期」，**不自己判晚到**
+   *   · **P07-R9 仓库谓词** ⇒ 谓词已上线但库里该列为空 ⇒ 明确零行
+   *   · **§二 单 PI 位置总量** ⇒ PI 类型的需求给「PI 位置总量」（位置快照口径）
+   *
+   * ⚠️ 判据锚点必须落在**代码**上，不能落在文件头注释里（探针读源码不剥注释 ⇒ 只锚字面量
+   *   会被注释里的同一句话顶成假绿）⇒ 负向判据一律打在 `stripComments` 过的源码上。
+   */
+  const piApiSrc = readSrc('api/aps-v1/pi.ts')
+
+  // PT34 API 层：服务端归组端点 + DTO 字段 + **前端不拼来源身份**
+  //   ⚠️ 来源身份（`DOC:类型|厂|单号` / `MAT:类型|厂|物料`）**由后端给**（P07-R13）
+  //      ⇒ 前端一旦自己拼，改了归组表达式就与后端对不上（且库存类会被拼错）。
+  const pt34 =
+    /url: '\/api\/pegging-trace\/supplies'/.test(apiSrc) &&
+    /url: '\/api\/pegging-trace\/supplies\/count'/.test(apiSrc) &&
+    // ⚠️ 2026-12-01：`supplies` 的返回类型变长 ⇒ prettier 把签名拆成多行
+    //   ⇒ 判据必须容忍换行（`\s*`），否则签名一改长就假红。
+    /async supplies\(\s*query: PeggingSupplyQuery/.test(apiSrc) &&
+    /async suppliesCount\(query: PeggingSupplyQuery\)/.test(apiSrc) &&
+    /export interface PeggingSupplyGroupDto/.test(typesSrc) &&
+    /supplySourceKey: string/.test(typesSrc) &&
+    /allocatedQtySum: number/.test(typesSrc) &&
+    /hasCrossFactoryEdge\?: boolean \| null/.test(typesSrc) &&
+    !/DOC:/.test(storeCode) &&
+    !/MAT:/.test(storeCode)
+  assert(
+    'PT34 静态：供给清单服务端归组端点齐（/supplies + /supplies/count）+ DTO 字段齐，前端不自己拼来源身份',
+    pt34,
+    `列表端点=${/url: '\/api\/pegging-trace\/supplies'/.test(apiSrc)} 计数端点=${/url: '\/api\/pegging-trace\/supplies\/count'/.test(apiSrc)} DTO=${/export interface PeggingSupplyGroupDto/.test(typesSrc)} 来源键字段=${/supplySourceKey: string/.test(typesSrc)} 承接量字段=${/allocatedQtySum: number/.test(typesSrc)} 跨厂字段=${/hasCrossFactoryEdge\?: boolean \| null/.test(typesSrc)} 前端拼身份=${/DOC:/.test(storeCode) || /MAT:/.test(storeCode)}`
+  )
+
+  // ⚠️ 本组页面源码里有 **HTML 注释**（`<!-- -->`）：`stripComments` 只剥 `/* */` 与 `//`，
+  //   剥不掉 HTML 注释 ⇒ 模板注释里写的「只看这个来源」等字样会让负向判据**假红**。
+  //   ⇒ 本组统一用 `vueCode`（先剥 HTML 注释、再剥代码注释）做负向判定。
+  const vueCode = stripComments(vueSrc.replace(/<!--[\s\S]*?-->/g, ''))
+
+  // PT35 来源级下钻入口**已撤**（2026-12-01 用户拍板：供给事实列只写紧凑身份，不给「只看这个来源」）
+  //   ⇒ 页面**不许**再有下钻链接 / 下钻提示条 / 取消入口；store 的**下钻筛选位**也一并撤掉
+  //   （留着会让人以为还能按来源筛）。
+  //   ⚠️ 但**展开行下钻取数**必须还在（`loadSupplySourceDetail` 认 `supplySourceKey`
+  //     ⇒ 承接明细表取全量）⇒ 这一条只锁「入口撤了」，不锁「能力没了」。
+  //   ⚠️ 负向必须跑在 `vueCode` 上：文件头变更日志里就写着「只看这个来源」这几个字。
+  //   ⚠️ 正向必须**框死在下钻的列表调用里**：`supplySourceKey: key` 这串字面量在下钻函数里有
+  //     **两处**（列表下钻 ＋ count）⇒ 只框函数体仍会被 count 那处顶住 ⇒ 变异打不红（假绿）。
+  const supplyDrillBlock = (() => {
+    const i = storeSrc.indexOf('async function loadSupplySourceDetail')
+    if (i < 0) return ''
+    const rest = storeSrc.slice(i + 10)
+    const j1 = rest.indexOf('\n  async function ')
+    const j2 = rest.indexOf('\n  function ')
+    const ends = [j1, j2].filter((n) => n >= 0)
+    const end = ends.length ? Math.min(...ends) : rest.length
+    return storeSrc.slice(i, i + 10 + end)
+  })()
+  const supplyDrillListBlock = (() => {
+    const i = supplyDrillBlock.indexOf('peggingTraceApi.list({')
+    return i < 0 ? '' : supplyDrillBlock.slice(i, i + 160)
+  })()
+  const pt35 =
+    /supplySourceKey: key/.test(supplyDrillListBlock) &&
+    !/只看这个来源/.test(vueCode) &&
+    !/已下钻到来源/.test(vueCode) &&
+    !/取消下钻/.test(vueCode) &&
+    !/focusSupplySource/.test(vueCode) &&
+    !/clearSupplySourceDrill/.test(vueCode) &&
+    !/filter\.value\.supplySourceKey/.test(vueCode) &&
+    !/supplySourceKey: filter\.value\.supplySourceKey/.test(storeCode)
+  assert(
+    'PT35 静态：页面**不再有**「只看这个来源」下钻入口与提示条（用户 2026-12-01 拍板撤除），但展开行下钻取数仍在',
+    pt35,
+    `展开行下钻取数=${/supplySourceKey: key/.test(supplyDrillListBlock)} 无下钻链接=${!/只看这个来源/.test(vueCode)} 无提示条=${!/已下钻到来源/.test(vueCode)} 无取消入口=${!/取消下钻/.test(vueCode)} 无下钻函数=${!/focusSupplySource/.test(vueCode) && !/clearSupplySourceDrill/.test(vueCode)} 无下钻筛选位=${!/filter\.value\.supplySourceKey/.test(vueCode) && !/supplySourceKey: filter\.value\.supplySourceKey/.test(storeCode)}`
+  )
+
+  // PT44 供给事实列＝**一行紧凑写法**「类型中文名[供给工厂码] 单据号」（用户 2026-12-01 拍板）
+  //   形态例：`库存[CN] BE13140`
+  //   ⚠️ 负向必须**按内容作用域**（只截「供给事实」这一列的模板块）且跑在剥注释后的源码上：
+  //     ① 模板注释里就写着「无（自有库存）」「只看这个来源」这几个字（说明「撤了什么」）；
+  //     ② `supplyIdentityText`（含「无（自有库存）」）在**展开行的来源摘要**里仍在用
+  //        ⇒ 全局否定会误伤 ⇒ 必须框死在这一列里。
+  const supplyFactBlock = (() => {
+    const i = vueSrc.indexOf('label="供给事实"')
+    if (i < 0) return ''
+    const j = vueSrc.indexOf('</ElTableColumn>', i)
+    return j < 0 ? '' : vueSrc.slice(i, j)
+  })()
+  const supplyFactCode = stripComments(supplyFactBlock.replace(/<!--[\s\S]*?-->/g, ''))
+  const pt44 =
+    /supplyTypeLabel\(row\.supplyType\)/.test(supplyFactCode) &&
+    /\[{{ row\.supplyFactoryCode }}\]/.test(supplyFactCode) &&
+    /v-if="row\.supplyDocumentNo"/.test(supplyFactCode) &&
+    !/ElTag/.test(supplyFactCode) &&
+    !/supplyIdentityText/.test(supplyFactCode) &&
+    !/只看这个来源/.test(supplyFactCode) &&
+    !/无（自有库存）/.test(supplyFactCode)
+  assert(
+    'PT44 静态：供给事实列是**一行紧凑写法**「类型[工厂] 单据号」（徽标 / 归组长文 / 下钻入口全撤）',
+    pt44,
+    `类型中文名=${/supplyTypeLabel\(row\.supplyType\)/.test(supplyFactCode)} 工厂方括号=${/\[{{ row\.supplyFactoryCode }}\]/.test(supplyFactCode)} 单据号位=${/v-if="row\.supplyDocumentNo"/.test(supplyFactCode)} 无徽标=${!/ElTag/.test(supplyFactCode)} 无归组长文=${!/supplyIdentityText/.test(supplyFactCode)} 无下钻入口=${!/只看这个来源/.test(supplyFactCode)}`
+  )
+
+  // PT36 需求交期两列（P07-R12）＋ **不自己判晚到**
+  //   ⚠️ 库里约 4.5% 是 2016～2019 的历史旧交期 ⇒ 直接判晚到会整片标红
+  //      ⇒ 晚到定义**待 0号位 裁** ⇒ 页面只把两列显示出来。
+  //   ⚠️ 2026-12-01（本轮五）：两列改在**承接明细表**里（`row.demandDueDate` / `row.promisedDate`，
+  //      旧的 `cr.allocation.*` 逐笔链已撤）⇒ 取值锚点跟着换。
+  const pt36 =
+    /demandDueDate\?: string \| null/.test(typesSrc) &&
+    /promisedDate\?: string \| null/.test(typesSrc) &&
+    /row\.demandDueDate/.test(vueSrc) &&
+    /row\.promisedDate/.test(vueSrc) &&
+    /晚到定义/.test(stripComments(ptTpl)) &&
+    // store 里 late 恒 null（`late: null` 之外**没有** true/false 赋值 ⇒ 页面判不出晚到）
+    /late: null/.test(storeSrc) &&
+    !/late: (true|false)/.test(storeCode) &&
+    // 页面**不拿两列交期自己比大小**（比了就是自己判晚到 ⇒ 4.5% 历史旧交期会整片标红）
+    !/row\.demandDueDate\s*[<>]/.test(vueSrc) &&
+    !/row\.promisedDate\s*[<>]/.test(vueSrc)
+  assert(
+    'PT36 静态：展开行给「客户交期 / 承诺交期」两列，且**不自己判晚到**（late 恒 null，晚到定义待裁定）',
+    pt36,
+    `客户交期字段=${/demandDueDate\?: string \| null/.test(typesSrc)} 承诺交期字段=${/promisedDate\?: string \| null/.test(typesSrc)} 页面取客户交期=${/row\.demandDueDate/.test(vueSrc)} 页面取承诺交期=${/row\.promisedDate/.test(vueSrc)} 待裁定说明=${/晚到定义/.test(stripComments(ptTpl))} late恒null=${/late: null/.test(storeSrc) && !/late: (true|false)/.test(storeCode)} 未自己比交期=${!/row\.demandDueDate\s*[<>]/.test(vueSrc) && !/row\.promisedDate\s*[<>]/.test(vueSrc)}`
+  )
+
+  // PT37 单 PI 位置总量（5号位 2026-12-01 复函 §二 新端点）
+  //   口径＝该 PI 全部 Position 行 Quantity 之和，**不是 PSA 供给量** ⇒ 必须写明。
+  //   ⚠️ 2026-12-01（本轮五）：列改在承接明细表里 ⇒ 判据锚 `label="PI 位置总量"` 与需求行的 orderType。
+  const pt37 =
+    /encodeURIComponent\(productionInstructionNo\)\}\/total/.test(piApiSrc) &&
+    /piApi\.total\(/.test(vueSrc) &&
+    /label="PI 位置总量"/.test(vueSrc) &&
+    /位置快照口径/.test(stripComments(ptTpl)) &&
+    /row\.orderType === 'PRODUCTION_INSTRUCTION'/.test(vueSrc)
+  assert(
+    'PT37 静态：PI 类型的需求给「PI 位置总量」（走 /pi-position/{piNo}/total，注明位置快照口径）',
+    pt37,
+    `端点=${/encodeURIComponent\(productionInstructionNo\)\}\/total/.test(piApiSrc)} 调用=${/piApi\.total\(/.test(vueSrc)} 模板列=${/label="PI 位置总量"/.test(vueSrc)} 口径说明=${/位置快照口径/.test(stripComments(ptTpl))} 仅PI类型=${/row\.orderType === 'PRODUCTION_INSTRUCTION'/.test(vueSrc)}`
+  )
+
+  /* ===== PT38～PT41：2026-12-01 本轮「展开事件修死绑定 ＋ 两阶段出数」 =====
+   *
+   * 本轮落码（依据 5号位 2026-12-01《复函4号位：P07 五项回执》）：
+   *   · **PT38 展开事件**：Element Plus 2.9 的表**没有** `row-expand` 事件（只有 `expand-change`）
+   *     ⇒ 原先写 `@row-expand` 是**死绑定** ⇒ 点了展开箭头明细永远不取数（本轮修的真缺陷）
+   *   · **PT39 两阶段出数**：链条先出来（「已承接 / 缺口」暂显「正在补齐订单口径」），
+   *     订单口径在后台补齐后回填真数字
+   *   · **PT40 「需」有真值来源**：不再写死 0（0 是假数）
+   *   · **PT41 取不全不落数字**：订单口径没取全 ⇒ 该需求不落「已承接 / 缺口」
+   *
+   * ⚠️ 负向判据一律打在 `stripComments` 过的源码上（文件头注释里写了
+   *   「`@row-expand` 是死绑定」这句话 ⇒ 不剥注释的话负向判据会被自己的整改说明顶成假红）。
+   */
+  const ptVueCode = stripComments(vueSrc)
+
+  // PT38 展开事件名必须是 `expand-change`，且**不得**再有 `row-expand`
+  const pt38 =
+    /@expand-change="onGroupExpand"/.test(ptVueCode) &&
+    !/@row-expand/.test(ptVueCode) &&
+    /function onGroupExpand\(/.test(ptVueCode) &&
+    // `expand-change` 不带「这次是展开还是收起」⇒ 必须按「本行在不在展开列表里」判断
+    /expanded\.some\(/.test(ptVueCode)
+  assert(
+    'PT38 静态：展开事件用 `expand-change`（EP 2.9 没有 `row-expand` ⇒ 死绑定会让展开永远不取数）',
+    pt38,
+    `绑定=${/@expand-change="onGroupExpand"/.test(ptVueCode)} 无row-expand=${!/@row-expand/.test(ptVueCode)} 处理函数=${/function onGroupExpand\(/.test(ptVueCode)} 展开判定=${/expanded\.some\(/.test(ptVueCode)}`
+  )
+
+  // PT39 两阶段出数：阶段一先落链条（pending），阶段二回填真值
+  //   ⚠️ 2026-12-01（本轮五）：`buildSupplyDetail` 多了 meta（页码/每页条数/总数），
+  //      且下钻不再有 500 行截断 ⇒ 第一个入参由 `truncated` 改成常量 `false`。
+  const pt39 =
+    /buildSupplyDetail\(rows, false, false, new Map\(\), true, meta\)/.test(storeCode) &&
+    /buildSupplyDetail\(rows, false, complete, agg, false, meta\)/.test(storeCode) &&
+    /demandScopePending/.test(storeCode) &&
+    /scopePending/.test(storeCode) &&
+    /正在补齐订单口径/.test(stripComments(ptTpl)) &&
+    /本次口径不完整，算不准/.test(stripComments(ptTpl))
+  assert(
+    'PT39 静态：需求「已承接 / 缺口」两阶段出数（先显「正在补齐订单口径」，补齐后落真数字）',
+    pt39,
+    `阶段一=${/buildSupplyDetail\(rows, false, false, new Map\(\), true, meta\)/.test(storeCode)} 阶段二=${/buildSupplyDetail\(rows, false, complete, agg, false, meta\)/.test(storeCode)} 明细级pending=${/demandScopePending/.test(storeCode)} 需求级pending=${/scopePending/.test(storeCode)} 页面待补文案=${/正在补齐订单口径/.test(stripComments(ptTpl))} 页面不完整文案=${/本次口径不完整，算不准/.test(stripComments(ptTpl))}`
+  )
+
+  // PT40 「需」必须有真值来源（同一需求在多笔分配上重复 ⇒ 取组内 max），不许写死 0
+  const pt40 =
+    /const selfAgg = aggregateDemands\(rows\)/.test(storeCode) &&
+    /demandQty: selfAgg\.get\(seg\.demandKey\)\?\.demandQty \?\? 0/.test(storeCode) &&
+    !/demandQty: 0,\s*\n\s*allocatedQty: null/.test(storeCode)
+  assert(
+    'PT40 静态：需求「需」取行内聚合真值（不写死 0 —— 0 是假数）',
+    pt40,
+    `行内聚合=${/const selfAgg = aggregateDemands\(rows\)/.test(storeCode)} 取值=${/demandQty: selfAgg\.get\(seg\.demandKey\)\?\.demandQty \?\? 0/.test(storeCode)} 无写死0=${!/demandQty: 0,\s*\n\s*allocatedQty: null/.test(storeCode)}`
+  )
+
+  // PT41 订单口径没取全 ⇒ **不落数字**（宁可不显示，不显示偏小的假缺口）
+  const pt41 =
+    /if \(got\.truncated\) \{[\s\S]{0,320}?complete = false[\s\S]{0,120}?continue/.test(storeCode)
+  assert(
+    'PT41 静态：订单口径取不全（截断/失败）的需求不落「已承接 / 缺口」数字',
+    pt41,
+    `截断分支=${/if \(got\.truncated\) \{[\s\S]{0,320}?complete = false[\s\S]{0,120}?continue/.test(storeCode)}`
+  )
+
+  /* ===== PT42：2026-12-01（用户拍板甲案）供给清单第 ⑧ 列「承接去向」 =====
+   *
+   * 改动：第 ⑧ 列「承接（分配带）」→ **「承接去向」纯文字数字**：
+   *   客户订单 N 张 · 生产指示 M 张 ／ 承接需求 X 条 · 涉及物料 Y 种
+   *   （四个数全部取**后端行内真值**，零后端改动）。
+   * 撤掉两样东西（本条就是防止它们被加回来）：
+   *   ① **分配带条形图**：唯一能上色的维度「晚到」永远判不出来 ⇒ 953 段全同色；
+   *      段宽按分配量占比又被 `min-width` 吃光 ⇒ 纯装饰，工厂用户读不出东西。
+   *   ② **旧行头「500 个需求」**：取的是展开下钻的行数，而下钻被后端 **500 行上限**截断
+   *      ⇒ 屏幕上是上限不是真值（dev 实测真值 953）⇒ 与真值并列会误导。
+   *
+   * ⚠️ 负向判据打在 `ptTplPlain`（HTML 注释与 JS 注释都剥掉）上 ——
+   *   文件头与模板注释里都写着「旧行头『500 个需求』」这句话，不剥注释会被自己的整改说明顶成假红。
+   */
+  const pt42 =
+    /label="承接去向"/.test(ptTplPlain) &&
+    !/label="承接（分配带）"/.test(ptTplPlain) &&
+    // 四个数取**后端行内真值**；锚在**脚本里的拼文本函数**上
+    //   （锚在模板插值上会被 prettier 拆行 / 被 v-if 那行顶成假绿）。
+    // ⚠️ 2026-12-04：四个数的拼文本**搬进了两个 helper**（`destHeadText` / `destSubText`）
+    //   —— 因为列表端点的 0 是「没算」⇒ 需要按 null 分支出文（写「点开查看」而不是 0）
+    //   ⇒ 模板插值已不再是拼文本的地方 ⇒ 判据跟着搬到 helper 的**函数体**里。
+    /客户订单 \$\{num\(so\)\} 张/.test(ptVueCode) &&
+    /生产指示 \$\{num\(pi\)\} 张/.test(ptVueCode) &&
+    /承接需求 \$\{num\(d\)\} 条/.test(ptVueCode) &&
+    /涉及物料 \$\{num\(kinds\)\} 种/.test(ptVueCode) &&
+    // ⚠️ 「没算」不许说成「是 0」：null 时显「点开查看」（不写数字）
+    /if \(so == null && pi == null\) return '顶层订单张数点开查看'/.test(ptVueCode) &&
+    /已承接 \$\{num\(row\.allocationCount\)\} 笔/.test(ptVueCode) &&
+    // ① 分配带不许回来（类名 / 三个旧函数 / 旧列名）
+    !/class="band"/.test(ptVueCode) &&
+    !/band-seg/.test(ptVueCode) &&
+    !/bandHeadText/.test(ptVueCode) &&
+    !/segmentsOf/.test(ptVueCode) &&
+    !/segmentTip/.test(ptVueCode) &&
+    // ② 500 行上限假数不许上屏（旧行头原文是「N 个需求 · 晚到…」；
+    //   ⚠️ 判据只能锚「个需求 ·」这个短语 —— 「这个需求」「哪个需求」在页面别处是正常文案）
+    !/个需求 ·/.test(ptVueCode) &&
+    !/demandNodes\.length/.test(ptVueCode) &&
+    // store 侧四个真值字段仍从后端映射（**经 `uncomputedCount` 归一「没算」**）
+    /salesOrderCount: uncomputedCount\(dto\.salesOrderCount, dto\.allocationCount\)/.test(
+      storeSrc
+    ) &&
+    /piOrderCount: uncomputedCount\(dto\.piOrderCount, dto\.allocationCount\)/.test(storeSrc) &&
+    /demandCount: uncomputedCount\(dto\.demandCount, dto\.allocationCount\)/.test(storeSrc) &&
+    /materialCount: uncomputedCount\(dto\.materialCount, dto\.allocationCount\)/.test(storeSrc)
+  assert(
+    'PT42 静态：供给清单第 ⑧ 列＝「承接去向」纯文字数字（客户订单/生产指示/需求条数/物料种数，取后端行内真值）；分配带与「500 行上限」假数已撤且不许回来',
+    pt42,
+    `列名=${/label="承接去向"/.test(ptTplPlain)} 旧列名残留=${/label="承接（分配带）"/.test(ptTplPlain)} 客户订单=${/客户订单 \$\{num\(so\)\} 张/.test(ptVueCode)} 生产指示=${/生产指示 \$\{num\(pi\)\} 张/.test(ptVueCode)} 需求=${/承接需求 \$\{num\(d\)\} 条/.test(ptVueCode)} 物料=${/涉及物料 \$\{num\(kinds\)\} 种/.test(ptVueCode)} 没算显点开查看=${/if \(so == null && pi == null\) return '顶层订单张数点开查看'/.test(ptVueCode)} 分配带残留=${/class="band"/.test(ptVueCode) || /band-seg/.test(ptVueCode) || /bandHeadText/.test(ptVueCode)} 上限假数残留=${/个需求 ·/.test(ptVueCode) || /demandNodes\.length/.test(ptVueCode)}`
+  )
+
+  /* ===== PT43：2026-12-01（本轮五）承接明细表的服务端分页 ＋ 跨来源快路径 =====
+   *
+   * 用户拍板「这个表格也用分页方式」⇒ 分页**必须在服务端**：
+   *   - dev 实测：下钻认 `skip`/`take`（10 页 × 100 覆盖全部 953 行、无重复、单调），
+   *     `count?supplySourceKey=` 返回真总数 953 ⇒ 前端能翻到最后一页。
+   *   ⇒ 旧口径「一次取满 500 行，可能没列全」**已作废** ⇒ 判据要求页码真进请求。
+   *
+   * 跨来源「已承接 / 缺口」加了**物料批量快路径**（500 行约 1.3s；逐订单 2.3s/单 ⇒ 12 单 27s）
+   *   ⇒ 判据要求：物料路径在**前**、逐订单只作**兜底**（物料取不全才走）。
+   */
+  const pt43 =
+    // 服务端分页：页码真进请求 + 总数走后端 count
+    /supplySourceKey: key/.test(storeCode) &&
+    /skip: \(p - 1\) \* size/.test(storeCode) &&
+    /take: Math\.min\(size, SUPPLY_SOURCE_TAKE\)/.test(storeCode) &&
+    /peggingTraceApi\.count\(\{ planVersionId: id, supplySourceKey: key \}\)/.test(storeCode) &&
+    /supplyDetailPages/.test(storeCode) &&
+    /supplyDetailPageSizes/.test(storeCode) &&
+    /supplyDetailTotals/.test(storeCode) &&
+    // 物料快路径在前、逐订单兜底在后
+    /loadMaterialScopeRows/.test(storeCode) &&
+    /loadMaterialScopeRows\(id, mat\)/.test(storeCode) &&
+    /peggingTraceApi\.count\(\{ planVersionId: id, materialCode \}\)/.test(storeCode) &&
+    /loadOrderScopeAgg\(rest, id\)/.test(storeCode) &&
+    // 负向：旧的「一次取满 500 行」截断口径不许回来
+    !/const truncated = rows\.length >= SUPPLY_SOURCE_TAKE/.test(storeCode)
+  assert(
+    'PT43 静态：承接明细表走服务端分页（skip/take + count 真总数）；跨来源口径先走物料批量、取不全才逐订单兜底',
+    pt43,
+    `来源键下钻=${/supplySourceKey: key/.test(storeCode)} skip=${/skip: \(p - 1\) \* size/.test(storeCode)} take=${/take: Math\.min\(size, SUPPLY_SOURCE_TAKE\)/.test(storeCode)} count真值=${/peggingTraceApi\.count\(\{ planVersionId: id, supplySourceKey: key \}\)/.test(storeCode)} 页码态=${/supplyDetailPages/.test(storeCode)} 物料快路径=${/loadMaterialScopeRows\(id, mat\)/.test(storeCode)} 物料计数=${/peggingTraceApi\.count\(\{ planVersionId: id, materialCode \}\)/.test(storeCode)} 逐订单兜底=${/loadOrderScopeAgg\(rest, id\)/.test(storeCode)} 无旧截断口径=${!/const truncated = rows\.length >= SUPPLY_SOURCE_TAKE/.test(storeCode)}`
+  )
+
+  /* ===== PT45～PT50：2026-12-01（本轮七）按 5号位 两份回执改四处读面 =====
+   *
+   * 依据《P07 筛选区 v1.3 与供给清单 v1.4 回执》**R15 / R18 / R21-③ / R21-④ / R22 / R26**
+   *   与《P07 运行侧两问回执》**§三 Q3 / §四 Q6**：
+   *   · **PT45 归组 total**（R15 / Q3）：`/supplies` 响应改包装对象 `{planVersionId,total,items[]}`
+   *     ⇒ api 层**两种形状都认**（新构建＝包装对象、旧构建＝裸数组）⇒ 页面不能因为
+   *       dev 旧构建就整页空表；store 先取 `res.total`，取不到才回落 `/supplies/count`
+   *       （两个端点同一 WHERE ⇒ 口径一致）。
+   *   · **PT46 物料候选**（R18）：`/api/pegging-trace/materials`（类级 `aps.plan.view`）
+   *     ⇒ 前端**防抖 + 最短 2 字符**（`Material` LIKE 全扫约 1.0s/次 ⇒ 逐字打会打满后端）。
+   *   · **PT47 需求级读面**（R21-③ / Q6）：`/demands` **批量 `rootOrderIds`**
+   *     （12 单一次 181ms）⇒ 取代逐单补齐（2.34s × 12 ≈ 28s）；端点 404 时**回落**旧路径。
+   *   · **PT48 品名＋单位**（R21-④）：后端投影在行里 ⇒ 前端**一行也不查主数据**
+   *     （治理端物料端点 5.35s/次、24 并发打满后端 ⇒ 撤掉逐行查主数据）。
+   *   · **PT49 仓码＋仓名**（R22）：行内字段优先（库里该列现值全空 ⇒ 显示「未提供」，键已在）。
+   *   · **PT50 内制口径**（R26）：页面写明「内制 Q/S/U 见 P03 制造净量账」⇒ 不在本页编内制量。
+   */
+  // 按接口/类型名切块（同名多处必须框死，否则「存在性」判据会被别处顶成假绿）
+  const apiBlock = (marker) => {
+    const i = apiSrc.indexOf(marker)
+    if (i < 0) return ''
+    const rest = apiSrc.slice(i + marker.length)
+    const j = rest.indexOf('\n  async ')
+    return j < 0 ? apiSrc.slice(i) : apiSrc.slice(i, i + marker.length + j)
+  }
+  const typeBlock = (name) => {
+    const i = typesSrc.indexOf(`export interface ${name} `)
+    if (i < 0) return ''
+    const j = typesSrc.indexOf('\nexport interface ', i + 1)
+    return j < 0 ? typesSrc.slice(i) : typesSrc.slice(i, j)
+  }
+  const apiSuppliesBlock = apiBlock('async supplies(')
+  const apiDemandsBlock = apiBlock('async demands(')
+
+  // PT45 `/supplies` 两种响应形状都认 ＋ total 取自响应（旧构建才回落 count）
+  const pt45 =
+    /url: '\/api\/pegging-trace\/supplies'/.test(apiSuppliesBlock) &&
+    /if \(Array\.isArray\(raw\)\) return \{ items: raw, total: null \}/.test(apiSuppliesBlock) &&
+    /const total = typeof raw\?\.total === 'number' \? raw\.total : null/.test(apiSuppliesBlock) &&
+    /const total = res\.total \?\? \(await peggingTraceApi\.suppliesCount\(base\)/.test(storeSrc) &&
+    // 负向：总数不许拿「本页行数」冒充（那是页大小，不是来源数）
+    !/const total = res\.items\.length/.test(storeCode)
+  assert(
+    'PT45 静态：供给清单 total 取自 /supplies 响应（新旧两种响应形状都认；旧构建才回落 /supplies/count）',
+    pt45,
+    `端点=${/url: '\/api\/pegging-trace\/supplies'/.test(apiSuppliesBlock)} 裸数组兼容=${/if \(Array\.isArray\(raw\)\) return \{ items: raw, total: null \}/.test(apiSuppliesBlock)} total解包=${/const total = typeof raw\?\.total === 'number' \? raw\.total : null/.test(apiSuppliesBlock)} store取total=${/const total = res\.total \?\? \(await peggingTraceApi\.suppliesCount\(base\)/.test(storeSrc)} 无本页行数冒充=${!/const total = res\.items\.length/.test(storeCode)}`
+  )
+
+  // PT46 物料候选端点 ＋ 前端防抖/最短 2 字符（R18 明令）
+  //   ⚠️ 负向锁「前端不再逐行查主数据」（治理端物料端点 5.35s/次 ⇒ 24 并发打满后端）
+  const pt46 =
+    /url: '\/api\/pegging-trace\/materials'/.test(apiSrc) &&
+    /async materials\(query: PeggingMaterialQuery\)/.test(apiSrc) &&
+    /const MATERIAL_SEARCH_MIN = 2/.test(vueSrc) &&
+    /const MATERIAL_SEARCH_DEBOUNCE = 300/.test(vueSrc) &&
+    /if \(q\.length < MATERIAL_SEARCH_MIN\)/.test(vueSrc) &&
+    /:remote-method="onMaterialSearch"/.test(vueSrc) &&
+    // 负向：候选请求只许在**下拉检索**这一处发（不许逐行调）
+    (vueSrc.match(/peggingTraceApi\.materials\(/g) || []).length === 1 &&
+    !/governance\/lookups\/materials/.test(ptVueCode) &&
+    !/procurement-manual-eta\/materials/.test(ptVueCode) &&
+    !/peggingTraceApi\.materials\(/.test(storeCode)
+  assert(
+    'PT46 静态：物料候选走 /api/pegging-trace/materials，且前端防抖 300ms + 最短 2 字符（不许逐行查主数据）',
+    pt46,
+    `端点=${/url: '\/api\/pegging-trace\/materials'/.test(apiSrc)} 方法=${/async materials\(query: PeggingMaterialQuery\)/.test(apiSrc)} 最短2字=${/const MATERIAL_SEARCH_MIN = 2/.test(vueSrc)} 防抖300=${/const MATERIAL_SEARCH_DEBOUNCE = 300/.test(vueSrc)} 长度守卫=${/if \(q\.length < MATERIAL_SEARCH_MIN\)/.test(vueSrc)} 远程方法=${/:remote-method="onMaterialSearch"/.test(vueSrc)} 候选调用处数=${(vueSrc.match(/peggingTraceApi\.materials\(/g) || []).length} 无治理端物料端点=${!/governance\/lookups\/materials/.test(ptVueCode) && !/procurement-manual-eta\/materials/.test(ptVueCode)} store不查物料=${!/peggingTraceApi\.materials\(/.test(storeCode)}`
+  )
+
+  // PT47 需求级读面 `/demands` 批量 `rootOrderIds` 在前、逐单旧路径作兜底（R21-③ / Q6）
+  const demandCallIdx = storeSrc.indexOf('void loadDemandScopeAgg(rows, id)')
+  const crossCallIdx = storeSrc.indexOf('loadCrossSourceAgg(rows, id)')
+  const pt47 =
+    /url: '\/api\/pegging-trace\/demands'/.test(apiDemandsBlock) &&
+    /if \(Array\.isArray\(raw\)\) return \{ items: raw, total: null \}/.test(apiDemandsBlock) &&
+    /rootOrderIds\?: string/.test(typeBlock('PeggingTraceQuery')) &&
+    /peggingTraceApi\.demands\(\{/.test(storeSrc) &&
+    /rootOrderIds: ids\.join\(','\)/.test(storeSrc) &&
+    // 批量路径必须**在**逐单兜底**之前**（12 单 181ms vs 逐单 2.34s×12≈28s）
+    demandCallIdx >= 0 &&
+    crossCallIdx >= 0 &&
+    demandCallIdx < crossCallIdx &&
+    // 兜底仍在（端点未部署时 404 ⇒ 不能让页面整块空）
+    /loadCrossSourceAgg\(rows, id\)/.test(storeSrc) &&
+    /loadOrderScopeAgg\(rest, id\)/.test(storeSrc)
+  assert(
+    'PT47 静态：需求级读面走 /demands 批量 rootOrderIds（在逐单兜底之前），端点不可用时回落旧路径',
+    pt47,
+    `端点=${/url: '\/api\/pegging-trace\/demands'/.test(apiDemandsBlock)} 裸数组兼容=${/if \(Array\.isArray\(raw\)\) return \{ items: raw, total: null \}/.test(apiDemandsBlock)} 批量参=${/rootOrderIds\?: string/.test(typeBlock('PeggingTraceQuery'))} 调用=${/peggingTraceApi\.demands\(\{/.test(storeSrc)} 逗号多值=${/rootOrderIds: ids\.join\(','\)/.test(storeSrc)} 批量在前=${demandCallIdx >= 0 && crossCallIdx >= 0 && demandCallIdx < crossCallIdx} 兜底仍在=${/loadCrossSourceAgg\(rows, id\)/.test(storeSrc) && /loadOrderScopeAgg\(rest, id\)/.test(storeSrc)}`
+  )
+
+  // PT48 品名＋单位走后端投影（R21-④）＋ 前端不再逐行查主数据
+  const pt48 =
+    /materialName\?: string \| null/.test(typeBlock('PeggingTraceDto')) &&
+    /uom\?: string \| null/.test(typeBlock('PeggingTraceDto')) &&
+    /materialName\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto')) &&
+    /uom\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto')) &&
+    /materialName: dto\.materialName \?\? null/.test(storeSrc) &&
+    /uom: dto\.uom \?\? null/.test(storeSrc) &&
+    // 页面：主表物料列与承接明细表物料列**都要**显示品名（两处都渲染 ⇒ 用计数判据）
+    (vueSrc.match(/v-if="row\.materialName"/g) || []).length >= 2 &&
+    (vueSrc.match(/row\.uom/g) || []).length >= 3 &&
+    // 负向：前端不许再逐行查物料主数据
+    !/governance\/lookups\/materials/.test(ptVueCode) &&
+    !/procurement-manual-eta\/materials/.test(ptVueCode)
+  assert(
+    'PT48 静态：物料品名＋单位取后端投影（行内 materialName/uom），前端不再逐行查主数据',
+    pt48,
+    `DTO品名=${/materialName\?: string \| null/.test(typeBlock('PeggingTraceDto'))} DTO单位=${/uom\?: string \| null/.test(typeBlock('PeggingTraceDto'))} 归组DTO品名=${/materialName\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto'))} 归组DTO单位=${/uom\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto'))} store映射品名=${/materialName: dto\.materialName \?\? null/.test(storeSrc)} store映射单位=${/uom: dto\.uom \?\? null/.test(storeSrc)} 页面品名处数=${(vueSrc.match(/v-if="row\.materialName"/g) || []).length} 页面单位处数=${(vueSrc.match(/row\.uom/g) || []).length} 无逐行查主数据=${!/governance\/lookups\/materials/.test(ptVueCode) && !/procurement-manual-eta\/materials/.test(ptVueCode)}`
+  )
+
+  // PT49 仓码＋仓名**优先读归组行**（R22）；库里该列现值全空 ⇒ 行内没有时再按采购在途档案解析
+  //   ⚠️ 判据必须**框死到 `groupWarehouseView` 函数块**：同一句 `if (row.supplyWarehouseCode)`
+  //     在别处还有 ⇒ 全局存在性判据会被顶成假绿。
+  //   ⚠️ 2026-12-04：函数名从 `groupWarehouseParts` 改成 `groupWarehouseView`
+  //     （返回 code+name+state 三件，state 决定显示什么与悬停说什么）。
+  const warehousePartsBlock = (() => {
+    const i = vueSrc.indexOf('function groupWarehouseView')
+    if (i < 0) return ''
+    const rest = vueSrc.slice(i)
+    const j = rest.indexOf('\n/**')
+    return j < 0 ? rest : rest.slice(0, j)
+  })()
+  const pt49 =
+    /supplyWarehouseCode\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto')) &&
+    /supplyWarehouseName\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto')) &&
+    /supplyWarehouseCode: dto\.supplyWarehouseCode \?\? null/.test(storeSrc) &&
+    /supplyWarehouseName: dto\.supplyWarehouseName \?\? null/.test(storeSrc) &&
+    /if \(row\.supplyWarehouseCode\)/.test(warehousePartsBlock) &&
+    /row\.supplyWarehouseName \?\? ''/.test(warehousePartsBlock)
+  assert(
+    'PT49 静态：仓库列优先读归组行的仓码＋仓名（R22），行内没有再按采购在途档案解析',
+    pt49,
+    `DTO仓码=${/supplyWarehouseCode\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto'))} DTO仓名=${/supplyWarehouseName\?: string \| null/.test(typeBlock('PeggingSupplyGroupDto'))} store仓码=${/supplyWarehouseCode: dto\.supplyWarehouseCode \?\? null/.test(storeSrc)} store仓名=${/supplyWarehouseName: dto\.supplyWarehouseName \?\? null/.test(storeSrc)} 页面行内仓码=${/if \(row\.supplyWarehouseCode\)/.test(warehousePartsBlock)} 页面行内仓名=${/row\.supplyWarehouseName \?\? ''/.test(warehousePartsBlock)}`
+  )
+
+  // PT50 内制口径：R26 回告「P07 读面不承担 Q/S/U」⇒ 页面须写明去处
+  const pt50 =
+    /P03 制造净量账/.test(ptTplPlain) &&
+    /内制/.test(ptTplPlain) &&
+    // 负向：本页不许出现内制数量列（Q/S/U 是 P03 的口径，不是本页的量）
+    !/label="Q"/.test(ptTplPlain) &&
+    !/label="S"/.test(ptTplPlain) &&
+    !/label="U"/.test(ptTplPlain) &&
+    !/qUnit|sUnit|uUnit/.test(storeCode)
+  assert(
+    'PT50 静态：页面写明「内制 Q/S/U 见 P03 制造净量账」（R26），本页不承担内制口径',
+    pt50,
+    `去处已写=${/P03 制造净量账/.test(ptTplPlain)} 内制已提=${/内制/.test(ptTplPlain)} 无Q列=${!/label="Q"/.test(ptTplPlain)} 无S列=${!/label="S"/.test(ptTplPlain)} 无U列=${!/label="U"/.test(ptTplPlain)} store无QSU字段=${!/qUnit|sUnit|uUnit/.test(storeCode)}`
+  )
+
+  /* ===== PT51 / PT52：2026-12-02 用户实看报障「清空物料后供给清单取不到」=====
+   *
+   * 现象：供给清单页签报「供给清单取不到: Cannot read properties of undefined (reading 'trim')」。
+   * 根因：**Element Plus 单选下拉点「×」清空时发出的值是 `undefined`**
+   *   （`useEmptyValues` 里 `DEFAULT_VALUE_ON_CLEAR = void 0`，**不是 `''`**）
+   *   ⇒ F1 物料（这轮从 `ElInput` 改成 `ElSelect`）清空后 `filter.materialCode` 变 `undefined`
+   *   ⇒ store 里 `filter.value.materialCode.trim()` 直接抛 ⇒ 整张表取不到。
+   * ⇒ 两道闸：
+   *   **PT51** 每个绑 `filter.*` 的 clearable 下拉都必须显式 `:value-on-clear="''"`；
+   *   **PT52** 读筛选位一律走 `filterText()`（兜底 undefined），不许再直接 `.trim()`。
+   */
+  // PT51：逐个「绑筛选条件 + clearable」的 ElSelect 都要带 :value-on-clear
+  //   ⚠️ 按**元素块**判，不按「文件里有这句」判（后者会被别处的同名串顶成假绿）。
+  const filterClearableSelects = (() => {
+    const out = []
+    const re = /<ElSelect\b[\s\S]*?>/g
+    let m
+    while ((m = re.exec(ptTpl)) !== null) {
+      const b = m[0]
+      if (/v-model="filter\./.test(b) && /\bclearable\b/.test(b)) out.push(b)
+    }
+    return out
+  })()
+  const pt51 =
+    filterClearableSelects.length >= 3 &&
+    filterClearableSelects.every((b) => /:value-on-clear="''"/.test(b))
+  assert(
+    'PT51 静态：绑筛选条件的 clearable 下拉都带 :value-on-clear=""（EP 清空默认发 undefined）',
+    pt51,
+    `绑筛选的clearable下拉=${filterClearableSelects.length} 全部带value-on-clear=${
+      filterClearableSelects.length > 0 &&
+      filterClearableSelects.every((b) => /:value-on-clear="''"/.test(b))
+    }`
+  )
+
+  // PT52：读筛选位一律走 filterText()，不许直接 .trim()
+  const pt52 =
+    /function filterText\(v: unknown\): string/.test(storeCode) &&
+    /filterText\(filter\.value\.materialCode\)/.test(storeCode) &&
+    /filterText\(filter\.value\.orderNo\)/.test(storeCode) &&
+    /filterText\(filter\.value\.demandFactoryCode\)/.test(storeCode) &&
+    /filterText\(filter\.value\.supplyDocumentNo\)/.test(storeCode) &&
+    // 负向：任何地方都不许再直接对 filter.value.<字段> 调 .trim()
+    !/filter\.value\.[A-Za-z]+\.trim\(\)/.test(storeCode) &&
+    !/filter\.value\.[A-Za-z]+\.trim\(\)/.test(ptVueCode)
+  assert(
+    'PT52 静态：读筛选位一律走 filterText()（下拉清空发 undefined ⇒ 直接 .trim() 会炸掉整表）',
+    pt52,
+    `有filterText=${/function filterText\(v: unknown\): string/.test(storeCode)} 物料走filterText=${/filterText\(filter\.value\.materialCode\)/.test(storeCode)} 订单号走filterText=${/filterText\(filter\.value\.orderNo\)/.test(storeCode)} 工厂走filterText=${/filterText\(filter\.value\.demandFactoryCode\)/.test(storeCode)} 单据号走filterText=${/filterText\(filter\.value\.supplyDocumentNo\)/.test(storeCode)} store无裸trim=${!/filter\.value\.[A-Za-z]+\.trim\(\)/.test(storeCode)} 页面无裸trim=${!/filter\.value\.[A-Za-z]+\.trim\(\)/.test(ptVueCode)}`
+  )
+
+  /* ===== PT53：2026-12-02 版本条瘦身（用户圈掉右侧四段 ＋ 底部一行说明）=====
+   *
+   * 撤除：「状态 已生效」/「供给批次 PIPELINE_…」/「共 N 笔分配」/「分配记录写入于 …」
+   *       与「当前计划版本、当前账号可见的笔数，不随下面筛选变化」这一行说明。
+   * 版本条现在只剩：**产品域 / 版本 / 数据截至**。
+   *
+   * ⚠️ 判据必须**框死到 `target-facts` 那一块**：这四个词在**文件头注释和脚本注释**里
+   *   都还留着（整改说明）⇒ 全文判「不许出现」会被自己的注释顶成假红。
+   */
+  const targetFactsBlock = (() => {
+    const i = ptTpl.indexOf('<div class="target-facts">')
+    if (i < 0) return ''
+    const j = ptTpl.indexOf('</div>', i)
+    return j > i ? ptTpl.slice(i, j) : ''
+  })()
+  const pt53 =
+    targetFactsBlock.length > 0 &&
+    /产品域 \{\{ factDomain \}\}/.test(targetFactsBlock) &&
+    /版本 \{\{ factVersion \}\}/.test(targetFactsBlock) &&
+    /数据截至 \{\{ factCutoff \}\}/.test(targetFactsBlock) &&
+    // 负向：四段已撤
+    !/供给批次/.test(targetFactsBlock) &&
+    !/笔分配/.test(targetFactsBlock) &&
+    !/分配记录写入/.test(targetFactsBlock) &&
+    !/当前计划版本/.test(targetFactsBlock) &&
+    // 负向：随之失去消费方的脚本符号也一并撤了（留着会挂 noUnusedLocals）
+    !/const factStatus = /.test(ptVueCode) &&
+    !/const supplyBatchText = /.test(ptVueCode) &&
+    !/const supplyBatchNo = /.test(ptVueCode) &&
+    !/const totalAllocationsText = /.test(ptVueCode) &&
+    !/const allocWriteTime = /.test(ptVueCode)
+  assert(
+    'PT53 静态：版本条只剩「产品域 / 版本 / 数据截至」三段（状态·供给批次·共 N 笔分配·分配记录写入于 已撤除）',
+    pt53,
+    `三段都在=${
+      /产品域 \{\{ factDomain \}\}/.test(targetFactsBlock) &&
+      /版本 \{\{ factVersion \}\}/.test(targetFactsBlock) &&
+      /数据截至 \{\{ factCutoff \}\}/.test(targetFactsBlock)
+    } 无供给批次=${!/供给批次/.test(targetFactsBlock)} 无笔分配=${!/笔分配/.test(targetFactsBlock)} 无写入时间=${!/分配记录写入/.test(targetFactsBlock)} 无旧说明行=${!/当前计划版本/.test(targetFactsBlock)} 脚本符号已撤=${
+      !/const factStatus = /.test(ptVueCode) &&
+      !/const supplyBatchText = /.test(ptVueCode) &&
+      !/const supplyBatchNo = /.test(ptVueCode) &&
+      !/const totalAllocationsText = /.test(ptVueCode) &&
+      !/const allocWriteTime = /.test(ptVueCode)
+    }`
+  )
+
+  /* ===== PT54：2026-12-04 供给厂列＝**单列供给厂**（不再是「需求厂 → 供给厂」）=====
+   *
+   * 依据：3号位 2026-11-16 R1.1 裁定 —— `SupplyFactoryCode` ＝ **供给方（发货厂）**；
+   *   冻结 07 v5.1.16 :4171。
+   * ⚠️ **需求厂不在归组行里**（`/api/pegging-trace/supplies` 的 12 个键里没有 `demandFactoryCode`）
+   *   ⇒ 主表显示不出来 ⇒ 列头不许再写「需求厂 → 供给厂」（那是在许一个拿不到的值）。
+   * ⚠️ 负向判据打 `ptTplPlain`（HTML 注释与 JS 注释都剥掉）——
+   *   文件头变更日志里就写着「原『需求厂 → 供给厂』改单列」这句话本身，不剥会被自己顶成假红。
+   */
+  const pt54 =
+    /<ElTableColumn label="供给厂"/.test(ptTplPlain) &&
+    // 负向：主表不许再出现「需求厂 → 供给厂」列头
+    !/<ElTableColumn label="需求厂 → 供给厂"/.test(ptTplPlain) &&
+    // 口径注释写明是**供给方（发货厂）**（不是需求厂）
+    /发货厂/.test(ptVueCode)
+  assert(
+    'PT54 静态：供给厂列＝单列供给厂（供给方/发货厂口径），不许退回「需求厂 → 供给厂」',
+    pt54,
+    `单列供给厂=${/<ElTableColumn label="供给厂"/.test(ptTplPlain)} 无旧列头=${!/<ElTableColumn label="需求厂 → 供给厂"/.test(ptTplPlain)} 口径写发货厂=${/发货厂/.test(ptVueCode)}`
+  )
+
+  /* ===== PT55：2026-12-04 供给厂格直接显示厂码，不许退成「展开后显示」占位 =====
+   *
+   * 旧形态：「需求厂：展开后显示」/「仓库 展开后显示」—— 用户要的是**看得见的值**。
+   * ⇒ 供给厂这一格必须**直接渲染 `row.supplyFactoryCode`**（后端没给时后端层已回落「未提供」）。
+   * ⚠️ 负向判据不能全页打「展开后显示」—— **仓库列**的兜底文案就是它（那条是另一回事）。
+   */
+  const pt55 =
+    /<div>\{\{ row\.supplyFactoryCode \}\}<\/div>/.test(ptTplPlain) &&
+    // 跨厂行另打「跨厂」标签（供给方 ≠ 收货方 的提示）
+    /v-if="row\.crossFactory"/.test(ptTplPlain) &&
+    /class="cross-tag"/.test(ptTplPlain)
+  assert(
+    'PT55 静态：供给厂格直接显示厂码（跨厂行另打「跨厂」标签），不许退成「展开后显示」占位',
+    pt55,
+    `直显厂码=${/<div>\{\{ row\.supplyFactoryCode \}\}<\/div>/.test(ptTplPlain)} 跨厂标签=${/v-if="row\.crossFactory"/.test(ptTplPlain) && /class="cross-tag"/.test(ptTplPlain)}`
+  )
+
+  /* ===== PT56：2026-12-04 列表端点的「没算的 0」必须归一成 null（未给）=====
+   *
+   * dev 实测（PV 999692）：列表端点给的是 **0** 而不是约定的 null
+   *   （全表 `COUNT(DISTINCT)` 太慢 ⇒ 后端退化成 0）。
+   * ⇒ **0 是「没算」不是「真是 0」** ⇒ store 侧 `uncomputedCount()` 归一成 null，
+   *   页面显「点开查看」；**不许把「没算」说成「是 0」**。
+   */
+  const pt56 =
+    /function uncomputedCount\(/.test(storeCode) &&
+    /if \(\(allocationCount \?\? 0\) > 0 && value <= 0\) return null/.test(storeCode) &&
+    /materialCount: uncomputedCount\(dto\.materialCount, dto\.allocationCount\)/.test(storeCode) &&
+    /demandCount: uncomputedCount\(dto\.demandCount, dto\.allocationCount\)/.test(storeCode) &&
+    /salesOrderCount: uncomputedCount\(dto\.salesOrderCount, dto\.allocationCount\)/.test(
+      storeCode
+    ) &&
+    /piOrderCount: uncomputedCount\(dto\.piOrderCount, dto\.allocationCount\)/.test(storeCode)
+  assert(
+    'PT56 静态：列表端点的「没算的 0」必须归一成 null（未给），不许说成「是 0」',
+    pt56,
+    `有归一函数=${/function uncomputedCount\(/.test(storeCode)} 有判定=${/if \(\(allocationCount \?\? 0\) > 0 && value <= 0\) return null/.test(storeCode)} 四计数都归一=${
+      /materialCount: uncomputedCount\(dto\.materialCount, dto\.allocationCount\)/.test(storeCode) &&
+      /demandCount: uncomputedCount\(dto\.demandCount, dto\.allocationCount\)/.test(storeCode) &&
+      /salesOrderCount: uncomputedCount\(dto\.salesOrderCount, dto\.allocationCount\)/.test(
+        storeCode
+      ) &&
+      /piOrderCount: uncomputedCount\(dto\.piOrderCount, dto\.allocationCount\)/.test(storeCode)
+    }`
+  )
+
+  /* ===== PT57：2026-12-04 仓库列不许再写「展开后显示」（那是空头承诺）=====
+   *
+   * dev 实测（PV 999692，2026-12-04）：
+   *   - `/api/pegging-trace/supplies` 的归组行**四类来源全都没有仓码/仓名**
+   *     （R22 的 `supplyWarehouseCode` 现值全空 ⇒ 键被序列化省掉）。
+   *   - **库存／在制／跨厂三类来源后端根本不记库位**（自有库存存放位置没有端点）
+   *     ⇒ 「展开后显示」是**空头承诺**：展开库存行拿到的仍是「未提供」。
+   *   - **采购在途来源拿得到**：按「PO × 物料」到采购在途档案查存储地点，
+   *     dev 实测 **50/50 个在途组命中唯一仓库**（BE12453→990102 BJ_5课_保税材料库；
+   *      POC-26092356→980105 CN_3课_原材料库(课税)）⇒ **列表级**直接显示。
+   * ⚠️ 负向判据**只框在「仓库」那一列**里 —— 页面别处（展开列提示「展开后显示这一来源被谁承接。」）
+   *   仍有同五个字，那是展开列的提示，不是仓库列的占位。
+   */
+  const ptWarehouseCol = (() => {
+    const i = ptTplPlain.indexOf('<ElTableColumn label="仓库"')
+    if (i < 0) return ''
+    const j = ptTplPlain.indexOf('</ElTableColumn>', i)
+    return j > 0 ? ptTplPlain.slice(i, j) : ''
+  })()
+  const pt57 =
+    ptWarehouseCol.length > 0 &&
+    !/展开后显示/.test(ptWarehouseCol) &&
+    /groupWarehouseView\(row\)/.test(ptWarehouseCol) &&
+    // 旧的「展开后显示」兜底函数整个撤掉
+    !/groupWarehouseParts/.test(ptVueCode)
+  assert(
+    'PT57 静态：仓库列不许再写「展开后显示」（在途行列表级显真值；无库位的来源显「—」）',
+    pt57,
+    `列块已定位=${ptWarehouseCol.length > 0} 无空头承诺=${!/展开后显示/.test(ptWarehouseCol)} 用新取值=${/groupWarehouseView\(row\)/.test(ptWarehouseCol)} 旧兜底已撤=${!/groupWarehouseParts/.test(ptVueCode)}`
+  )
+
+  /* ===== PT58：2026-12-04 仓库解析必须**列表级 + 并发限 3** =====
+   *
+   * ⚠️ 本仓有过「24 并发打满后端 ⇒ 页面跳 /500」的教训（12-01 逐行查物料主数据）
+   *   ⇒ 组合端点的 PO 扇出**必须限 3**。
+   * ⚠️ 组级解析**一个 PO 只发一次**（组合端点一次给全 PO 的「物料 × 存储地点」），
+   *   组内多个物料在本地匹配 ⇒ 一屏几十行也只打几个请求。
+   */
+  const pt58 =
+    /async function resolveGroups\(/.test(warehouseSrc) &&
+    /const RESOLVE_CONCURRENCY = 3/.test(warehouseSrc) &&
+    /runLimited\(\[\.\.\.poNos\], RESOLVE_CONCURRENCY/.test(warehouseSrc) &&
+    /resolveGroupWarehouses\(/.test(ptVueCode) &&
+    /WAREHOUSE_RESOLVABLE_TYPE = 'PIPELINE'/.test(ptVueCode)
+  assert(
+    'PT58 静态：仓库解析列表级执行且并发限 3（一个 PO 一次请求，防打满后端）',
+    pt58,
+    `有组级解析=${/async function resolveGroups\(/.test(warehouseSrc)} 并发限3=${/const RESOLVE_CONCURRENCY = 3/.test(warehouseSrc)} 限流调用=${/runLimited\(\[\.\.\.poNos\], RESOLVE_CONCURRENCY/.test(warehouseSrc)} 页面已接=${/resolveGroupWarehouses\(/.test(ptVueCode)} 只解析在途=${/WAREHOUSE_RESOLVABLE_TYPE = 'PIPELINE'/.test(ptVueCode)}`
+  )
+
+  /* ===== PT59：2026-12-04 仓库权威端点必须是 **`supply-fact-trace`**（本页自己的权限）=====
+   *
+   * ⚠️ 原用的 `supply-combos` 挂 **`aps.manual_eta.view`**（采购协同域）⇒
+   *   **无权账号 403**（dev 实测 2026-12-04：rule_admin 403 / admin 200）
+   *   ⇒ 页面又变回「未提供」⇒ 换个账号照样看不到仓库。
+   * ✅ `supply-fact-trace` 挂 **`aps.plan.view`**（＝本页路由自己的权限）
+   *   ⇒ **进得了本页就一定读得到仓库**；dev 实测仓码填充 200/200。
+   * ✅ 仓名取仓库字典 `governance-query/warehouses`（同挂 `aps.plan.view`，268 条 code→name）。
+   */
+  const pt59 =
+    /supplyFactTraceApi\.list\(\{ sourceDocumentNo: poNo/.test(warehouseSrc) &&
+    !/searchSupplyCombos/.test(warehouseSrc) &&
+    /warehouseDictionaryApi\.listWarehouses\(\)/.test(warehouseSrc)
+  assert(
+    'PT59 静态：仓库权威端点＝supply-fact-trace（挂 aps.plan.view，本页自己的权限），不许用跨域的 supply-combos',
+    pt59,
+    `走事实行=${/supplyFactTraceApi\.list\(\{ sourceDocumentNo: poNo/.test(warehouseSrc)} 无跨域combos=${!/searchSupplyCombos/.test(warehouseSrc)} 仓名字典=${/warehouseDictionaryApi\.listWarehouses\(\)/.test(warehouseSrc)}`
   )
 }
 
@@ -20086,26 +21304,28 @@ function verifyOrderStatic() {
     `抽屉同口径=${od31DrawerSame}`
   )
 
-  // ④ R2：Stage 概要格的缺键文案按 5号位 §二 定为「Stage 未提供（物料无路由主数据）」
-  const od31StageText = /Stage 未提供（物料无路由主数据）/.test(stageSummaryBody)
+  // ④ R2：工艺阶段格的缺键文案（5号位 §二 定稿措辞，2026-12-02 按用户指令第 5 条
+  //    把内部英文词「Stage」改口语化的「工艺阶段」⇒ **措辞变、纪律不变**）
+  const od31StageText = /工艺阶段未提供（物料无路由主数据）/.test(stageSummaryBody)
   assert(
-    'OD31d 静态：Stage 概要缺键显「Stage 未提供（物料无路由主数据）」（5号位 §二 定稿措辞）',
+    'OD31d 静态：工艺阶段概要缺键显「工艺阶段未提供（物料无路由主数据）」（5号位 §二 定稿措辞）',
     od31StageText,
-    `Stage文案=${od31StageText}`
+    `工艺阶段文案=${od31StageText}`
   )
 
   // ⑤ R2：**仍不出 0**（1,237 单无路由行，其中 37 单已排出 1 个阶段 ⇒ 出 0 会与「已排 1」打架）
-  //    ⇒ 判据打在**缺键分支**（`v-else`）上：该分支不得渲染任何 Stage 数字。
+  //    ⇒ 判据打在**缺键分支**（`v-else`）上：该分支不得渲染阶段总数（`row.stageCount`）。
   const stageElseBranch =
     vueCode.match(
       /col\.key === 'stageSummary'[\s\S]*?<template v-else>([\s\S]*?)<\/template>/
     )?.[1] ?? ''
   const od31NoStageZero =
     stageElseBranch.length > 0 &&
-    !/Stage\s*\{\{/.test(stageElseBranch) &&
+    !/row\.stageCount/.test(stageElseBranch) &&
+    !/\?\?\s*0/.test(stageElseBranch) &&
     !/Stage 0/.test(stageSummaryBody)
   assert(
-    'OD31e 静态：Stage 缺键分支**不出 0**（不渲染 Stage 数字；有活无路由的行仍显「已排 N」）',
+    'OD31e 静态：工艺阶段缺键分支**不出 0**（不渲染阶段总数；有活无路由的行仍显「已排 N」）',
     od31NoStageZero,
     `缺键分支不出0=${od31NoStageZero}`
   )
@@ -20317,16 +21537,16 @@ function verifyOrderStatic() {
     `后端stage-plan=${od33StageApi}`
   )
 
-  // ③ Stage 表列齐（稿第 4 条：大工艺＋部门＋单据原号＋计划起止＋排程情况）
+  // ③ Stage 表列齐（稿第 4 条：阶段＋部门＋单据原号＋计划起止＋排程情况）
   const od33StageCols =
-    /label="大工艺"/.test(treePanelCode) &&
+    /label="阶段"/.test(treePanelCode) &&
     /label="生产部门"/.test(treePanelCode) &&
     /label="生产依据单据号"/.test(treePanelCode) &&
     /label="计划开始"/.test(treePanelCode) &&
     /label="计划结束"/.test(treePanelCode) &&
     /label="排程情况"/.test(treePanelCode)
   assert(
-    'OD33c 静态：Stage 表列齐（大工艺／部门／单据原号／计划起止／排程情况）',
+    'OD33c 静态：Stage 表列齐（阶段／部门／单据原号／计划起止／排程情况）',
     od33StageCols,
     `Stage列齐=${od33StageCols}`
   )
@@ -20359,15 +21579,62 @@ function verifyOrderStatic() {
     `异常导航=${od33ExceptionNav}`
   )
 
-  // ⑥ BOM/Demand 树缺数据时**如实留空**（不拿 Task 承接图冒充 BOM 层级）
-  const od33NoFakeTree =
-    /BOM \/ Demand 逐层树/.test(treePanelCode) &&
-    /未提供/.test(treePanelCode) &&
-    /不拿任务承接图替代/.test(treePanelCode)
+  // ⑥ BOM/Demand 逐层树那一节**已撤除**（2026-12-02 用户指令），且**不许**拿 Task 承接图冒充层级
+  //    ⚠️ **依据变更（须知悉）**：原判据出自 0号位 2026-12-01《BOM/Demand逐层树现状审核与最小核证
+  //      回执 v1.0》§二 4号位 第 1 条（「维持当前『真实Demand树未提供』的**准确空态**」）⇒ 要求
+  //      **保留**那一栏并显「未提供」；用户 2026-12-02 指令「把这块儿先去掉吧。现在没有数据」
+  //      ⇒ 本轮按用户决定**撤除该栏**，判据改判「已撤除」。
+  //      ⇒ 实质禁令（「不以 Task/Operation 链、A34 StageSegments 或 BOM 结构推演伪装正式需求链」）
+  //        **继续锁**（反向断言）。
+  //    ⚠️ 读**剥掉 HTML 注释**的模板（od33Tpl）：文件头变更日志里写着这一节的名字
+  //      ⇒ 读 treePanelCode 会把它顶成假绿（坑 #4）。
+  const od33fTreeGone =
+    !/BOM \/ Demand 逐层树/.test(od33Tpl) && !/不拿任务承接图替代/.test(od33Tpl)
   assert(
-    'OD33f 静态：BOM/Demand 树未提供时如实留空（不拿任务承接图冒充层级）',
-    od33NoFakeTree,
-    `不画假树=${od33NoFakeTree}`
+    'OD33f 静态：BOM/Demand 逐层树那一节已撤除（用户 12-02 决定），且不拿 Task 承接图冒充层级',
+    od33fTreeGone,
+    `树位标题残留=${/BOM \/ Demand 逐层树/.test(od33Tpl)} 假树说明残留=${/不拿任务承接图替代/.test(od33Tpl)}`
+  )
+
+  // ⑦ 树位**不得**渲染任何树结构
+  //    依据：0号位 2026-12-01《BOM/Demand逐层树现状审核与最小核证回执 v1.0》§二 4号位 第 1 条
+  //    ——「不以 Task/Operation 链、A34 StageSegments 或 BOM 结构推演伪装正式需求链」。
+  //    ⇒ 面板里连树组件都不许出现；`nodes`/`edges` 引用 ≤1 处。
+  //    ⚠️ 2026-12-02 起那一节已撤除、`hasTreeNodes`（左栏收窄判定）也一并删了
+  //      ⇒ 实际引用处数变成 0（判据仍是 ≤1，不放宽）。
+  const od33gNodeRefs = (treePanelCode.match(/\.(nodes|edges)\b/g) || []).length
+  const od33g =
+    !/<ElTree/.test(od33Tpl) &&
+    !/<el-tree/.test(od33Tpl) &&
+    !/nodeRows|edgeRows/.test(treePanelCode) &&
+    od33gNodeRefs <= 1
+  assert(
+    'OD33g 静态：树位不渲染任何 Task 树结构（0号位 2026-12-01 审核回执 §二 4号位 第 1 条）',
+    od33g,
+    `无树组件=${!/<ElTree/.test(od33Tpl) && !/<el-tree/.test(od33Tpl)} 无节点表=${!/nodeRows|edgeRows/.test(treePanelCode)} nodes/edges引用处数=${od33gNodeRefs}（须≤1）`
+  )
+
+  // ⑧ 证据层**各有名**（读**模板**，不是注释 —— 文件头注释会顶掉标题判据）
+  //    依据：0号位 2026-12-01 同件 §二 4号位 第 2 条（「展示上清楚标注 BOM结构 / 真实Demand /
+  //      Supply-Allocation / Stage 时间的不同证据层」）＋ §一.2
+  //      （A34 `APS_DemandStageTimingResult` 是逐Demand阶段时间结果，**不是父子Demand主档**）
+  //    ⚠️ **2026-12-02 变更**：「BOM / Demand 逐层树」那一节按用户指令撤除 ⇒
+  //      **BOM结构层**改由独立分栏 `OrderBomStructurePanel.vue`（标题「BOM结构树（当前计划版本采用）」）
+  //      承担；本面板保留另外三层名（需求数量账 / 制造净量账（Q / S / U）/ Stage 表（只到阶段））。
+  //      Stage 表的「工艺链来源」列仍由 OD36d 单独锁，不重复。
+  const bomPanelTpl = strip(readSrc('views/Aps/components/OrderBomStructurePanel.vue')).replace(
+    /<!--[\s\S]*?-->/g,
+    ''
+  )
+  const od33h =
+    /需求数量账/.test(od33Tpl) &&
+    /制造净量账（Q \/ S \/ U）/.test(od33Tpl) &&
+    /Stage 表（只到阶段）/.test(od33Tpl) &&
+    /BOM结构树（当前计划版本采用）/.test(bomPanelTpl)
+  assert(
+    'OD33h 静态：证据层在页面上各有名（BOM结构树分栏/需求数量账/制造净量账/Stage 表）',
+    od33h,
+    `BOM结构树=${/BOM结构树（当前计划版本采用）/.test(bomPanelTpl)} 需求数量账=${/需求数量账/.test(od33Tpl)} 制造净量账=${/制造净量账（Q \/ S \/ U）/.test(od33Tpl)} Stage表=${/Stage 表（只到阶段）/.test(od33Tpl)}`
   )
 
   // ===== OD34 P03 独立工作空间收口 + 跨页入参协议（2026-11-30）=====
@@ -20486,20 +21753,20 @@ function verifyOrderStatic() {
     `P08收窄=${od34P08}`
   )
 
-  // ⑧ **P04 收参**：版本切到深链那一版；大工艺预置 P05 阶段筛选
+  // ⑧ **P04 收参**：版本切到深链那一版；阶段预置 P05 阶段筛选
   const od34P04 =
     /route\.query\.planVersionId/.test(ganttCode) &&
     /route\.query\.stageCode/.test(ganttCode) &&
     /taskPaneStages\.value = \[urlStage\]/.test(ganttCode) &&
     /selectVersion\(urlVersionId/.test(ganttCode)
-  assert('OD34h 静态：P04 收 URL 入参（切到那一版＋预置大工艺筛选）', od34P04, `P04收参=${od34P04}`)
+  assert('OD34h 静态：P04 收 URL 入参（切到那一版＋预置阶段筛选）', od34P04, `P04收参=${od34P04}`)
 
   // ===== OD35 P02/P03 工作区版面按稿重排：三本账归右栏（2026-11-30）=====
   //
   //  依据：稿 v0.2 §P02 第 162～167 行
   //        2. **左侧**本次正式采用的完整合法 BOM/Demand 树
   //        3. 选中 Demand 的**供需数量账**：…；若是内制需求，**再分开列 Q/S/U，不混加**
-  //        4. **Stage 表**只到大工艺＋生产部门＋真实生产依据单据类型/原号＋计划起止＋真实排程情况
+  //        4. **Stage 表**只到阶段＋生产部门＋真实生产依据单据类型/原号＋计划起止＋真实排程情况
   //  ⚠️ 原版面把「制造净量账」「Stage 表」满宽单独排在两栏区**下面** ⇒ 与稿不符，本组锁死新版面。
   //  ⚠️ 判据逐条独立；反向破坏见 `scripts/selfverify-order-tree-1129.mjs`（OD35 组）。
   //
@@ -20561,7 +21828,7 @@ function verifyOrderStatic() {
   )
 
   // ③ **Stage 表归右栏**（同样锚在节标题上，避免被正文里的同名引用顶替）
-  const od35StageTitle = /<span class="otp-title">Stage 表（只到大工艺）<\/span>/
+  const od35StageTitle = /<span class="otp-title">Stage 表（只到阶段）<\/span>/
   const od35StageRight =
     !!od35Right && od35StageTitle.test(od35Right) && !!od35Left && !od35StageTitle.test(od35Left)
   assert(
@@ -20690,10 +21957,10 @@ function verifyOrderStatic() {
     `关联需求条目列=${od36fKeysCol}`
   )
 
-  // ⑦ Stage 表口径写明**未排的大工艺也出行**（起止留空 ＝ 事实，不是缺数）
-  const od36gUnschedRow = !!od35Right && /未排的大工艺也会出行/.test(od35Right)
+  // ⑦ Stage 表口径写明**未排的阶段也出行**（起止留空 ＝ 事实，不是缺数）
+  const od36gUnschedRow = !!od35Right && /未排的阶段也会出行/.test(od35Right)
   assert(
-    'OD36g 静态：Stage 表写明未排的大工艺也会出行（未排 Stage 是事实不是缺数）',
+    'OD36g 静态：Stage 表写明未排的阶段也会出行（未排 Stage 是事实不是缺数）',
     od36gUnschedRow,
     `未排也出行=${od36gUnschedRow}`
   )
@@ -20905,7 +22172,10 @@ function verifyOrderStatic() {
   //       ⇒ 页面会渲染成 "[object Object]"。
   const od37LoadingFlag =
     /const materialLoading = materialMaster\.loading(?![A-Za-z0-9_])/.test(treePanelCode) &&
-    /v-if="materialLoading"/.test(od37Tpl) &&
+    // ⚠️ 2026-12-02（第四轮）：「物料品名正在逐个补齐…」那句说明已撤 ⇒ 模板里这一位的
+    //   写法从 `v-if` 变成 `v-else-if`（交付结论卡内的「品名查询中…」小标）⇒ 判据放宽到两者皆可，
+    //   但**仍只认顶层 `materialLoading`**（不许退回 `materialMaster.loading`，那会漏出 ref 本体）。
+    /v-(?:else-)?if="materialLoading"/.test(od37Tpl) &&
     /const materialLoading = materialMaster\.loading(?![A-Za-z0-9_])/.test(od37Detail) &&
     /if \(materialLoading\.value\)/.test(od37Detail)
   assert(
@@ -24520,6 +25790,13 @@ function verifyCtpPoolScope() {
  *   ⇒ 失败的候选版本（Status=FAILED）**不进列表**、`CandidateBriefDto` 也无 `errorMessage` 字段
  *   ⇒ 原因只能取自 3号位 Run 行（`ScheduleRun.ErrorMessage`，随 Run 可读）。
  *
+ * ⚠️ 2026-12-03：**该前提已被后端 BL5 改掉**（3号位 11-29 落码：谓词改 `IN ('CANDIDATE','FAILED')`、
+ *   `CandidateBriefDto` 增 `ErrorMessage`）⇒ 现在原因有**两个**来源：
+ *   ① **行级**（候选列表随行给 `errorMessage`）—— 主路径，见 GROUP=candidate-bl5 的 CB01-CB05；
+ *   ② **Run 级**（本组 CF01-CF10 取的那条）—— 保留，覆盖「失败**没落候选版本行**」
+ *      （候选压根未生成 ⇒ 列表里没有对应行）时的「本次候选未生成，原因：…」。
+ *   ⇒ 本组判据（Run 级取因 + 三重过滤 + 本地时间口径）**继续成立**，不因 BL5 作废。
+ *
  * 三重过滤是「不显示别人的失败」的关键：
  *   ① 候选类运行（排除夜批全量 FULL_SCHEDULE / 仿真 SIMULATION）
  *   ② status = FAILED
@@ -24648,6 +25925,145 @@ function verifyCandidateFailedEmpty() {
   )
 }
 
+/**
+ * GROUP=candidate-bl5：候选版本页 **BL5 前端接入** 静态断言（2026-12-03）
+ *
+ * 依据：3号位 2026-11-29《BL4销案收执_BL5裁甲重申已裁未落_BL6升级认可立项维持_回执_v1.0_20261129.md》
+ *   §二 BL5 裁甲＋落码规格（谓词 `IN ('CANDIDATE','FAILED')`、`CandidateBriefDto.ErrorMessage`、
+ *   `PendingCount` 仅计 CANDIDATE、`CanActivate` 加 `Status='CANDIDATE'` 前置），
+ *   及 3号位 致5号位 同日《BL5核证收执》§二：**BL5 前端接入归属 4号位**（前端＝4号位，5号位只核契约）。
+ *
+ * 本组锁五件事：
+ *  ① `errorMessage` 随行可读（缺键＝后端没给原因 ⇒ 页面不得造原因）；
+ *  ② FAILED 行**不发 compare-with**（无基准版本、无可比任务）⇒ 不弹「无法对比」红条；
+ *  ③ FAILED 行**不可确认/不可采用**（后端 `canActivate` + 状态 CANDIDATE，前端不自行推断）；
+ *  ④ 夜批全量/仿真的失败行**分流展示、不隐藏**（沿用 11-27 BL2「不是本次候选」口径）；
+ *  ⑤ 状态一律中文（裸码 `FAILED` 不进用户视图）。
+ *
+ * 另含一条**甘特**判据（CB09）：P04 H2 后端修复入 r14515 后，订单号定位的 120s 兜底回收为 60s。
+ *
+ * 纯静态断言，不登录、不打后端（dev 后端不可用也能跑）。
+ * 反向自证：scripts/selfverify-candidate-bl5-1203.mjs
+ */
+function verifyCandidateBl5() {
+  log('\n[CB] 候选版本页 BL5 接入（candidate-bl5 — 2026-12-03）')
+
+  const typeSrc = readSrc('api/aps-v1/types/candidate.ts')
+  const storeSrc = readSrc('store/modules/aps/candidate.ts')
+  const viewSrc = readSrc('views/Aps/Candidate.vue')
+  const apiSrc = readSrc('api/aps-v1/schedule.ts')
+  const typeCode = stripComments(typeSrc)
+  const storeCode = stripComments(storeSrc)
+  const viewCode = stripComments(viewSrc)
+  const apiCode = stripComments(apiSrc)
+
+  /* ===== CB01：类型层增 errorMessage（可空，缺键＝没给原因） ===== */
+  const cb01 = /errorMessage\?:\s*string\s*\|\s*null/.test(typeCode)
+  assert(
+    'CB01 静态：CandidateBriefDto 增 errorMessage（可空 ⇒ 缺键＝后端没给原因，不造原因）',
+    cb01,
+    cb01 ? '键已登记为可选可空' : '类型层没有 errorMessage ⇒ 前端拿不到失败原因'
+  )
+
+  /* ===== CB02：store 把原因随行映射进列表项 ===== */
+  const cb02 = /errorMessage:\s*b\.errorMessage\s*\?\?\s*null/.test(storeCode)
+  assert(
+    'CB02 静态：候选列表项随行映射 errorMessage（缺键归一为 null）',
+    cb02,
+    cb02 ? 'toListItem 已映射' : '列表项没带原因 ⇒ 页面无从显示失败原因'
+  )
+
+  /* ===== CB03：FAILED 行不发 compare-with（无基准版本、无可比任务） ===== */
+  const cmpFn = storeCode.match(/async function loadComparison\([\s\S]*?\n  \}/)
+  const cmpFnBody = cmpFn ? cmpFn[0] : ''
+  const failedAt = cmpFnBody.indexOf("brief.status === 'FAILED'")
+  const callAt = cmpFnBody.indexOf('candidateApi.getComparison')
+  const cb03 =
+    failedAt > 0 && callAt > 0 && failedAt < callAt && /currentFailure\.value\s*=/.test(cmpFnBody)
+  assert(
+    'CB03 静态：FAILED 候选行不发对比请求（先分流到失败原因，再谈 compare-with）',
+    cb03,
+    cb03
+      ? 'FAILED 分支在 getComparison 之前'
+      : `FAILED 分支位置异常（failed=${failedAt} compare=${callAt}）⇒ FAILED 行会打「无法对比」错条`
+  )
+
+  /* ===== CB04：页面渲染行级失败原因 ===== */
+  const cb04 = /item\.errorMessage/.test(viewCode)
+  assert(
+    'CB04 静态：候选卡片渲染行级失败原因（item.errorMessage）',
+    cb04,
+    cb04 ? '卡片带原因（截断 + 悬停全文）' : '卡片不显示原因 ⇒ 用户只看到「失败」二字'
+  )
+
+  /* ===== CB05：缺原因时显「未返回失败原因」，不得编原因 ===== */
+  const cb05 = /未返回失败原因/.test(viewCode)
+  assert(
+    'CB05 静态：后端没给原因时显「未返回失败原因」（前端不得编一句原因）',
+    cb05,
+    cb05 ? '有缺省文案' : '缺原因时会渲染空白 ⇒ 用户以为没有原因'
+  )
+
+  /* ===== CB06：状态一律中文（裸码 FAILED 不进用户视图） ===== */
+  const cb06 =
+    /planVersionStatusLabel\(/.test(storeCode) &&
+    /planVersionStatusTag\(/.test(viewCode) &&
+    !/「\$\{h\.status\}」/.test(storeCode)
+  assert(
+    'CB06 静态：状态文案走中文标签（store 用 planVersionStatusLabel、页面用 planVersionStatusTag）',
+    cb06,
+    cb06 ? '状态已翻中文' : '存在裸状态码拼接 ⇒ 用户会看到 FAILED 这类内部码'
+  )
+
+  /* ===== CB07：夜批/仿真失败行在 store 侧分流（不进候选主区） ===== */
+  const cb07 =
+    /isCandidateTypeRow/.test(storeCode) &&
+    /const otherRunRows = computed/.test(storeCode) &&
+    /^\s*otherRunRows,\s*$/m.test(storeCode)
+  assert(
+    'CB07 静态：store 侧分流夜批/仿真失败行（其它运行块独立出口）',
+    cb07,
+    cb07 ? '分流出口在' : '分流判据或出口缺失 ⇒ 夜批失败会混进候选主区（或被藏起来）'
+  )
+
+  /* ===== CB08：FAILED 不可确认/不可采用（后端 canActivate + 状态） ===== */
+  const cb08 =
+    /h\.status === 'CANDIDATE'/.test(storeCode) &&
+    /h\.canActivate/.test(storeCode) &&
+    /canActivate:\s*b\.canActivate/.test(storeCode)
+  assert(
+    'CB08 静态：确认/采用以后端 canActivate + 状态 CANDIDATE 判定（FAILED 行恒不可操作）',
+    cb08,
+    cb08 ? '双条件判定在' : '判定被改单条件 ⇒ FAILED 行可能被点亮按钮'
+  )
+
+  /* ===== CB09：甘特订单号兜底超时已回收（120s → 60s） ===== */
+  const cb09 =
+    /timeout:\s*window\?\.orderNo\?\.trim\(\)\s*\?\s*60_000\s*:\s*30_000/.test(apiCode) &&
+    !/120_000/.test(apiCode)
+  assert(
+    'CB09 静态：甘特订单号兜底超时已回收为 60s（r14515 修复后实测 4.4s，不再按分钟级干等）',
+    cb09,
+    cb09 ? '60s/30s 分档' : '仍是 120s（或分档被改坏）⇒ 用户白等两分钟'
+  )
+
+  /* ===== CB10：失败候选有独立详情展示（原因全文 + 不可采用） ===== */
+  const cb10 = /currentFailure/.test(viewCode) && /本次候选运行失败/.test(viewCode)
+  assert(
+    'CB10 静态：失败候选有独立详情（原因全文 + 不可采用），不与可对比候选混同',
+    cb10,
+    cb10 ? '失败详情卡在' : '失败详情缺失 ⇒ 点开失败行只能看到空白'
+  )
+
+  /* ===== CB11：夜批/仿真失败行在页面另块展示（表体真绑 otherRunRows） ===== */
+  const cb11 = /:data="otherRunRows"/.test(viewCode) && /其它运行失败（非候选版本）/.test(viewCode)
+  assert(
+    'CB11 静态：页面有「其它运行失败（非候选版本）」表且真绑 otherRunRows（分流不隐藏）',
+    cb11,
+    cb11 ? '其它运行块在' : '其它运行块缺失 ⇒ 夜批/仿真失败行无处可见'
+  )
+}
+
 async function main() {
   log(`\n========== APS V1 4号位 v1.4 §二十九 U23-U50 验收 ==========`)
   log(`API Base: ${API_BASE}`)
@@ -24694,7 +26110,9 @@ async function main() {
     // P09 选单池「老单档隐藏」组（2026-11-27）：纯静态 ⇒ 免登录
     'ctp-pool-scope',
     // 候选版本页「显式空态 + 可读原因」组（2026-11-27）：纯静态 ⇒ 免登录
-    'candidate-failed-empty'
+    'candidate-failed-empty',
+    // 候选版本页 BL5 接入组（2026-12-03）：纯静态 ⇒ 免登录
+    'candidate-bl5'
   ])
   const adminToken = STATIC_ONLY_GROUPS.has(GROUP) ? '' : await loginAsAdmin()
 
@@ -24764,6 +26182,9 @@ async function main() {
   }
   if (GROUP === 'all' || GROUP === 'candidate-failed-empty') {
     verifyCandidateFailedEmpty()
+  }
+  if (GROUP === 'all' || GROUP === 'candidate-bl5') {
+    verifyCandidateBl5()
   }
   if (GROUP === 'all' || GROUP === 'me-eta') {
     await verifyManualEta(adminToken)

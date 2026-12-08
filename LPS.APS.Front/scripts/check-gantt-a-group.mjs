@@ -6,7 +6,11 @@
  *   已知教训：「有数据 ≠ 路径走过」——列表有数据不代表那条路径被点过。
  *
  * 它做什么（走真实登录表单 → 真实页面 → 真实点击）：
- *   ① A1 按订单 / 按物料分组：切「维度」下拉 ⇒ 泳道行标签应变成订单号 / 物料名
+ *   ① A1 分组维度（2026-12-03 起共 6 项）：切「维度」下拉 ⇒
+ *      ·「按订单」**已撤除**（与组织方式①第一层同键 ⇒ 纯重复），下拉里不该再有它；
+ *      · 组织方式①（按根订单→阶段→部门）泳道首层应是**订单号**；
+ *      ·「按阶段」泳道名应是**中文阶段名**（不再是裸阶段码 `BJ_ASSY`）；
+ *      ·「按物料」泳道行应变成物料名/编码文案。
  *      （**不能只看条子还在不在** —— 条子在不维度切错也可能照样渲染 ⇒ 必须看泳道文案）
  *   ② A3 只看延期 / 只看工序：点复选框、选工序 ⇒ 工具栏「剩余 N 条」计数应下降
  *   ③ A4 任务号标签：条宽撑不下 ⇒ `.dhx-tail-label` 在条右侧显示**完整**任务号；
@@ -298,7 +302,7 @@ async function main() {
     return {boxes, sels, st}})()`)
   console.log('诊断：' + JSON.stringify(diag))
 
-  /* ---------- ① A1 按订单 / 按物料分组 ---------- */
+  /* ---------- ① A1 分组维度（2026-12-03：按订单已撤除 ⇒ 6 项）---------- */
   const dimExpr = `(()=>{const l=[...document.querySelectorAll('span.label')].find(s=>(s.innerText||'').trim()==='维度');
     return l?l.nextElementSibling:null})()`
   // 维度下拉的**选项清单**（页面上新增了哪两项，一眼可见）
@@ -323,51 +327,88 @@ async function main() {
     return opts
   })()
   console.log('维度下拉选项：' + JSON.stringify(dimOptions))
-  judge('① A1 维度下拉里新增了「按订单」「按物料」两个视角（共 7 项）',
-    Array.isArray(dimOptions) && dimOptions.includes('按订单') && dimOptions.includes('按物料')
-      && dimOptions.length === 7,
+  // ⚠️ 2026-12-03：「按订单」整档撤除（与组织方式①第一层同键 ⇒ 纯重复、独有信息为零）
+  //   ⇒ 下拉由 7 项收为 6 项；订单视角改走组织方式①（第一层就是根订单行）。
+  judge('① A1 维度下拉：「按订单」已撤除、「按物料」仍在（共 6 项）',
+    Array.isArray(dimOptions) && dimOptions.length === 6
+      && !dimOptions.includes('按订单') && dimOptions.includes('按物料'),
     `选项=${JSON.stringify(dimOptions)}`)
 
   // 2026-11-21：v0.2 稿 §4 P04「同一甘特支持三种组织方式」⇒ 前 3 项按稿原句命名并置顶
-  //   （「按根订单→大工艺→部门→任务」／「按资源→时间顺序」／「按生产部门→资源→任务」）。
+  //   ⚠️ 2026-12-03：用户批注去掉末段「→任务」「→时间顺序」
+  //     ⇒ 「按根订单→阶段→部门」／「按资源」／「按生产部门→资源」（层级本身没变）。
   //   ⚠️ 这三项**仍是同一张甘特**（同一份数据、同一端点），只换泳道层级 ⇒ 断言「三项都在 + 顺序对」。
-  judge('① P04 三种组织方式按稿命名并置顶（同 7 项，其余 4 项保留）',
+  judge('① P04 三种组织方式按稿命名并置顶（同 6 项，其余 3 项保留）',
     Array.isArray(dimOptions)
-      && dimOptions.length === 7
-      && dimOptions[0] === '按根订单→大工艺→部门→任务'
-      && dimOptions[1] === '按资源→时间顺序'
-      && dimOptions[2] === '按生产部门→资源→任务',
+      && dimOptions.length === 6
+      && dimOptions[0] === '按根订单→阶段→部门'
+      && dimOptions[1] === '按资源'
+      && dimOptions[2] === '按生产部门→资源',
     `选项=${JSON.stringify(dimOptions)}`)
 
   // 裁剪区域：工具栏（含「维度」下拉）+ 甘特左侧行名列（放大 2 倍才看得清文案）
   const CLIP = { x: 220, y: 150, width: 1000, height: 620 }
   await shot('01-by-resource', CLIP)
 
-  const pickedOrder = await pickSelect(dimExpr, '按订单')
+  // 泳道行名直接从**应用态**取（lanes[].label）：比读 DOM 首列稳（首列混着任务行的工序文案）
+  //   ⚠️ 必须在**每次切维度之后立刻取**（取晚了三档拿到的都是最后一档）。
+  const laneLabels = () =>
+    safe(`(()=>{
+      const root=document.querySelector('.aps-gantt-page');
+      const inst=root&&root.__vueParentComponent; const ss=inst&&inst.setupState;
+      if(!ss||!Array.isArray(ss.lanes)) return null;
+      return ss.lanes.slice(0,12).map(l=>String(l.label||''));
+    })()`)
+
+  // ⚠️ 2026-12-03：「按订单」撤除 ⇒ 订单视角改验**组织方式①**（第一层就是根订单行）
+  const pickedChain = await pickSelect(dimExpr, '按根订单→阶段→部门')
   await sleep(2500)
-  const byOrder = await snapshot('按订单')
-  console.log('按订单：' + JSON.stringify(byOrder))
-  await shot('02-by-order', CLIP)
+  const byChain = await snapshot('按根订单→阶段→部门')
+  const chainLanes = await laneLabels()
+  console.log('组织方式①：' + JSON.stringify(byChain))
+  console.log('组织方式①泳道名：' + JSON.stringify(chainLanes))
+  await shot('02-by-order-chain', CLIP)
 
   const pickedMaterial = await pickSelect(dimExpr, '按物料')
   await sleep(2500)
   const byMaterial = await snapshot('按物料')
+  const materialLanes = await laneLabels()
   console.log('按物料：' + JSON.stringify(byMaterial))
+  console.log('按物料泳道名：' + JSON.stringify(materialLanes))
   await shot('03-by-material', CLIP)
 
-  // 判据：泳道行文案必须真的变了（订单号 / 物料名），而不是只换了条子
-  const orderLabel = byOrder.gridTexts.find((t) => /（\d+ 条）/.test(t)) || ''
-  const materialLabel = byMaterial.gridTexts.find((t) => /（[^）]*，\d+ 条）/.test(t)) || ''
-  judge('① A1 按订单分组：泳道行变成订单号文案',
-    pickedOrder && orderLabel.length > 0 && !/资源/.test(orderLabel),
-    `维度=${byOrder.dim} 泳道文案=${JSON.stringify(orderLabel)} 泳道行=${byOrder.laneRows}`)
+  // ⚠️ 2026-12-03：「按阶段」泳道名改走 stageLabelOf **中文名**（此前是裸阶段码 BJ_ASSY）
+  const pickedStage = await pickSelect(dimExpr, '按阶段')
+  await sleep(2500)
+  const byStage = await snapshot('按阶段')
+  const stageLanes = await laneLabels()
+  console.log('按阶段：' + JSON.stringify(byStage))
+  console.log('按阶段泳道名：' + JSON.stringify(stageLanes))
+  await shot('04-by-stage', CLIP)
+
+  // 判据：泳道行文案必须真的变了（订单号 / 物料名 / 中文阶段名），而不是只换了条子
+  const chainFirst = (chainLanes || [])[0] || ''
+  const materialFirst = (materialLanes || [])[0] || ''
+  judge('① A1 组织方式①：泳道首层是根订单号文案',
+    pickedChain && chainFirst.length > 0 && /^[^（(]*[（(]\d+ 条/.test(chainFirst),
+    `维度=${byChain.dim} 首行=${JSON.stringify(chainFirst)} 泳道行=${byChain.laneRows}`)
   judge('① A1 按物料分组：泳道行变成物料名/编码文案',
-    pickedMaterial && materialLabel.length > 0 && /，/.test(materialLabel),
-    `维度=${byMaterial.dim} 泳道文案=${JSON.stringify(materialLabel)} 泳道行=${byMaterial.laneRows}`)
+    pickedMaterial && materialFirst.length > 0 && /[（(][^）)]*，\d+ 条/.test(materialFirst),
+    `维度=${byMaterial.dim} 首行=${JSON.stringify(materialFirst)} 泳道行=${byMaterial.laneRows}`)
+  // 阶段泳道名：有中文名（中文名里含汉字、且不是裸阶段码形态 `BJ_ASSY`）
+  //   ⚠️ 只判「至少一条是中文名」：未收录阶段码按口径**原样透出**（仍可带下划线），不能一刀切判死。
+  //   ⚠️ `safe()` 出错时返回的是 `{__err}` 对象（不是数组）⇒ 必须先 Array.isArray 兜住，
+  //   否则 .some 直接抛 TypeError，把「取不到泳道名」变成脚本崩、看不出是判据红还是探针坏。
+  const stageLaneArr = Array.isArray(stageLanes) ? stageLanes : []
+  judge('① A1 按阶段分组：泳道名显示中文阶段名（不再是裸阶段码 BJ_ASSY）',
+    pickedStage && stageLaneArr.length > 0
+      && stageLaneArr.some((l) => /[一-鿿]/.test(l) && !/[A-Z]{2,}_[A-Z]/.test(l)),
+    `维度=${byStage.dim} 泳道名=${JSON.stringify(stageLanes)} 泳道行=${byStage.laneRows}`)
 
   // 回到按资源（下面 A3 的基线）
   // ⚠️ 2026-11-21：选项名按 v0.2 稿 §4 P04 改为「按资源→时间顺序」
-  await pickSelect(dimExpr, '按资源→时间顺序')
+  // ⚠️ 2026-12-03：用户批注去掉「→时间顺序」⇒ 选项名改为「按资源」
+  await pickSelect(dimExpr, '按资源')
   await sleep(2500)
 
   /* ---------- ② A3 只看延期 / 只看工序 ---------- */

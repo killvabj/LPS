@@ -21,6 +21,11 @@
  *   实测 v2 首行只出现 13 个键，`rootOrderNo` / `commitmentStatus` / `supplyDocumentNo` 等
  *   全部缺键 ⇒ 判空一律用 `== null` / `field ?? '默认'`，**禁止 `=== null`**。
  *
+ * 2026-12-03：`PeggingSupplyGroupDto` 的四个计数改**可空**（依据 5号位 2026-12-03 回执 §八 R5 方案 b）
+ *   `materialCount` / `demandCount` / `salesOrderCount` / `piOrderCount`：
+ *   列表端点去掉 4 个 `COUNT(DISTINCT)` 后**键位保留、值为 null** ⇒ 页面显「点开查看」；
+ *   真值走来源下钻（`/supplies?supplySourceKey=…`）。
+ *
  * 2026-11-29：`PeggingTraceQuery` 补三个服务端筛选参数
  *   （依据 5号位-2026-11-23-复函4号位-九函逐项裁决_下批可落十件 §二 键名逐字清单 P07）：
  *   `demandFactoryCode` / `supplyFactoryCode`（**两参独立**，后端各判各的）
@@ -34,6 +39,35 @@
  *     （只读 JOIN `APS_BOM_CROSS_FACTORY_EDGE_RAW`）。
  *   - `UnresolvedSupplyResultDto` + `PeggingUnresolvedQuery`：`GET /api/pegging-trace/unresolved`
  *     与 `/unresolved/count`（**独立读面**，不与正式 Supply / Allocation 混表）。
+ *
+ * 2026-12-01（依据 5号位 2026-12-01《复函4号位：P07 五项回执》§一 P07-R9/R12/R13）：
+ *   - `PeggingTraceDto` 补 **`demandDueDate`（客户交期）/ `promisedDate`（承诺交期，可空）**
+ *     （P07-R12 已落码）⇒ ⚠️ 库里约 **4.5% 是历史旧交期** ⇒ 晚到定义**待 0 裁**，
+ *     前端只显示这两列、**不自己判晚到**。
+ *   - 新增 **`PeggingSupplyGroupDto`**（P07-R13）：`GET /api/pegging-trace/supplies`
+ *     一行＝**一个供给来源**（服务端归组，来源身份 `supplySourceKey` 由后端给）。
+ *   - `PeggingTraceQuery` 补 **`supplySourceKey`**（来源级下钻）与更新 `supplyWarehouseCode`
+ *     的口径（谓词已上线，但 PSA 该列现值全空 ⇒ 选中恒 0 行）。
+ *
+ * 2026-12-01（依据 5号位 2026-12-01《复函4号位：P07 筛选区 v1.3 与供给清单 v1.4 回执》）：
+ *   - **R21-④ 品名＋单位**：`PeggingTraceDto` 补 `materialName` / `uom`（`Material` LEFT JOIN，零 DDL）
+ *     ⇒ 页面**不再逐行查主数据**（治理端点 5.35s/次、24 并发打满后端）。
+ *   - **R22 仓码＋仓名**：`PeggingTraceDto` 补 `supplyWarehouseName`；
+ *     `PeggingSupplyGroupDto` 补 `supplyWarehouseCode` / `supplyWarehouseName` / `materialName` / `uom`。
+ *   - **R15 / R21-③ 包装对象**：`PeggingSupplyListDto`（`{planVersionId, total, items[]}`）与
+ *     `PeggingDemandListDto`（`{total, items[]}`）—— `/supplies` 与 `/demands` 的响应形状。
+ *   - **R21-③ 需求级读面**：`PeggingDemandRowDto`（一行＝一个「根订单 × 物料」需求）。
+ *   - **R18 物料候选**：`PeggingMaterialCandidateDto`（`code` / `name` / `uom`）。
+ *   - `PeggingTraceQuery` 补 **`rootOrderIds`**（逗号多值；后端批量需求级聚合用）。
+ *
+ * 2026-12-02：`PeggingDemandRowDto` 补 **`uom` / `rootInstructionNo` / `demandDueDate` / `promisedDate`**
+ *   （依据 5号位-2026-12-02-复4号位-P07承接明细表五项回执 **R26**）：
+ *   需求级读面十列后端侧齐 ⇒ 承接明细表的需求级列不再从 trace 行猜。
+ *   - R27：`promisedDate` 字段随行下发但 `[Order].PromisedDate` 全 PV 空 ⇒ **键省略**，
+ *     页面显示「未提供」是事实，**不拿客户交期顶替**。
+ *   - R28：`NeedBy` 全库无源 ⇒ 维持「未提供」，不拿 `demandDueDate`/ETA 顶替。
+ *   - R29：单位随行给（`uom`）。
+ *   - R30：`INVENTORY` 来源天然无单据号/无可用时间 ⇒ 供给清单两格「未提供」是事实。
  */
 
 import type { IsoDateTime } from './common'
@@ -63,6 +97,16 @@ export interface PeggingTraceDto {
   orderType?: string | null
   materialCode: string
   materialId: number
+  /**
+   * **物料品名**（5号位 2026-12-01 复函 **R21-④** 落码；`Material` LEFT JOIN，零 DDL）
+   *
+   * ⚠️ **前端不许再逐行查主数据**：治理端点 `/api/governance/lookups/materials`
+   *   实测 **5.35s/次**，24 个编码并发就把后端连接打满 ⇒ 页面其它请求超时、全局跳 /500。
+   *   ⇒ 品名/单位由后端**投影在行里**带出来。
+   */
+  materialName?: string | null
+  /** **计量单位**（同上，`Material` LEFT JOIN） */
+  uom?: string | null
   demandFactoryCode?: string | null
   demandStageCode?: string | null
   demandQty?: number | null
@@ -79,6 +123,15 @@ export interface PeggingTraceDto {
   supplyType: string
   supplyFactoryCode?: string | null
   supplyWarehouseCode?: string | null
+  /**
+   * **供给仓库名**（5号位 2026-12-01 复函 **R22** 落码）
+   *
+   * ✅ 仓名与治理端 `/api/governance-query/warehouses` **同源**
+   *   （按本批 distinct 仓码解析 `ext_MES_ProcessCode_View`，268 行）。
+   * ⚠️ **列现值全空**（仓码那一列实库存全空）⇒ 页面仍显示「未提供」，
+   *   但**键已在** ⇒ 2号位 落值当天仓名自动出，不用再排一次期。
+   */
+  supplyWarehouseName?: string | null
   /** ⚠️ System.Text.Json CamelCase 只压首段 ⇒ 该键名是 `eRPProperty`，不是 `erpProperty` */
   eRPProperty?: string | null
   supplyDocumentType?: string | null
@@ -102,12 +155,191 @@ export interface PeggingTraceDto {
   /** `COMMITTED / CONFIRMED / ESTIMATED / NOT_COMMITTED` 等；dev v2 实测大量缺键（汇总计为 UNKNOWN） */
   commitmentStatus?: string | null
 
+  /* ===== 需求侧交期（5号位 2026-12-01 复函 P07-R12 落码）===== */
+  /**
+   * **需求侧客户交期**（`[Order].CustomerDueDate`；dev 实测 PV 999692 首行 `2026-01-08`）
+   *
+   * ⚠️ **不能直接拿它判晚到**：5号位实测 PV 999692 的 `CustomerDueDate` 年份分布里
+   *   **约 5,957 笔（4.5%）是 2016～2019 的历史旧值** ⇒ 直接按「可用时间 > 交期」判晚到，
+   *   这 4.5% 会**整片标红**。晚到定义（旧值是否剔除、以客户交期还是承诺交期为准）
+   *   **待 0号位 裁** ⇒ 前端只**如实显示**这两列，**不自己判晚到**。
+   */
+  demandDueDate?: string | null
+  /** **需求侧承诺交期**（`[Order].PromisedDate`；可空 ⇒ 实测多为 null ⇒ 页面显「未提供」） */
+  promisedDate?: string | null
+
   // ===== Stage 路径 =====
   attachStageCode?: string | null
   completedStageCode?: string | null
   nextRequiredStageCode?: string | null
 
   createdAt: IsoDateTime
+}
+
+/**
+ * **供给清单的一行＝一个供给来源**（5号位 2026-12-01 复函 P07-R13 落码）
+ *
+ * 端点：`GET /api/pegging-trace/supplies`（与列表**同一 WHERE 单源**，筛选参数全同）
+ *      `GET /api/pegging-trace/supplies/count`（同一参数，返回 `{ total }`）
+ *
+ * ⚠️ **来源身份由后端给**（`supplySourceKey`）：
+ *   有来源单据号 ⇒ `DOC:类型|厂|单号`；无 ⇒ `MAT:类型|厂|物料`
+ *   （与列表行的 `supplySourceKey` **同一表达式**）⇒ 前端**不自拼**来源身份。
+ * ⚠️ 实测（PV 999692）：来源 **53,429** 个 / 分配 **767,999** 笔；单来源最多覆盖 35 种物料。
+ * ⚠️ `SupplyFactoryCode`：**PIPELINE 行全空**（16,710 笔，恰等于 PIPELINE 计数）
+ *   ⇒ 同号不同厂会并成一行（已请 2号位 落该列）。
+ */
+export interface PeggingSupplyGroupDto {
+  /** 来源身份键（`DOC:…` / `MAT:…`）——前端不拼，只透传 */
+  supplySourceKey: string
+  /** 供给类型（后端原值：INVENTORY / WIP / PIPELINE / INTER_FACTORY_ORDER） */
+  supplyType?: string | null
+  /** 供给工厂码（PIPELINE 全空 ⇒ null） */
+  supplyFactoryCode?: string | null
+  /** 来源单据号（无单据号的来源 ⇒ null） */
+  supplyDocumentNo?: string | null
+  /**
+   * 这一来源覆盖的物料种数
+   *
+   * ⚠️ **可空**（R5=b；5号位 2026-12-03 回执 §八 方案 b）：列表端点去掉 4 个 COUNT DISTINCT
+   *   后**键位保留、值为 null** ⇒ 页面显「点开查看」；真值走**来源下钻**
+   *   （`/supplies?supplySourceKey=…` 认这个参数 ⇒ 服务端按单个来源算，不带全表 distinct）。
+   */
+  materialCount: number | null
+  /** 这一来源覆盖的物料编码 */
+  materialCodes?: string[] | null
+  /**
+   * **物料品名**（5号位 2026-12-01 复函 **R21-④** 落码）
+   *
+   * ⚠️ **只对「单物料来源」给值**；多物料来源**不拼假名**（那会编出物料没有的名字）
+   *   ⇒ 多物料来源页面只给 `materialCount`（「本来源覆盖 N 种物料」）。
+   */
+  materialName?: string | null
+  /** **计量单位**（同 `materialName`：单物料来源才有值） */
+  uom?: string | null
+  /**
+   * **供给仓库码**（5号位 2026-12-01 复函 **R22** 落码）
+   *
+   * ⚠️ 列现值全空 ⇒ 页面显示「未提供」；键已在 ⇒ 2号位 落值当天自动出。
+   */
+  supplyWarehouseCode?: string | null
+  /** **供给仓库名**（同上；与治理端仓库字典**同源**） */
+  supplyWarehouseName?: string | null
+  /** 被承接的分配笔数 */
+  allocationCount: number
+  /** 被承接量（各笔分配量之和；**不是该来源的可用量**） */
+  allocatedQtySum: number
+  /**
+   * 承接的需求条目数
+   *
+   * ⚠️ **可空**＝列表端点未带这个计数（R5=b，见 `materialCount`）⇒ 页面显「点开查看」。
+   */
+  demandCount: number | null
+  /** 受影响的**客户订单**张数（稿的 SO）；可空＝列表端点未带（R5=b） */
+  salesOrderCount: number | null
+  /** 受影响的**生产指示**张数（稿的 PI）；可空＝列表端点未带（R5=b） */
+  piOrderCount: number | null
+  /** 最早已知可用时间（后端未给 ⇒ 缺键） */
+  earliestAvailableTime?: IsoDateTime | null
+  /** 这一来源出现过的承诺性取值 */
+  commitmentStatuses?: string[] | null
+  /** 这一来源是否跨厂（后端按跨厂边判定） */
+  hasCrossFactoryEdge?: boolean | null
+}
+
+/**
+ * **`GET /api/pegging-trace/supplies` 的响应形状**（5号位 2026-12-01 复函 **R15** 定稿）
+ *
+ * 定稿形状：`{ planVersionId, total（来源数）, items: [...] }`
+ *
+ * ⚠️ **dev 旧构建（r14568～r14571）返回的是裸数组** ⇒ 前端两种形状都要认
+ *   （api 层统一解包成 `{ items, total }`，`total` 取不到时回落到 `/supplies/count`）。
+ */
+export interface PeggingSupplyListDto {
+  planVersionId?: number
+  /** 来源总数（**按来源计**，不是分配笔数） */
+  total?: number
+  items?: PeggingSupplyGroupDto[] | null
+}
+
+/**
+ * **需求级读面**（5号位 2026-12-01 复函 **R21-③** 落码；端点 `GET /api/pegging-trace/demands`）
+ *
+ * 一行＝**一个「根订单 × 物料」需求**（PSA 里唯一的需求分组口径）。
+ *
+ * ⚠️ **算式纪律**（后端给定，前端不得改）：
+ *   - `demandQty` = 同需求在多笔分配上的 **MAX**（**不可求和** —— 11-30 实测 2,080/2,080 组重复）；
+ *   - `gapQty` = MAX(DemandQty) − SUM(AllocatedQty)（**组级**缺口，行级 gapQty 不可加）。
+ * ⚠️ **零承接需求（分配量 0）读不出来**：PSA 只存「已分配」的行 ⇒ 没被接上的需求根本不在 PSA
+ *   ⇒ 需求全域要 0号位 先裁 **Demand 实体**（回执 R21-③b）。
+ */
+export interface PeggingDemandRowDto {
+  rootOrderId?: number | null
+  rootOrderNo?: string | null
+  orderType?: string | null
+  materialCode: string
+  materialName?: string | null
+  demandFactoryCode?: string | null
+  /** 需求量（同需求各笔取 MAX） */
+  demandQty?: number | null
+  /** 已承接合计（组内 SUM） */
+  allocatedQtySum?: number | null
+  /** 组级缺口 = MAX − SUM */
+  gapQty?: number | null
+  /** 承接的分配笔数 */
+  allocationCount?: number | null
+  /**
+   * 口径是否完整（服务端按**全 PV 同条件**聚合，不是窗口截断）
+   *
+   * ✅ `true` ⇒ 页面可以放心显示缺口**真值**，不必再写「口径不完整」。
+   */
+  coverageComplete?: boolean | null
+  /**
+   * 单位（5号位 2026-12-02 R26 补；`Material` LEFT JOIN，零 DDL）
+   *
+   * ⚠️ 需求级读面的单位**随行给**，页面不再自行拼单位。
+   */
+  uom?: string | null
+  /** 根订单的 MTS 指令号（＝ 与 PI 位置页互认的定位键；R26 补，**dev 实测下发为字符串**） */
+  rootInstructionNo?: string | null
+  /** 客户交期（R26 补；非空即有值） */
+  demandDueDate?: string | null
+  /**
+   * 承诺交期（R26 补）
+   *
+   * ⚠️ 5号位 2026-12-02 R27 实测：字段**随行下发**，但 `[Order].PromisedDate` 全 PV 空
+   *   （0 / 119,106 行）⇒ 值存在时**整个键被省略**（`WhenWritingNull`）⇒ 页面显示「未提供」是事实。
+   *   写值责任归 2号位 / ERP 同步，**前端不得用客户交期顶替**。
+   */
+  promisedDate?: string | null
+}
+
+/** `GET /api/pegging-trace/demands` 的响应形状（`{ total（需求数）, items[] }`） */
+export interface PeggingDemandListDto {
+  total?: number
+  items?: PeggingDemandRowDto[] | null
+}
+
+/**
+ * **物料候选**（5号位 2026-12-01 复函 **R18** 落码；端点 `GET /api/pegging-trace/materials`）
+ *
+ * - 参数：`search`（模糊匹配）+ `limit`（后端上限 **200**）
+ * - 权限：**类级** `aps.plan.view`（本页账号读得到；此前两处物料端点挂的是
+ *   `aps.setup.view` / `aps.manual_eta.view` ⇒ 本页读不到 ⇒ 候选一直是空的）
+ * - 性能：`Material` LIKE 全扫约 **1.0s**（治理端点 5.35s/次）⇒ **前端必须加防抖 + 最短 2 字符**，
+ *   不许逐行调用。
+ */
+export interface PeggingMaterialCandidateDto {
+  code: string
+  name?: string | null
+  uom?: string | null
+}
+
+/** `GET /api/pegging-trace/materials` 的查询参数 */
+export interface PeggingMaterialQuery {
+  search: string
+  /** 上限 200（后端约束） */
+  limit?: number
 }
 
 /** 按 SupplyType 的汇总行 */
@@ -247,6 +479,42 @@ export interface PeggingTraceQuery {
   supplyFactoryCode?: string
   /** 供应单据类型（逗号串；后端 `SupplyDocumentType` 列实库全 NULL ⇒ 现值域下筛出 0 行） */
   supplyDocumentType?: string
+  /**
+   * 供给仓库码（F3 仓库下拉；字典挂 `aps.plan.view`，取自 `/api/governance-query/warehouses`）
+   *
+   * ✅ **谓词已落码**（5号位 2026-12-01 复函 P07-R9，零 DDL）：列表与 `/count` 同一 `TraceWhereCore`
+   *   里新增 `AND (@HasWarehouses = 0 OR p.SupplyWarehouseCode IN @SupplyWarehouseCodes)`，
+   *   参数为**逗号多值**。
+   * ⚠️ 但 PSA `SupplyWarehouseCode` 列**现值全空**（全库 0/3,290,383、PV 999692 0/767,999）
+   *   ⇒ 现在传任何仓码都是 **0 行**（**明确零行，不是查询失败**）；
+   *   等 2号位 落列当天即生效，不用再排一次期。
+   */
+  supplyWarehouseCode?: string
+  /**
+   * **来源级下钻**（5号位 2026-12-01 复函 P07-R13 落码）：列表、`/count`、`/supplies` 都认。
+   *
+   * 服务端把键**分解为 类型/厂/(单号或物料)** 三参再查（索引友好）
+   * ⇒ 实测 **0.17～0.20s**（直接比表达式要 1.25s，差 6～8 倍）。
+   * ⇒ 「点这个来源 ⇒ 明细只出这一来源」**对库存类也成立**（库存类没有单据号，
+   *   但有 `MAT:` 键 ⇒ 照样下钻得到）。
+   */
+  supplySourceKey?: string
+  /**
+   * **批量根订单 Id**（逗号多值；5号位 2026-12-01《复4号位：P07 运行侧两问回执》§四 **Q6** 落码）
+   *
+   * ✅ 后端把键拆成 `IN @RootOrderIds` 一次聚合：实测 **12 个根订单一次 181ms**
+   *   （对照逐单 `rootOrderId` 2.34s × 12 ≈ 28s）⇒ 展开一个来源时**一次**调 `/demands` 即可补齐
+   *   跨来源的「已承接 / 缺口」，不再逐单补齐。
+   * ⚠️ 非正整数整项**丢弃**；空清单＝**不筛**（不是全放行）。
+   */
+  rootOrderIds?: string
   skip?: number
   take?: number
 }
+
+/**
+ * **供给清单端点的查询参数**（`GET /api/pegging-trace/supplies` 与 `/supplies/count`）
+ *
+ * ⚠️ 与列表端点**完全同形**（同一 WHERE 单源、筛选参数全同）⇒ 用同一个类型，避免两处口径打架。
+ */
+export type PeggingSupplyQuery = PeggingTraceQuery

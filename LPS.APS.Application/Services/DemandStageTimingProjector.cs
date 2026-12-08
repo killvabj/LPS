@@ -41,6 +41,16 @@ public static class DemandStageTimingProjector
         /// <summary>同一需求键出现多条时间事实 ⇒ 只取首条并计数（正常应为 0）。</summary>
         public int DuplicateFactKeys { get; init; }
 
+        /// <summary>
+        /// **无 Task 且未排量已吃满净量**（`净量 − 未排 = 0`）⇒ 本键**不产 `TIMING_ONLY` 行**。
+        ///
+        /// <para>依据（冻结 07 A34 约束）：`CK_ADSTR_Quantity` 要求 `TimingOnlyQty ≤ DemandNetQty`，
+        /// 且 `TIMING_ONLY` **必须正量**；把整量写成 `TimingOnlyQty` 又正是 0号位 明令禁止的
+        /// 「把未排改成已计时」。⇒ 该键在行级合同下**无法无损表达**，按冻结原文走异常治理：
+        /// 不产行、保留计数与日志，**不宣称该键完整闭合**（其量由 SEF 未排行承载）。</para>
+        /// </summary>
+        public int TimingOnlyZeroQtyDemands { get; init; }
+
         /// <summary><c>TASK_WITH_TIMING</c> 行数。</summary>
         public int TaskWithTimingCount => Rows.Count(r => r.ResultType == DemandStageTimingResultType.TaskWithTiming);
 
@@ -66,6 +76,13 @@ public static class DemandStageTimingProjector
     /// **已产出真实 Task 的需求键集合**（<see cref="LogicalProductionDemand.LogicalDemandKey"/>）。
     /// 由调用方按本 Run 已落库的 Task 反查，投影器不自行推断。
     /// </param>
+    /// <param name="unscheduledQtyByDemandKey">
+    /// **1号位 未排程回执的逐需求未排量**（键 = <see cref="LogicalProductionDemand.LogicalDemandKey"/>）。
+    /// 用途：`TimingOnlyQty` 必须按**真实数量**扣减未排，而不是「有段就整条记成计时」——
+    /// 0号位 2026-12-02 v1.2 §3.1：`需求净量 = Task 原始份额 + 合法 TimingOnly + 其他合法承接 + 未排`
+    /// **互斥守恒**，且明令「不因存在时间段就整量扣除」「不得把未排改成已计时」。
+    /// 缺省/null ⇒ 等同全部 U=0（旧调用点行为不变）。
+    /// </param>
     /// <param name="inputDigest">可选的输入摘要。</param>
     public static Result Project(
         int planVersionId,
@@ -78,7 +95,10 @@ public static class DemandStageTimingProjector
         DateTime? createdAt = null,
         IReadOnlyDictionary<long, long?>? orderCanonicalById = null,
         IReadOnlyDictionary<string, IReadOnlyList<StageSequenceStep>?>? chainByDemandKey = null,
-        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey = null)
+        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey = null,
+        IReadOnlyDictionary<string, decimal>? unscheduledQtyByDemandKey = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? consumerLpdsByBinding = null,
+        IReadOnlyDictionary<string, decimal?>? edgeQtyByBinding = null)
     {
         var rows = new List<DemandStageTimingResultRow>();
         if (demands is null || demands.Count == 0)
@@ -98,6 +118,7 @@ public static class DemandStageTimingProjector
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var withoutFact = 0;
         var withoutSegments = 0;
+        var timingOnlyZeroQty = 0;
 
         foreach (var d in demands)
         {
@@ -125,6 +146,27 @@ public static class DemandStageTimingProjector
             }
 
             var hasTask = demandKeysWithTask is not null && demandKeysWithTask.Contains(key);
+
+            // 无真实 Task ⇒ 该需求的量只能落在「合法 TimingOnly / 其他合法承接 / 未排」三桶里；
+            // **未排桶的真实量取 1号位 回执**（不是我方对账残差，也不是"有段就整条扣除"）。
+            // 有 Task 时 TimingOnlyQty 恒 0（TASK_WITH_TIMING 的合同要求），未排量由 SEF 独立承载。
+            var unscheduledQty = 0m;
+            if (!hasTask && unscheduledQtyByDemandKey is not null
+                && unscheduledQtyByDemandKey.TryGetValue(key, out var u))
+            {
+                unscheduledQty = u;
+            }
+            var timingOnlyQty = hasTask ? 0m : Math.Max(d.NetOutputQty - unscheduledQty, 0m);
+
+            // 无 Task 且未排已吃满净量 ⇒ TimingOnlyQty=0；`TIMING_ONLY` 合同要求**正量**，
+            // 写成整量又等于「把未排改成已计时」（0号位 明令禁止）⇒ 该键无法在行级合同内无损表达，
+            // 按冻结原文走异常治理：不产行、计数留痕，不宣称该键完整闭合（其量由 SEF 未排行承载）。
+            if (!hasTask && timingOnlyQty <= 0m)
+            {
+                timingOnlyZeroQty++;
+                continue;
+            }
+
             var resultType = hasTask
                 ? DemandStageTimingResultType.TaskWithTiming
                 : DemandStageTimingResultType.TimingOnly;
@@ -148,8 +190,9 @@ public static class DemandStageTimingProjector
                     ? EffectiveStageChainResolver.ScopeRoot
                     : EffectiveStageChainResolver.ScopeEdge,
                 DemandNetQty         = d.NetOutputQty,
-                // TIMING_ONLY ⇒ 整条净量只存在于本表的时间账；TASK_WITH_TIMING ⇒ 份额已由 ATS 承载，此处为 0。
-                TimingOnlyQty        = hasTask ? 0m : d.NetOutputQty,
+                // TIMING_ONLY ⇒ 本表时间账覆盖的份额（= 净量 − 1号位 未排量，按真实数量扣减）；
+                // TASK_WITH_TIMING ⇒ 份额已由 ATS 承载，此处恒 0。
+                TimingOnlyQty        = timingOnlyQty,
                 ResultType           = resultType,
                 // 1号位 未给需求级计划开始 ⇒ 留 null（禁止用 GETDATE 补）。
                 PlanningStartTime    = null,
@@ -162,7 +205,7 @@ public static class DemandStageTimingProjector
                 //   **没有任何段时落 null**，不写空数组冒充「已产出」。
                 StageSegmentsJson    = segmentsJson,
                 InputDigest          = inputDigest,
-                EvidenceJson         = BuildEvidence(fact, d, key, bindingsByDemandKey),
+                EvidenceJson         = BuildEvidence(fact, d, key, bindingsByDemandKey, consumerLpdsByBinding, edgeQtyByBinding),
                 CreatedAt            = createdAt ?? DateTime.Now
             });
         }
@@ -172,7 +215,8 @@ public static class DemandStageTimingProjector
             Rows = rows,
             DemandsWithoutFact = withoutFact,
             DemandsWithoutSegments = withoutSegments,
-            DuplicateFactKeys = duplicates
+            DuplicateFactKeys = duplicates,
+            TimingOnlyZeroQtyDemands = timingOnlyZeroQty
         };
     }
 
@@ -272,15 +316,85 @@ public static class DemandStageTimingProjector
     ///   ⇒ 这里逐条**真实边**列（`BindingKey` 已编入父件与边 Workset），**只做引用与追溯**，
     ///     不参与任何身份判定、不复制权威数量。</para>
     ///
-    /// <para><b>数量只在「单边」时给</b>：我们手上只有需求级净量，没有逐边拆分；
-    ///   ⇒ 一个需求挂多条真实边时不填 `Qty`（填了就等于凭空拆分，正是 G4 禁止的「用 JSON 隐藏应核数量」），
-    ///   改以 `QtyScope=DEMAND_LEVEL`／`QtyRef` 标出数量出处，由读侧回到权威账取数。</para>
+    /// <para><b>数量口径（2026-12-04 PM 联合裁决 §55.5）</b>：`Qty` 只承载**真实父边必要量**
+    ///   （需求展开时留存的原值），**不**用 `MaterialRequirementLink.RequiredQty`（生产来源承接份额）、
+    ///   **不**把 A34 行 `DemandNetQty` 当节点总量；取不到即 `null`（不猜、不填假零）。
+    ///   同一条边被分桶切成多片时，`Qty` 只挂在第一条关联上，避免读侧按元素求和重复累计。</para>
     /// </summary>
+    /// <summary>
+    /// 生成 `BindingRefs` 元素（2026-12-04 PM 联合裁决 §55.4）：
+    /// 一条真实边对应多个消费 LPD 时**逐个展开**（保留真实关联，不取首条、不抹成 null）；
+    /// `Qty` 只在该边第一条关联上给值，其余为 null（不重复累计边总需量）。
+    /// </summary>
+    private static IReadOnlyList<object> BuildBindingRefElements(
+        string logicalDemandKey,
+        IReadOnlyList<DemandStageChainBinding> refs,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? consumerLpdsByBinding,
+        IReadOnlyDictionary<string, decimal?>? edgeQtyByBinding,
+        LogicalProductionDemand demand)
+    {
+        const int MaxAssociationsPerBinding = 8;
+        var elements = new List<object>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var b in refs)
+        {
+            var metaKey = BindingMetaKey(logicalDemandKey, b.BindingKey);
+            IReadOnlyList<string> lpds =
+                consumerLpdsByBinding is not null
+                && consumerLpdsByBinding.TryGetValue(metaKey, out var list)
+                && list.Count > 0
+                    ? list.Take(MaxAssociationsPerBinding).ToList()
+                    : new List<string> { string.Empty };   // 无关联：保留一条空关联（现状语义）
+
+            var edgeQty = edgeQtyByBinding is not null
+                          && edgeQtyByBinding.TryGetValue(metaKey, out var q)
+                ? q
+                : null;
+
+            for (var i = 0; i < lpds.Count; i++)
+            {
+                var lpd = lpds[i];
+                var dedupe = b.BindingKey + "\u0001" + lpd;
+                if (!seen.Add(dedupe)) continue;
+
+                elements.Add(new
+                {
+                    b.BindingKey,
+                    // 行级父键：多父仍允许 null（不取首条），不变。
+                    ParentDemandKey    = b.ParentDemandKey,
+                    ParentMaterialCode = b.ParentMaterialCode,
+                    // 边级父 LPD：真实、可判定时给值；分桶切片时为该边对应的全部切片键（逐条元素）。
+                    ConsumerLogicalDemandKey = lpd.Length == 0 ? null : lpd,
+                    Scope              = b.StageScopeType,
+                    BOMNO              = b.ResolvedBOMNO,
+                    WorksetId          = b.RepWorksetId,
+                    NeedBy             = demand.RequiredAvailableTime,
+                    // 真实父边必要量：只挂第一条关联，避免读侧按元素求和时重复累计。
+                    Qty                = i == 0 ? edgeQty : null,
+                    QtySource          = i == 0
+                        ? (edgeQty.HasValue ? "EDGE_REQUIRED" : "NOT_PROVIDED")
+                        : "EDGE_SLICED_NO_QTY",
+                    b.ChainRefId,
+                    b.Status
+                });
+            }
+        }
+
+        return elements;
+    }
+
+    /// <summary>绑定元数据的复合键：`LogicalDemandKey`＋`BindingKey`（同一边在不同子需求下也必须分开）。</summary>
+    internal static string BindingMetaKey(string logicalDemandKey, string bindingKey)
+        => logicalDemandKey + "\u0001" + bindingKey;
+
     private static string BuildEvidence(
         DemandCompletionFact fact,
         LogicalProductionDemand demand,
         string logicalDemandKey,
-        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey)
+        IReadOnlyDictionary<string, IReadOnlyList<DemandStageChainBinding>>? bindingsByDemandKey,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? consumerLpdsByBinding = null,
+        IReadOnlyDictionary<string, decimal?>? edgeQtyByBinding = null)
     {
         IReadOnlyList<DemandStageChainBinding>? bindings = null;
         bindingsByDemandKey?.TryGetValue(logicalDemandKey, out bindings);
@@ -293,8 +407,6 @@ public static class DemandStageTimingProjector
             .OrderBy(b => b.BindingKey, StringComparer.Ordinal)
             .ToList();
 
-        var singleEdge = refs.Count == 1;
-
         var payload = new
         {
             AllocationSequence           = demand.AllocationSequence,
@@ -305,22 +417,9 @@ public static class DemandStageTimingProjector
             RequiredAvailableTime        = demand.RequiredAvailableTime,
             demand.UOM,
             // G4 逐字字段名：BindingRefs
-            BindingRefs = refs.Select(b => new
-            {
-                b.BindingKey,
-                // 父需求键当前载体未提供（`ParentDemandKey` 恒 null）⇒ 以**真实边**满足要求：
-                //   父件物料码 + 边 Workset + BOMNO 三者可唯一定位一条 BOM 边。
-                ParentDemandKey    = b.ParentDemandKey,
-                ParentMaterialCode = b.ParentMaterialCode,
-                Scope              = b.StageScopeType,
-                BOMNO              = b.ResolvedBOMNO,
-                WorksetId          = b.RepWorksetId,
-                NeedBy             = demand.RequiredAvailableTime,
-                // 单边才给数量；多边不给（见方法注释，避免凭空拆分）
-                Qty                = singleEdge ? demand.NetOutputQty : (decimal?)null,
-                b.ChainRefId,
-                b.Status
-            }),
+            //   一条绑定（真实边）可能对应**多个**真实消费 LPD（分桶切片）⇒ 逐条展开；
+            //   `Qty` 是**源级父边必要量**，只挂在第一条关联上，其余为 null（不重复累计该边总需量）。
+            BindingRefs = BuildBindingRefElements(logicalDemandKey, refs, consumerLpdsByBinding, edgeQtyByBinding, demand),
             // 没有产段的 Stage（1号位 12-02 回执 §三.2）：**段数组里没有 ≠ 该 Stage 没发生**。
             //   A34 段数组只承载「有合法时间的段」，失败段只能落这里；数量/原因均不复制权威账。
             UntimedStages = (fact.UntimedStages ?? Array.Empty<UntimedStageFact>())
@@ -328,8 +427,12 @@ public static class DemandStageTimingProjector
                 .Select(u => new { u.StageCode, u.Reason })
                 .ToList(),
             EdgeCount            = refs.Count,
-            QtyScope             = singleEdge ? "EDGE" : (refs.Count > 0 ? "DEMAND_LEVEL_NOT_SPLIT" : "NONE"),
-            QtyRef               = "LogicalProductionDemand.NetOutputQty（权威账不复制）"
+            // `Qty` 的出处：只在“真实父边必要量”可得时给；不可得即 null，**不再回退需求净量**。
+            QtyScope             = refs.Count == 0 ? "NONE"
+                                   : (refs.All(r => edgeQtyByBinding is not null
+                                                     && edgeQtyByBinding.TryGetValue(BindingMetaKey(logicalDemandKey, r.BindingKey), out var q) && q.HasValue)
+                                       ? "EDGE_REQUIRED" : "EDGE_PARTIAL_OR_NOT_PROVIDED"),
+            QtyRef               = "真实父边必要需求量（需求展开时留存的原值；非 RequiredQty 承接份额、非需求净量）"
         };
         return System.Text.Json.JsonSerializer.Serialize(payload);
     }

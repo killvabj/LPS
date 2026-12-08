@@ -1,0 +1,51 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="cb3a994c-4de2-4a6c-8a7a-02296e26bab2" name="C02525@CN1000-7050D4HV 2026-12-04 13:29:23" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T13:29:23.3761487+08:00" queuing="2026-12-04T13:29:23.3761491+08:00" start="2026-12-04T13:29:22.3997558+08:00" finish="2026-12-04T13:29:23.3841323+08:00" />
+  <TestSettings name="default" id="4c2148c1-3d17-4f3a-8147-c86b4826e655">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_13_29_23" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="063fa539-c81d-49f6-871a-7400994fafcc" testId="e747e81e-9263-64b3-238b-0d313814e270" testName="LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests.父件只需首批60_不必等第二批40" computerName="CN1000-7050D4HV" duration="00:00:00.2242497" startTime="2026-12-04T13:29:23.3016319+08:00" endTime="2026-12-04T13:29:23.3016426+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="063fa539-c81d-49f6-871a-7400994fafcc">
+      <Output>
+        <ErrorInfo>
+          <Message>父件只需 60，不应被拖到第二批完成 2026-09-01T08:20:00.0000000；实际 2026-09-01T08:20:00.0000000</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests.父件只需首批60_不必等第二批40() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\SolveAsyncQuantityFloorPositiveTests.cs:line 51&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests.父件只需首批60_不必等第二批40" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e747e81e-9263-64b3-238b-0d313814e270">
+      <Execution id="063fa539-c81d-49f6-871a-7400994fafcc" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests" name="父件只需首批60_不必等第二批40" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="e747e81e-9263-64b3-238b-0d313814e270" executionId="063fa539-c81d-49f6-871a-7400994fafcc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.54]       父件只需 60，不应被拖到第二批完成 2026-09-01T08:20:00.0000000；实际 2026-09-01T08:20:00.0000000&#xD;
+[xUnit.net 00:00:00.54]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.54]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\SolveAsyncQuantityFloorPositiveTests.cs(51,0): at LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests.父件只需首批60_不必等第二批40()&#xD;
+[xUnit.net 00:00:00.54]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.55]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-04T13:29:23.3005998+08:00">
+        <Text>[xUnit.net 00:00:00.54]     LPS.APS.Tests.Unit.SolveAsyncQuantityFloorPositiveTests.父件只需首批60_不必等第二批40 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

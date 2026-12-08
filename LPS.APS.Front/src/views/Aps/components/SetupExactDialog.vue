@@ -23,12 +23,12 @@
    - 偏差 #5：eligibility 传 Material.Id（内部主键非 Code）；编辑态优先取 DTO 双返回 fromMaterialId/toMaterialId
 
   09-20 lps 代码同步核实（Id-口径终定 v1.1，SetupRuleDtos.cs）：
-   - 写输入提交 Id（productionDepartmentId/resourceId/fromMaterialId/toMaterialId），大工艺/工序传 Code
+   - 写输入提交 Id（productionDepartmentId/resourceId/fromMaterialId/toMaterialId），阶段/工序传 Code
    - UI 层下拉/红线仍按 Code（双返回回带展示）；提交时 resolve*Id() 转换
 
-  10-14 下拉接后端主数据（此前部门/大工艺/工序/设备/产品全为写死的假占位值）：
+  10-14 下拉接后端主数据（此前部门/阶段/工序/设备/产品全为写死的假占位值）：
    - 部门/设备/产品  GET /api/governance/lookups/{departments,resources,materials}（含 masterId）
-   - 大工艺          无独立端点，由部门列表的 stageCode 去重派生，并按所选部门收窄
+   - 阶段          无独立端点，由部门列表的 stageCode 去重派生，并按所选部门收窄
    - 工序            GET /api/governance/routing-operations?materialId=（工序归属产品工艺路线，
                      故表单顺序为 前产品 → 工序；换前产品会清空已选工序）
    - 编辑态 Id 仍优先取 SetupRuleDto 双返回（权威）；解析不到时禁止提交，不发 Code 伪载荷
@@ -40,9 +40,13 @@
     且点保存只会得到「无法解析主数据 Id」而无从预判。
   - 部门 / 前产品 / 后产品 三个下拉改远程搜索（后端三个 lookup 均 TOP 200 写死，
     物料实测每个字母档都恰好 200 条），空关键词回落首屏。
-  - 大工艺由所选部门自动带出（部门→大工艺 1:1，stageCode 由后端给出），仍可手动改。
+  - 阶段由所选部门自动带出（部门→阶段 1:1，stageCode 由后端给出），仍可手动改。
   - create 模式设备可多选，提交**串行**逐台建单（后端 create 是读 ContentSnapshotJson →
     加一条 → 整列写回的 read-modify-write，并发必丢规则）；部分失败如实报、不吞。
+
+  2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步
+  （阶段表单项标签与校验提示）；
+  ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
 -->
 
 <script setup lang="ts">
@@ -138,7 +142,7 @@ const resourceSelection = computed<string | string[]>({
 
 const formRules = {
   departmentCode: [{ required: true, message: '部门必填', trigger: 'change' }],
-  stageCode: [{ required: true, message: '大工艺必填', trigger: 'change' }],
+  stageCode: [{ required: true, message: '阶段必填', trigger: 'change' }],
   operationCode: [{ required: true, message: '当前工序必填', trigger: 'change' }],
   fromMaterialCode: [
     { required: true, message: '前产品必填（明确转换规则 7 元组）', trigger: 'change' }
@@ -214,7 +218,7 @@ const toMaterialOptions = computed(() =>
   filterLookupOptions(masterData.materials.value, toMaterialQuery.value)
 )
 
-/** 大工艺按所选部门收窄（部门选项自带 stageCode）；未选部门时给全部 */
+/** 阶段按所选部门收窄（部门选项自带 stageCode）；未选部门时给全部 */
 const stageOptions = computed(() => {
   const all = masterData.stages.value
   const stageOfDept = masterData.stageOfDepartment(form.departmentCode)
@@ -224,8 +228,8 @@ const stageOptions = computed(() => {
 })
 
 /**
- * 选部门 → 自动带出大工艺。
- * 部门→大工艺在后端是 1:1（DepartmentLookupItem.stageCode 即该部门唯一大工艺），
+ * 选部门 → 自动带出阶段。
+ * 部门→阶段在后端是 1:1（DepartmentLookupItem.stageCode 即该部门唯一阶段），
  * 手工让用户再选一次只能选到同一个值，或选到不属于该部门的错值。
  * 仍保留手动改的余地：后端 ValidateCommon 不校验 dept↔stage 一致，前端不越权锁死。
  */
@@ -282,7 +286,7 @@ const eligibleResourceCodes = computed<string[] | null>(() =>
 )
 
 /**
- * 设备下拉源：已算出共同合法设备时**直接用后端明细**（含真实名称 + 所属部门/大工艺 + Id）。
+ * 设备下拉源：已算出共同合法设备时**直接用后端明细**（含真实名称 + 所属部门/阶段 + Id）。
  * 改前是从 masterData.resources（lookups/resources 的字母序前 200）里过滤，
  * 于是交集里的设备若不在那 200 条内，下拉根本列不出来，用户配不出规则。
  * 未算出时回落到 masterData 全量（尚未选工序/前后产品，属正常中间态）。
@@ -292,7 +296,7 @@ const resourceOptions = computed<SetupLookupOption[]>(() => {
   return eligibilityResources.value.map((r) => ({
     label: [
       r.resourceName ? `${r.resourceCode}（${r.resourceName}）` : r.resourceCode,
-      // 设备所属部门/大工艺是后端给的真实值，只展示不据此收窄——
+      // 设备所属部门/阶段是后端给的真实值，只展示不据此收窄——
       // 后端 ValidateCommon 不校验「规则部门 vs 设备所属部门」是否一致，
       // 前端擅自收窄会挡住后端允许的合法配置。
       [r.departmentCode, r.stageCode].filter(Boolean).join(' / ')
@@ -402,7 +406,7 @@ const submitBlockReason = computed<string>(() => {
     !form.operationCode ||
     !form.resourceCodes.length
   ) {
-    return '请填写完整 5 元组基础字段（部门/大工艺/工序/设备）'
+    return '请填写完整 5 元组基础字段（部门/阶段/工序/设备）'
   }
   if (!form.fromMaterialCode || !form.toMaterialCode) {
     return '明确转换规则必须填前产品 + 后产品'
@@ -451,7 +455,7 @@ watch(
     }
     // 主数据到位后再解析 Code→Id 与工序/设备候选（预填值可能已含 Code）
     await masterData.loadAll()
-    // 大工艺：部门已定但因主数据晚到才拿到 stageCode 时补带一次
+    // 阶段：部门已定但因主数据晚到才拿到 stageCode 时补带一次
     if (form.departmentCode && !form.stageCode) {
       form.stageCode = masterData.stageOfDepartment(form.departmentCode) ?? ''
     }
@@ -619,7 +623,7 @@ const dialogTitle = computed(() =>
           />
         </ElSelect>
       </ElFormItem>
-      <ElFormItem label="大工艺" prop="stageCode">
+      <ElFormItem label="阶段" prop="stageCode">
         <ElSelect
           v-model="form.stageCode"
           placeholder="选部门后自动带出，可改"

@@ -139,9 +139,9 @@ public sealed class PiShTimeResponsibilityTests
             Array.Empty<SliceSpec>(),
             new[]
             {
-                new L { Parent = "A", Child = "PI", Lag = 0m },
-                new L { Parent = "B", Child = "PI", Lag = 0m },
-                new L { Parent = "C", Child = "PI", Lag = 0m },
+                new L { Parent = "A", Child = "PI", Lag = 0m, Qty = 60m },
+                new L { Parent = "B", Child = "PI", Lag = 0m, Qty = 30m },
+                new L { Parent = "C", Child = "PI", Lag = 0m, Qty = 10m },
             });
 
         var result = await _solver.SolveAsync(request);
@@ -152,8 +152,17 @@ public sealed class PiShTimeResponsibilityTests
 
         foreach (var key in new[] { "A", "B", "C" })
         {
-            var t = result.FinalTasks.Single(x => x.SourceDraftId == key);
-            Assert.True(t.PlannedStartTime >= pi.PlannedEndTime,
+            var t = result.FinalTasks.FirstOrDefault(x => x.SourceDraftId == key);
+            if (t is null)
+            {
+                var notes = string.Join(" || ", result.SolveTraceNotes
+                    .Where(n => n.Key == key)
+                    .Select(n => n.ReasonCode + "=" + n.Message));
+                Assert.Fail($"missing {key}; final={string.Join(",", result.FinalTasks.Select(x => x.SourceDraftId + ":" + x.Quantity))}"
+                            + $"; unsched={string.Join(",", result.UnscheduledTasks.Select(u => u.DraftId + ":" + u.Reason))}"
+                            + $"; notes={notes}");
+            }
+            Assert.True(t!.PlannedStartTime >= pi.PlannedEndTime,
                 $"{key} 开工 {t.PlannedStartTime:O} 不得早于共享源 PI 完工 {pi.PlannedEndTime:O}。");
         }
 
@@ -222,8 +231,8 @@ public sealed class PiShTimeResponsibilityTests
             Array.Empty<SliceSpec>(),
             new[]
             {
-                new L { Parent = "SHA", Child = "SHSRC", Lag = lt },
-                new L { Parent = "SHB", Child = "SHSRC", Lag = lt },
+                new L { Parent = "SHA", Child = "SHSRC", Lag = lt, Qty = 60m },
+                new L { Parent = "SHB", Child = "SHSRC", Lag = lt, Qty = 40m },
             });
 
         var result = await _solver.SolveAsync(request);
@@ -293,6 +302,8 @@ public sealed class PiShTimeResponsibilityTests
         public string Parent = string.Empty;
         public string Child = string.Empty;
         public decimal Lag;
+        /// <summary>本父边真实承接份额（v2.19：RequiredQty 是该生产方份额，不是子件总量）。</summary>
+        public decimal? Qty;
     }
 
     private static DemandSpec D(string key, int materialId, long alloc, decimal netQty)
@@ -390,7 +401,7 @@ public sealed class PiShTimeResponsibilityTests
                 ProducerLogicalDemandKey = l.Child,
                 ConsumerMaterialId = demands.First(d => d.Key == l.Parent).MaterialId,
                 ProducerMaterialId = demands.First(d => d.Key == l.Child).MaterialId,
-                RequiredQty = demands.First(d => d.Key == l.Child).NetQty,
+                RequiredQty = l.Qty ?? demands.First(d => d.Key == l.Child).NetQty,
                 ProducerAllocationSequence = demands.First(d => d.Key == l.Child).Alloc,
                 LagMinutes = l.Lag,
             }).ToList(),

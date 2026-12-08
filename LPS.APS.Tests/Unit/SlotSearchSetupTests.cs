@@ -13,7 +13,7 @@ namespace LPS.APS.Tests.Unit;
 /// <para>验的是统一原语的两项能力：</para>
 /// <list type="number">
 ///   <item>插入位置的前后两侧 Setup 分别按 EXACT/DEFAULT 规则重评价（产品未知不判定）；</item>
-///   <item>把两侧 Setup 计入时长后有界迭代收敛（<c>SetupIncludedInDuration=true</c>）；</item>
+///   <item>两侧 Setup **逐候选**评价：前侧在本候选前留空间，后侧归后继占用，不并入本 Task 工时；</item>
 ///   <item>锚点两侧方向（正排 + 倒排）对称给出候选。</item>
 /// </list>
 ///
@@ -73,9 +73,9 @@ public class SlotSearchSetupTests
         Assert.True(c.SetupEvaluated);
         Assert.Equal(60m, c.SetupBeforeMinutes);
         Assert.Equal("T1", c.PreviousTaskId);
-        // 后侧无邻接 ⇒ 不判定
-        Assert.Null(c.SetupAfterMinutes);
-        Assert.Contains("NEXT_MATERIAL_UNKNOWN", c.SetupAfterTrace);
+        // v1.31 §6：确实没有后继 ⇒ 后侧不产生 Setup（0），与「产品未知」区分。
+        Assert.Equal(0m, c.SetupAfterMinutes);
+        Assert.Contains("NO_SUCCESSOR", c.SetupAfterTrace);
     }
 
     // ── ② 后侧 DEFAULT 命中：本产品 2 → 下一产品 3 = 30 分钟 ──
@@ -99,9 +99,9 @@ public class SlotSearchSetupTests
         Assert.Equal("T2", c.NextTaskId);
     }
 
-    // ── ③ 两侧 Setup 计入时长 ⇒ 有界迭代收敛 ──
+    // ── ③ 两侧 Setup 逐候选评价：前侧在本候选前留空间，后侧归后继占用（不进本 Task 工时）──
     [Fact]
-    public void 两侧Setup计入时长_有界迭代收敛()
+    public void 两侧Setup逐候选评价_前侧留空间_后侧归后继()
     {
         var exact = new Dictionary<SetupOptimizer.SetupExactKey, decimal>
         {
@@ -112,7 +112,8 @@ public class SlotSearchSetupTests
             [new(Dept, Stage, Op, Res)] = 30m
         };
 
-        // 需求 2h + 前 60min + 后 30min = 3.5h ⇒ 候选应 8:00–11:30
+        // 需求 2h；前邻 0–8（产品1），后邻 12–20（产品3）。
+        // 前侧 60min 必须在 8:00 之后留出 ⇒ 加工 9:00–11:00；后侧 30min 属后继，11:30 ≤ 12:00 合法。
         var r = SlotSearch.FindSlots(
             new SlotRequest { DurationHours = 2m, ResourceIds = new[] { Res }, EarliestStart = D0.AddHours(8) },
             new Dictionary<int, List<TimeWindow>> { [Res] = new() { W(0, 20) } },
@@ -123,16 +124,16 @@ public class SlotSearchSetupTests
             Ctx(exact: exact, def: def));
 
         var c = Assert.Single(Assert.Single(r.PerResource).Candidates);
-        Assert.True(c.SetupIncludedInDuration, "两侧 Setup 应计入时长并收敛");
-        Assert.Equal(D0.AddHours(8), c.Start);
-        Assert.Equal(D0.AddHours(11.5), c.End);    // 8 + 3.5h
+        Assert.True(c.SetupIncludedInDuration, "两侧 Setup 均已评价并留出合法空间");
+        Assert.Equal(D0.AddHours(9), c.Start);     // 8:00 + 前侧 60min
+        Assert.Equal(D0.AddHours(11), c.End);      // 纯加工 2h（后侧 30min 不计入本 Task）
         Assert.Equal(60m, c.SetupBeforeMinutes);
         Assert.Equal(30m, c.SetupAfterMinutes);
     }
 
-    // ── ④ 后侧产品未知 ⇒ 该侧不判定，不冒充 0 ──
+    // ── ④ 后侧产品未知 ⇒ 不可证，不提交为合法、不冒充 0 ──
     [Fact]
-    public void 后侧产品未知_不判定()
+    public void 后侧产品未知_不提交为合法()
     {
         var r = SlotSearch.FindSlots(
             new SlotRequest { DurationHours = 2m, ResourceIds = new[] { Res }, EarliestStart = D0.AddHours(8) },
@@ -140,8 +141,24 @@ public class SlotSearchSetupTests
             new Dictionary<int, List<SlotOccupancyEntry>> { [Res] = new() { Occ(12, 20, null) } },
             Ctx());
 
-        var c = Assert.Single(Assert.Single(r.PerResource).Candidates);
-        Assert.Null(c.SetupAfterMinutes);
+        var res = Assert.Single(r.PerResource);
+        Assert.Equal(SlotOutcome.SetupUnverified, res.Outcome);
+        Assert.Empty(res.Candidates);
+    }
+
+    // ── ④b 前侧有占用但产品未知 ⇒ 不得当作 InitialState=0 ──
+    [Fact]
+    public void 前侧产品未知_不当作InitialState()
+    {
+        var r = SlotSearch.FindSlots(
+            new SlotRequest { DurationHours = 2m, ResourceIds = new[] { Res }, EarliestStart = D0.AddHours(8) },
+            new Dictionary<int, List<TimeWindow>> { [Res] = new() { W(0, 20) } },
+            new Dictionary<int, List<SlotOccupancyEntry>> { [Res] = new() { Occ(0, 8, null, "T1") } },
+            Ctx());
+
+        var res = Assert.Single(r.PerResource);
+        Assert.Equal(SlotOutcome.SetupUnverified, res.Outcome);
+        Assert.Empty(res.Candidates);
     }
 
     // ── ⑤ 部门缺失 ⇒ SourceUnavailable（0 分钟但不是「可信 0」） ──
@@ -182,6 +199,35 @@ public class SlotSearchSetupTests
         Assert.Equal(2, res.Candidates.Count);
         Assert.Equal(D0, res.Candidates[0].Start);                    // 正排最早
         Assert.Equal(D0.AddHours(22), res.Candidates[1].Start);       // 倒排最晚
+    }
+
+    // ── ⑥b 多空档 + MaxCandidates=1：正/倒各自保留候选，正向占满不得截掉倒排晚槽 ──
+    [Fact]
+    public void 锚点两侧_多空档_正向占满不截倒排()
+    {
+        var r = SlotSearch.FindSlots(
+            new SlotRequest
+            {
+                DurationHours = 2m,
+                ResourceIds = new[] { Res },
+                EarliestStart = D0,
+                LatestEnd = D0.AddHours(24),
+                Direction = SlotDirection.AnchorBothSides,
+                MaxCandidatesPerResource = 1
+            },
+            new Dictionary<int, List<TimeWindow>> { [Res] = new() { W(0, 24) } },
+            new Dictionary<int, List<SlotOccupancyEntry>>
+            {
+                // 两段占用切出三个空闲片：0–4、5–19、20–24
+                [Res] = new() { Occ(4, 5, 1), Occ(19, 20, 1) }
+            },
+            setup: null);
+
+        var res = Assert.Single(r.PerResource);
+        Assert.Equal(SlotOutcome.Legal, res.Outcome);
+        Assert.Equal(2, res.Candidates.Count);       // 正 1 + 倒 1
+        Assert.Equal(D0, res.Candidates[0].Start);   // 正向最早空档
+        Assert.Equal(D0.AddHours(22), res.Candidates[1].Start);  // 倒排最晚空档
     }
 
     // ── ⑦ 无 Setup 上下文时行为不变（不评价，不填 Setup 字段） ──

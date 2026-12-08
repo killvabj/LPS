@@ -35,6 +35,8 @@
  *   也**不写审计日志** ⇒ 弹框里那个必填「变更说明」**后端既不收也不存** ⇒ 是个死字段。
  *   弹框里那段「保存只影响这一版草稿…」的说明已由「优先级段位」页签顶部的提示条承担，未丢口径。
  *   ⚠️ **发布**弹框保留：publish 端点把 `changeReason` 写进审计 `Remark`（有追溯价值）。
+ * 2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步；
+ *   ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
  */
 
 import { computed, onActivated, onMounted, ref, watch } from 'vue'
@@ -305,7 +307,7 @@ const editingExactRule = ref<SetupRuleDto | null>(null)
 const defaultDialogVisible = ref(false)
 const defaultDialogMode = ref<'create' | 'edit'>('create')
 const editingDefaultRule = ref<SetupRuleDto | null>(null)
-/** 「缺失规则查询」跳转带入的 4 字段预填（部门/大工艺/工序/设备） */
+/** 「缺失规则查询」跳转带入的 4 字段预填（部门/阶段/工序/设备） */
 const defaultDialogPrefill = ref<SetupDialogPrefill | null>(null)
 
 /**
@@ -928,7 +930,7 @@ let lastDeepLinkKey = ''
 /**
  * 2026-10-28：两个 Setup 维护页已从菜单隐藏（路由保留），「默认换型规则」的维护入口
  * 并入本页「换型规则」页签 ⇒ 缺失规则查询的出口改到这里：
- * 带 4 字段（部门/大工艺/工序/设备）预填，直接打开「默认换型规则」弹窗。
+ * 带 4 字段（部门/阶段/工序/设备）预填，直接打开「默认换型规则」弹窗。
  * ⚠️ 本路由要 aps.rule.edit / aps.rule.publish（守卫 403），进不来的角色由
  *    缺失规则查询页改跳旧的 /aps/setup/default（那边只有 aps.setup.view）。
  */
@@ -1546,7 +1548,7 @@ onActivated(() => {
                         empty-text="这一版还没有明确产品转换规则"
                       >
                         <ElTableColumn prop="departmentCode" label="部门" width="110" />
-                        <ElTableColumn prop="stageCode" label="大工艺" width="110" />
+                        <ElTableColumn prop="stageCode" label="阶段" width="110" />
                         <ElTableColumn prop="operationCode" label="当前工序" width="120" />
                         <ElTableColumn prop="resourceCode" label="设备" width="130" />
                         <ElTableColumn label="前产品 → 后产品" min-width="240">
@@ -1629,7 +1631,7 @@ onActivated(() => {
                         empty-text="这一版还没有默认换型规则（命中不到明确/默认规则时按 0 分钟算）"
                       >
                         <ElTableColumn prop="departmentCode" label="部门" width="110" />
-                        <ElTableColumn prop="stageCode" label="大工艺" width="110" />
+                        <ElTableColumn prop="stageCode" label="阶段" width="110" />
                         <ElTableColumn prop="operationCode" label="当前工序" width="120" />
                         <ElTableColumn prop="resourceCode" label="设备" width="130" />
                         <ElTableColumn
@@ -2209,8 +2211,8 @@ onActivated(() => {
 
 /* 表头提示（生效起 / 最新已发布 的语义说明） */
 .th-hint {
-  border-bottom: 1px dashed #94a3b8;
   cursor: help;
+  border-bottom: 1px dashed #94a3b8;
 }
 
 .loading-tip {
@@ -2222,11 +2224,11 @@ onActivated(() => {
 
 /* 过滤行（状态页签 + 筛选条件） */
 .filter-row {
+  display: flex;
   padding: 8px 12px;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2310,14 +2312,15 @@ onActivated(() => {
     margin-bottom: 6px;
 
     .rs-code {
+      min-width: 0;
+
+      /* 编码过长时截断，保证右侧状态标签不被挤出卡片 */
+      overflow: hidden;
       font-family: 'Courier New', monospace;
       font-weight: 600;
       color: #1e293b;
-      /* 编码过长时截断，保证右侧状态标签不被挤出卡片 */
-      overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      min-width: 0;
     }
 
     .rs-tags {
@@ -2325,6 +2328,7 @@ onActivated(() => {
       margin-left: auto;
       gap: 4px;
       align-items: center;
+
       /* 状态标签不参与压缩（编码再长也要看得见「已发布/草稿」） */
       flex-shrink: 0;
     }
@@ -2483,8 +2487,8 @@ onActivated(() => {
 .cond-expr {
   margin-top: 4px;
   font-size: 12px;
-  color: #475569;
   line-height: 1.6;
+  color: #475569;
 }
 
 /* Diff */

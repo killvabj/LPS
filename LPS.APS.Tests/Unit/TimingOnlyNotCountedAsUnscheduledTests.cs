@@ -25,14 +25,14 @@ namespace LPS.APS.Tests.Unit;
 /// </summary>
 public class TimingOnlyNotCountedAsUnscheduledTests
 {
-    private static DemandCompletionFact Fact(string key, bool withSegments)
+    private static DemandCompletionFact Fact(string key, bool withSegments, bool? certain = true)
         => new()
         {
             LogicalDemandKey = key,
             MaterialId = 1,
             CompletionTime = new DateTime(2026, 12, 1, 8, 0, 0),
             AvailableTime = new DateTime(2026, 12, 1, 8, 0, 0),
-            CompletionTimeCertain = true,
+            CompletionTimeCertain = certain,
             StageTimings = withSegments
                 ? new[]
                 {
@@ -57,7 +57,9 @@ public class TimingOnlyNotCountedAsUnscheduledTests
         return completions
             .Where(c => !string.IsNullOrEmpty(c.LogicalDemandKey)
                         && !taskSet.Contains(c.LogicalDemandKey)
-                        && c.StageTimings is { Count: > 0 })
+                        && c.StageTimings is { Count: > 0 }
+                        // 2026-12-03（1号位 §四）：时间必须可信，否则不是合法仅计时。
+                        && c.CompletionTimeCertain == true)
             .Select(c => c.LogicalDemandKey)
             .ToHashSet(StringComparer.Ordinal);
     }
@@ -92,6 +94,26 @@ public class TimingOnlyNotCountedAsUnscheduledTests
         var keys = TimingOnlyKeys(Array.Empty<string>(), Array.Empty<DemandCompletionFact>());
 
         keys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void 有段但时间不可信_不算仅计时_仍记未排()
+    {
+        var keys = TimingOnlyKeys(
+            Array.Empty<string>(), new[] { Fact("K1", withSegments: true, certain: false) });
+
+        keys.Should().BeEmpty(
+            "有段但 CompletionTimeCertain=false（缺 LT／缺合法 WORK 窗）⇒ S-008 不可作确定可用，"
+            + "1号位 I-06 按真未排带 U 出口；当成仅计时会把这笔量静默抹掉");
+    }
+
+    [Fact]
+    public void 有段但时间未标注_按现状不算合法仅计时()
+    {
+        var keys = TimingOnlyKeys(
+            Array.Empty<string>(), new[] { Fact("K1", withSegments: true, certain: null) });
+
+        keys.Should().BeEmpty("null 只服务旧载荷兼容；未标注 ≠ 可信，不得据此少记未排");
     }
 
     [Fact]

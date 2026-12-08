@@ -136,14 +136,15 @@ public class RoutelessStageTimingHandoffWaitTests
     }
 
     [Fact]
-    public async Task 无链定义时_按需求厂取窗_不得判STAGE_FACTORY_UNKNOWN()
+    public async Task 无链定义且链步无厂_取不到权威厂_不推进且留痕()
     {
-        // 2026-11-25（§4.2 两档口径的**下档**）：该需求没有任何链 ⇒ 不存在「Stage 执行厂」事实，
-        //   需求厂是唯一可用事实（不是回落）。⇒ 正常推进，且**不得**出现 STAGE_FACTORY_UNKNOWN。
+        // 2026-12-02（0号位 v2.11 §2 I-03）：删除了「部门唯一所属厂 / 需求厂」补厂回退后：
+        //   该需求没有任何带厂链 ⇒ 不存在「Stage 执行厂」事实 ⇒ **fail-closed**：
+        //   不推进、不伪造完成时间，并留 `STAGE_FACTORY_UNKNOWN` 追溯。
         var result = await _solver.SolveAsync(BuildWithOffWindows(rule: null, withChain: false));
 
-        Assert.Equal(Day.AddDays(1).AddHours(10), Assert.Single(result.DemandCompletions).CompletionTime);
-        Assert.DoesNotContain(
+        Assert.Equal(Day, Assert.Single(result.DemandCompletions).CompletionTime);
+        Assert.Contains(
             result.SolveTraceNotes,
             n => n.Message is not null && n.Message.Contains("STAGE_FACTORY_UNKNOWN", StringComparison.Ordinal));
     }
@@ -288,8 +289,9 @@ public class RoutelessStageTimingHandoffWaitTests
                     ChainRefId = "ROOT:1:CS1|2:CS2", StageScopeType = "ROOT", ChainSignature = "1:CS1|2:CS2",
                     Stages = new List<StageSequenceStep>
                     {
-                        new() { StageCode = "CS1", StageSeq = 1, ProductionDepartmentId = Dept, StageFactoryCode = "F1" },
-                        new() { StageCode = "CS2", StageSeq = 2, ProductionDepartmentId = Dept, StageFactoryCode = "F1" }
+                        // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
+                        new() { StageCode = "CS1", StageSeq = 1, ProductionDepartmentId = Dept, StageFactoryCode = "F1", StageFactoryId = 1 },
+                        new() { StageCode = "CS2", StageSeq = 2, ProductionDepartmentId = Dept, StageFactoryCode = "F1", StageFactoryId = 1 }
                     }
                 }
             },

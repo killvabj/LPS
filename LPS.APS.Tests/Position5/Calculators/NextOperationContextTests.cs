@@ -626,4 +626,140 @@ public class NextOperationContextTests
         Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_NO_SUCCESSOR");
         Assert.DoesNotContain(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS");
     }
+
+    // ========================================================================
+    // A1-a（2026-12-04）：NextContext 消费行级 ResolvedPathId（2号位 12-04《A1-a 接受》§二/§三）
+    // 场景复刻 16807674：同 RouteCode 文本下多 Path 同名工序（Path1 J101/J102 ∥ Path2 J201/J202），
+    // NC 完工、挤丝 MES 无行 ⇒ 无键时形态②候选跨 Path 并列（J102+J201）→ AMBIGUOUS；
+    // 带键（ResolvedPathId=1）→ 内存收窄 Path1 → 唯一起点 挤丝。
+    // ========================================================================
+
+    private static ProductionInstructionPositionInput BuildA1aInput(int? pathIdFirst, int? pathIdSecond = null)
+    {
+        var opNc = new OperationProgressFact
+        {
+            OperationCode = "NC001", OperationName = "NC", StageCode = "CN_MACHINING",
+            MESWorkOrderNo = "WO-A1A-1", GoodQty = 1000m, RemainingQty = 0m,
+            ResolvedPathId = pathIdFirst
+        };
+        var rows = new List<OperationProgressFact> { opNc };
+        if (pathIdSecond is not null)
+        {
+            // 同一 Stage 第二个工单，解析出不同 Path —— 合法形态（§二.3），消费侧记 Issue 不抹平
+            rows.Add(new OperationProgressFact
+            {
+                OperationCode = "NC002", OperationName = "NC", StageCode = "CN_MACHINING",
+                MESWorkOrderNo = "WO-A1A-2", GoodQty = 1000m, RemainingQty = 0m,
+                ResolvedPathId = pathIdSecond
+            });
+        }
+
+        return new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = "PI-A1A-001",
+            MaterialId = 1001,
+            MaterialCode = "MAT-001",
+            FactoryId = 5001,
+            FactoryCode = "CN",
+            ErpRemainingQty = 1000m,
+            StageProgress = new[]
+            {
+                new StageProgressFact
+                {
+                    StageCode = "CN_MACHINING", PlannedQty = 1000m, GoodCompletedQty = 1000m,
+                    StageSequence = 1, SnapshotId = 1
+                }
+            },
+            OperationProgress = rows,
+            RoutingOperations = new[]
+            {
+                new RoutingOperationFact { OperationCode = "OP-J101", OperationName = "NC",     StageCode = "CN_MACHINING", PathId = 1 },
+                new RoutingOperationFact { OperationCode = "OP-J102", OperationName = "挤丝", StageCode = "CN_MACHINING", PathId = 1 },
+                new RoutingOperationFact { OperationCode = "OP-J201", OperationName = "NC",     StageCode = "CN_MACHINING", PathId = 2 },
+                new RoutingOperationFact { OperationCode = "OP-J202", OperationName = "挤丝", StageCode = "CN_MACHINING", PathId = 2 }
+            },
+            RoutingDependencies = new[]
+            {
+                new RoutingDependencyFact { FromOperationCode = "OP-J101", ToOperationCode = "OP-J102", PathId = 1 },
+                new RoutingDependencyFact { FromOperationCode = "OP-J201", ToOperationCode = "OP-J202", PathId = 2 }
+            },
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACHINING", StageSequence = 1, IsStartStage = true }
+            }
+        };
+    }
+
+    /// <summary>
+    /// 无键（ResolvedPathId=null）基线：同文本多 Path → 形态②候选跨 Path 并列 → AMBIGUOUS、起点 null。
+    /// （同时钉死「无值 ⇒ 代码路径逐字保持现状」的回归对照。）
+    /// </summary>
+    [Fact]
+    public async Task A1a_NullPathId_MultiPathSameText_StaysAmbiguous()
+    {
+        var results = await _calculator.CalculateProductionInstructionPositionsAsync(
+            new[] { BuildA1aInput(null) }, new FrozenFactParameters(), CancellationToken.None);
+        var result = results.First();
+
+        Assert.True(result.IsSuccess);
+        var ctx = Assert.Single(result.NextOperationContexts);
+        Assert.Null(ctx.StartOperationCode);
+        Assert.Equal(1000m, ctx.SliceQty);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", ctx.IssueCode);
+        Assert.DoesNotContain(result.Issues, i => i.IssueType.StartsWith("RESOLVED_PATHID", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 有键（ResolvedPathId=1）：内存收窄 Path1 → 形态②唯一候选 J102「挤丝」→ 起点确定性给出、无 AMBIGUOUS。
+    /// </summary>
+    [Fact]
+    public async Task A1a_ResolvedPathId1_NarrowsToFront1Path_UniqueStart()
+    {
+        var results = await _calculator.CalculateProductionInstructionPositionsAsync(
+            new[] { BuildA1aInput(1) }, new FrozenFactParameters(), CancellationToken.None);
+        var result = results.First();
+
+        Assert.True(result.IsSuccess);
+        var ctx = Assert.Single(result.NextOperationContexts);
+        Assert.Equal("挤丝", ctx.StartOperationCode);   // 16807674 形态：单一起点 清洗/挤丝 类同
+        Assert.Equal(1000m, ctx.SliceQty);
+        Assert.Null(ctx.IssueCode);
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS");
+        Assert.DoesNotContain(result.Issues, i => i.IssueType.StartsWith("RESOLVED_PATHID", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 多值（同 Stage 两工单解析出 Path1/Path2）：按 §二.3 记 RESOLVED_PATHID_MULTI、**不抹平**，
+    /// 行为退回现状路径（AMBIGUOUS 保持），不得静默择一。
+    /// </summary>
+    [Fact]
+    public async Task A1a_MultiPathValues_IssueWithoutFlattening()
+    {
+        var results = await _calculator.CalculateProductionInstructionPositionsAsync(
+            new[] { BuildA1aInput(1, 2) }, new FrozenFactParameters(), CancellationToken.None);
+        var result = results.First();
+
+        Assert.Contains(result.Issues, i => i.IssueType == "RESOLVED_PATHID_MULTI");
+        var ctx = Assert.Single(result.NextOperationContexts);
+        Assert.Null(ctx.StartOperationCode);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", ctx.IssueCode);
+    }
+
+    /// <summary>
+    /// 有值但过滤后该 Stage 无路由行（「路径在、部门不在」形态）：Fail Closed——记 RESOLVED_PATHID_NO_MATCH、
+    /// 位置量保留、起点 Stage 级 null，**不退回全 Path 按名猜**。
+    /// </summary>
+    [Fact]
+    public async Task A1a_PathIdWithoutStageRows_FailClosedNotNameGuess()
+    {
+        var results = await _calculator.CalculateProductionInstructionPositionsAsync(
+            new[] { BuildA1aInput(9) }, new FrozenFactParameters(), CancellationToken.None);
+        var result = results.First();
+
+        Assert.Contains(result.Issues, i => i.IssueType == "RESOLVED_PATHID_NO_MATCH");
+        var ctx = Assert.Single(result.NextOperationContexts);
+        Assert.Null(ctx.StartOperationCode);
+        Assert.Equal(1000m, ctx.SliceQty);
+        Assert.Equal("RESOLVED_PATHID_NO_MATCH", ctx.IssueCode);
+    }
 }

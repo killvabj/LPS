@@ -11,8 +11,10 @@ public sealed class TaskListResultDto
     public bool VersionExists { get; init; } = true;
     public bool ScopeDenied { get; init; }
     public List<TaskListItemDto> Items { get; init; } = new();
-    /// <summary>同 WHERE 全量命中数（COUNT 与列表**单源同式**）。</summary>
-    public int Total { get; init; }
+    /// <summary>同 WHERE 全量命中数（COUNT 与列表**单源同式**）。
+    /// **R3（12-03）：`withTotal=false` 时不做 COUNT ⇒ null**（4号位 约定 total 缺键/null 时页面不摆假分页）。
+    /// 禁把 null 当 0。</summary>
+    public int? Total { get; init; }
     public int Page { get; init; }
     public int PageSize { get; init; }
 }
@@ -38,6 +40,9 @@ public class TaskListItemDto
 
     /// <summary>R3（12-02）：任务自身所属订单 Id（A5 读订单侧数量/型号的键；不是根订单）。JSON: orderId</summary>
     public long? OrderId { get; init; }
+    /// <summary>**所属订单号**（`Task.OrderId → [Order].OrderNo`，页内富化 ≤200 行/页）。
+    /// 与 <see cref="RootOrderNo"/>（顶层/根订单号）**两个不同的数**，禁混用；缺订单/未命中=null（前端显「未提供」，不造单号）。JSON: orderNo</summary>
+    public string? OrderNo { get; set; }
     public string? StageCode { get; init; }
     /// <summary>大工艺中文名（B1，11-20 4号位件）：`ext_MES_StageDict.StageName`（ODS 同义词，29 行主数据），
     /// 字典缺该码 ⇒ null=未提供（**不自造译名**）。</summary>

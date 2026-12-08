@@ -668,26 +668,31 @@ const statusTagType = (s: UserStatus): 'success' | 'warning' | 'info' => {
 .rbac-users {
   padding: 16px;
 }
+
 .rbac-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
 }
+
 .rbac-title {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
 }
+
 .rbac-filters {
   display: flex;
   gap: 12px;
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
+
 .rbac-action-wrap {
   display: inline-block;
 }
+
 .rbac-pagination {
   margin-top: 16px;
   justify-content: flex-end;

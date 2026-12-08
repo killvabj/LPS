@@ -13,6 +13,16 @@
  *  - POST .../confirm-candidate、POST .../activate-candidate
  *      源：lps/LPS.APS.Web/Controllers/GovernanceController.cs:544-588
  *      两个写端点都返回 `ApiResponse.Ok(提示语)`，**data 恒为 null**，没有 actor/时间等回执字段。
+ *
+ * 2026-12-03：`CandidateBriefDto` 增 **`errorMessage`**（**失败原因原文**）
+ *   （依据 3号位 2026-11-29《BL4销案收执_BL5裁甲重申已裁未落_BL6升级认可立项维持_回执_v1.0_20261129.md》
+ *     §二 BL5 裁甲与落码规格，及 3号位 致5号位 同日《BL5核证收执》）：
+ *   · 后端 BL5 已落码：列表谓词 `IN ('CANDIDATE','FAILED')`、`CandidateBriefDto.ErrorMessage`
+ *     ＝`ScheduleRun.errorMessage`、`CanActivate` 加 `pv.Status='CANDIDATE'` 前置（FAILED 恒 false）。
+ *   · ⚠️ 前端接入归属 **4号位**（3号位 已更正此前「5号位（接入）」的标注）。
+ *   · dev 实测（2026-12-03，PV 无关，候选摘要端点）：39 行中 33 行 `FAILED`，
+ *     `errorMessage` 逐行可读；旧行（999338/999339/999340/999329/999590/999582）**该键缺失**
+ *     ⇒ 缺键＝「未返回失败原因」，前端**不造原因**。
  */
 
 import type { IsoDateTime } from './common'
@@ -36,8 +46,23 @@ export interface CandidateBriefDto {
   basePlanVersionId: number | null
   /** Base 版本编码（5号位 10-19 新增；列表不露内部 ID，优先展示该字段）。缺省=null */
   baseVersionCode?: string | null
-  /** Base 是否仍为该 Domain 当前 ACTIVE（后端 §12.3 激活红线前置校验结果） */
+  /**
+   * Base 是否仍为该 Domain 当前 ACTIVE（后端 §12.3 激活红线前置校验结果）
+   *
+   * ⚠️ 2026-11-29（3号位 BL5 落码）：后端又加了 `pv.Status = 'CANDIDATE'` 前置
+   *   ⇒ **FAILED 行恒 false**（失败候选不可确认、不可采用）⇒ 前端据此禁按钮，不自行推断。
+   */
   canActivate: boolean
+
+  /**
+   * 失败原因原文（`ScheduleRun.errorMessage`）
+   *
+   * ✅ 2026-11-29（3号位 BL5 落码）：`CandidateBriefDto` 新增本字段，列表谓词改
+   *   `IN ('CANDIDATE','FAILED')` ⇒ **FAILED 候选版本进列表**，原因随行可读。
+   * ⚠️ **可空且可能整键省略**（Program.cs:94 WhenWritingNull）⇒
+   *   **缺键 = 后端没给原因**，页面显「未返回失败原因」，**不得编一句原因**。
+   */
+  errorMessage?: string | null
 
   /* ── 5 项 ScheduleRun.ScopeJson 投影（冻结 13 v1.8 §五；5号位 10-19 落码）──
    * ⚠️ 老 Run（ScopeJson=NULL）或反序列化失败 ⇒ 五项**整键缺失**（`WhenWritingNull`）。

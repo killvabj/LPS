@@ -22,7 +22,11 @@ public interface IDemandResultQueryService
     /// <param name="materialId">可选：精确到某个物料。</param>
     /// <param name="resultType">可选：<c>TASK_WITH_TIMING</c> / <c>TIMING_ONLY</c>。</param>
     /// <param name="timeStatus">可选：<c>CERTAIN</c> / <c>UNCERTAIN</c> / <c>UNKNOWN</c>。</param>
-    /// <param name="usableOnly">true ⇒ 只返回可当承诺用的行（`CompletionTimeCertain = 1`）。</param>
+    /// <param name="usableOnly">
+    /// true ⇒ 只返回 **时间可信** 的行（`CompletionTimeCertain = 1`）。
+    /// ⚠ 可信 ≠ 承诺（0号位 2026-12-03 v1.5 §2.5 第四）：该筛选只过滤「缺 LT／缺 WORK 窗的估值行」，
+    /// 不代表这些需求已对客户承诺；承诺状态只看 `PeggingSupplyAllocation.CommitmentStatus`。
+    /// </param>
     /// <param name="domainKeys">
     /// 可选：按域裁剪（4号位 数据范围）。`null` ＝ 全量（全局范围）；**空集合 ＝ 无可授权域 ⇒ 返回空**，
     /// 与其它读接口 `DataScopeTypes.Domain` 口径一致（不把「没授权」当成「全部」）。
@@ -57,8 +61,8 @@ public interface IDemandResultQueryService
     /// <para>按 `PlanVersionId + DemandKey` 返回该需求的三支：时间（A34，片级若干行）／任务边（ATS→Task）／BOM 锚点（OBRL）。
     /// `DemandKey` 是 A34 与 ATS **已经在用的同一个键**，不是新造标识。</para>
     ///
-    /// <para><b>供给支恒不可连</b>：`PeggingSupplyAllocation` 冻结 33 列中**没有需求身份键**
-    /// ⇒ 视图返回 `SupplyLinked=false` 与原因，**不按 (订单,物料) 之类的模糊键拼**（实测仅 118/51,323 命中）。</para>
+    /// <para><b>供给支恒不可连</b>：`PeggingSupplyAllocation` 冻结 DDL 全部列中**没有需求身份键**
+    /// ⇒ 视图返回 `SupplyLinked=false` 与原因，**不按 (订单,物料) 之类的模糊键拼**（实测仅 118/51,009 个(订单,物料)组命中）。</para>
     ///
     /// <para>查不到该需求（本 PV 无该键的任何行）⇒ 返回 `null`，由调用方区分 404 与空态。</para>
     /// </summary>

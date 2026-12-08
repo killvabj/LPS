@@ -27,15 +27,18 @@ public class OrderQueryController : ControllerBase
 {
     private readonly OrderQueryService _service;
     private readonly IDataScopeService _dataScopeService;
+    private readonly PlanVersionVisibilityGate _planVersionGate;
     private readonly ILogger<OrderQueryController> _logger;
 
     public OrderQueryController(
         OrderQueryService service,
         IDataScopeService dataScopeService,
+        PlanVersionVisibilityGate planVersionGate,
         ILogger<OrderQueryController> logger)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _dataScopeService = dataScopeService ?? throw new ArgumentNullException(nameof(dataScopeService));
+        _planVersionGate = planVersionGate ?? throw new ArgumentNullException(nameof(planVersionGate));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -98,6 +101,12 @@ private int GetCurrentUserId()
                 return ApiResponse<PageResult<OrderListItemDto>>.Fail(403, "Factory 范围越界");
             if (!string.IsNullOrEmpty(domainKey) && !scope.Allows(DataScopeTypes.Domain, domainKey))
                 return ApiResponse<PageResult<OrderListItemDto>>.Fail(403, "Domain 范围越界");
+
+            // Owner 12-02 裁定：跑批中「半成品 PV」不允许展示（状态边界照 0号位 方案件 §5.1）。
+            // 不可读一律 409 + 原因，绝不返回半截业务数据、也不以空列表冒充「该版本没有订单」。
+            var visibility = await _planVersionGate.CheckAsync(planVersionId);
+            if (!visibility.Readable)
+                return ApiResponse<PageResult<OrderListItemDto>>.Fail(409, visibility.BlockReason ?? "计划版本暂不可查看");
 
             // 过滤：空参按授权范围收窄结果集，避免越权返回全域数据
             var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
@@ -347,6 +356,11 @@ private int GetCurrentUserId()
             if (!string.IsNullOrEmpty(domainKey) && !scope.Allows(DataScopeTypes.Domain, domainKey))
                 return ApiResponse<OrderSummaryDto>.Fail(403, "Domain 范围越界");
 
+            // Owner 12-02 裁定：半成品 PV 不允许展示（同列表端点，409 + 原因）。
+            var visibility = await _planVersionGate.CheckAsync(planVersionId);
+            if (!visibility.Readable)
+                return ApiResponse<OrderSummaryDto>.Fail(409, visibility.BlockReason ?? "计划版本暂不可查看");
+
             var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
             var allowedDomains = scope.GetValues(DataScopeTypes.Domain);
 
@@ -410,6 +424,11 @@ private int GetCurrentUserId()
             if (!string.IsNullOrEmpty(domainKey) && !scope.Allows(DataScopeTypes.Domain, domainKey))
                 return ApiResponse<DeliveryKpiResultDto>.Fail(403, "Domain 范围越界");
 
+            // Owner 12-02 裁定：半成品 PV 不允许展示（同列表端点，409 + 原因）。
+            var visibility = await _planVersionGate.CheckAsync(planVersionId);
+            if (!visibility.Readable)
+                return ApiResponse<DeliveryKpiResultDto>.Fail(409, visibility.BlockReason ?? "计划版本暂不可查看");
+
             var result = await _service.GetDeliveryKpiAsync(
                 planVersionId: planVersionId, orderNo: orderNo, materialCode: materialCode, customerName: customerName,
                 factoryCode: factoryCode, domainKey: domainKey, delayStatus: delayStatus, status: status,
@@ -465,6 +484,11 @@ private int GetCurrentUserId()
                 return ApiResponse<OrderFacetsDto>.Fail(403, "Factory 范围越界");
             if (!string.IsNullOrEmpty(domainKey) && !scope.Allows(DataScopeTypes.Domain, domainKey))
                 return ApiResponse<OrderFacetsDto>.Fail(403, "Domain 范围越界");
+
+            // Owner 12-02 裁定：半成品 PV 不允许展示（同列表端点，409 + 原因）。
+            var visibility = await _planVersionGate.CheckAsync(planVersionId);
+            if (!visibility.Readable)
+                return ApiResponse<OrderFacetsDto>.Fail(409, visibility.BlockReason ?? "计划版本暂不可查看");
 
             var allowedFactories = scope.GetValues(DataScopeTypes.Factory);
             var allowedDomains = scope.GetValues(DataScopeTypes.Domain);

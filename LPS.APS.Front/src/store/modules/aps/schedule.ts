@@ -49,6 +49,27 @@
  *   补进 `GanttWindow` / `windowKey`（单飞键） / `fetchGantt` / `loadMore`（翻页同参）四处。
  *   ⚠️ 这两个参数**直接发给后端** ⇒ 换版本必须清掉（与 `resourceIds` 同理：新版本没有这些部门/订单）。
  *   ⚠️ `departmentIds` 是逗号串、`resourceIds` 是重复键，别写混。
+ *
+ * 2026-12-03：**计划版本可见性门**（依据 5号位-2026-12-03《复4号位-甘特复验通过收讫…》§五 Q1，
+ *   后端 r14688～r14690）：后端对**非 ACTIVE/ARCHIVED** 的计划版本，甘特读面**五个端点**
+ *   （`gantt` / `gantt/buckets` / `tasks` / `resource-load` / `summary`）返
+ *   **HTTP 200 + 信封 code=409 + message**（本项目错误码走**信封**不走 HTTP 状态）。
+ *   - ⇒ 409 在本页**只有一个含义：这一版当前读不了**（不是查询失败、不是网络错误）。
+ *     单独落在 `versionBlocked`（存后端 message **原文**）⇒ 页面照原话说明，
+ *     **不弹「加载失败」、不重试**（重试只是把同一版再拒一次＝重试风暴）。
+ *   - ⚠️ `/versions`（版本下拉）**不加门**（后端明说：它必须能把 FAILED/BUILDING 列出来供人选）
+ *     ⇒ 该端点的 409 仍按普通错误处理，**不走** `versionBlocked`。
+ *   - ⚠️ 不存在版本维持原语义（HTTP 200 + `versionExists=false`）⇒ 不走这里。
+ *   - ⚠️ 命中 409 时**清掉上一版残留的甘特数据**：版号已换，旧图留着＝拿旧版的图冒充新版。
+ *
+ * 2026-12-03：新增 `taskListLoadedKeyword`（**当前已加载的这批清单行是按哪个关键词取回来的**），
+ *   依据 5号位-2026-12-02《复4号位-P05任务清单keyword补订单号第四路回执…》R1（后端 r14657～r14658
+ *   已把 `/tasks` 的 `keyword` 扩到**四路**，第四路＝**所属订单号** `t.OrderId → [Order].OrderNo`）：
+ *   - ⚠️ 「所属订单号」**键尚未投影**到清单行（回执 §七：可页内富化顺带补键，**等我方一句再落**）
+ *     ⇒ 客户端**看不出这批行是走哪一路命中的** ⇒ 页面**不能再按本地字段逐行复核关键词**
+ *     （否则「按订单号搜出来」会被本地复核清空＝假故障）。
+ *   - ⇒ 页面改问本 store：「这批行是不是**当前关键词**取回来的？」不是 ⇒ 一行都不渲染
+ *     （与其它筛选同一口径：旧筛选的行不留在当前筛选下）。
  */
 
 import { defineStore } from 'pinia'
@@ -149,6 +170,15 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
   const ganttWindow = ref<GanttWindow | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
+  /**
+   * **计划版本可见性门**（2026-12-03）：后端 message 原文（null ＝ 当前版本可读）
+   *
+   * 后端对非 ACTIVE/ARCHIVED 的版本返 409（信封 code）⇒ 这不是「查询失败」，是**这一版当前读不了**。
+   * - 存**原文**：页面照后端口径说，避免我方二次翻译与后端打架；
+   * - **不重试**：重试只是把同一版再拒一次；
+   * - 甘特读面**五个端点共用**这一个状态位 ⇒ 页面上只出一条提示，不会四发四弹。
+   */
+  const versionBlocked = ref<string | null>(null)
   /** 正在追加下一页（与整窗重载 loading 分开：追加失败不能清掉已加载数据） */
   const loadingMore = ref(false)
   const moreError = ref<string | null>(null)
@@ -182,6 +212,17 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
   const taskList = ref<TaskListResultDto | null>(null)
   const taskListLoading = ref(false)
   const taskListError = ref<string | null>(null)
+  /**
+   * 当前**已加载**的这批清单行是**按哪个关键词**取回来的（2026-12-03 新增）。
+   *
+   * ⚠️ 用途：**关键词的本地复核改按「请求键」判**（页面 `taskListLocalRows` 用）。
+   *   起因：后端 `keyword` 已扩到**四路**（含**所属订单号**，`t.OrderId → [Order].OrderNo`），
+   *   而「所属订单号」键**尚未投影**到清单行（5号位 2026-12-02 回执 §七：等我方一句再落）
+   *   ⇒ 客户端**看不出这批行是走哪一路命中的** ⇒ 不能再用本地字段逐行复核关键词
+   *   （否则「按订单号搜出来」会被本地复核清空＝假故障）。
+   * ⇒ 页面改问 store：「这批行是不是**当前关键词**取回来的？」不是 ⇒ 一行都不渲染。
+   */
+  const taskListLoadedKeyword = ref('')
 
   /**
    * **全量**版本列表（异常与原因解释页的版本下拉用；2026-11-17）。
@@ -439,6 +480,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     if (pendingVersionId === planVersionId && pendingPromise && pendingKey === key) {
       return pendingPromise
     }
+    // 换版本 ⇒ 上一版的「不可查看」提示作废（后端 message 是**按版本**给的）
+    if (planVersionId !== currentVersionId.value) versionBlocked.value = null
     currentVersionId.value = planVersionId
     await trackLoad(planVersionId, window, key)
   }
@@ -452,6 +495,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
    */
   function setCurrentVersion(planVersionId: number | null): void {
     if (planVersionId === currentVersionId.value) return
+    // 换版本 ⇒ 上一版的「不可查看」提示作废
+    versionBlocked.value = null
     currentVersionId.value = planVersionId
   }
 
@@ -523,9 +568,20 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       ganttData.value = data
       ganttWindow.value = win ?? null
       loadedKey = key
+      // 读到数据 ⇒ 这一版可读 ⇒ 撤掉可见性门提示（版本状态可能已变，如 BUILDING → ACTIVE）
+      if (id === currentVersionId.value) versionBlocked.value = null
     } catch (err) {
       // 主动取消不是错误（不 toast、不跳 500 页、不清上一次数据）
       if (ctrl.signal.aborted || pendingKey !== key) return
+      // 409 = 这一版当前读不了（可见性门）⇒ 走版本态提示位，不进「加载失败」
+      if (applyVersionBlocked(err, id)) {
+        // 旧版的数据不能留在屏上（版号已换，留着＝拿旧版的图冒充新版）
+        if (id === currentVersionId.value) {
+          ganttData.value = null
+          loadedKey = null
+        }
+        return
+      }
       // 保留上一次成功的 ganttData，不重置
       handleError(err)
     }
@@ -600,6 +656,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       if (stalled) moreError.value = '后续任务无法继续加载，请缩小时间范围后重试'
     } catch (err) {
       if (ctrl.signal.aborted || loadedKey !== key) return
+      // 409 = 这一版当前读不了（可见性门）⇒ 不弹「加载更多失败」，改由版本提示位说明
+      if (applyVersionBlocked(err, id)) return
       // 追加失败不清已加载数据，只置局部错误给「重试」
       moreError.value = describeError(err)
     } finally {
@@ -665,6 +723,13 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     } catch (err) {
       // 主动取消不是错误；旧请求的失败也不该冒到当前状态上
       if (ctrl.signal.aborted || pendingBucketsKey !== key) return
+      // 409 = 这一版当前读不了（可见性门）⇒ 走版本态提示位，不进「取数失败」
+      // ⚠️ 顺带清掉**上一版**的负荷带（版号已换，旧带留着＝拿旧版的图冒充新版）
+      if (applyVersionBlocked(err, id)) {
+        buckets.value = null
+        loadedBucketsKey = null
+        return
+      }
       bucketsError.value = describeError(err)
     }
   }
@@ -725,6 +790,13 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       loadedResourceLoadKey = key
     } catch (err) {
       if (ctrl.signal.aborted || pendingResourceLoadKey !== key) return
+      // 409 = 这一版当前读不了（可见性门）⇒ 走版本态提示位，不进「取数失败」
+      // ⚠️ 顺带清掉**上一版**的负荷率（版号已换，旧表留着＝拿旧版的数冒充新版）
+      if (applyVersionBlocked(err, id)) {
+        resourceLoad.value = null
+        loadedResourceLoadKey = null
+        return
+      }
       resourceLoadError.value = describeError(err)
     }
   }
@@ -794,6 +866,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       if (ctrl.signal.aborted || pendingTaskListKey !== key) return
       taskList.value = data
       loadedTaskListKey = key
+      taskListLoadedKeyword.value = request.keyword ?? ''
     } catch (err) {
       // 主动取消不是错误；旧请求的失败也不该冒到当前状态上
       if (ctrl.signal.aborted || pendingTaskListKey !== key) return
@@ -801,6 +874,9 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       //   不清 ⇒ 切版本后取数失败，页面拿上一个版本的行/总数冒充当前版本（拿旧数当新数）。
       taskList.value = null
       loadedTaskListKey = null
+      taskListLoadedKeyword.value = ''
+      // 409 = 这一版当前读不了（可见性门）⇒ 走版本态提示位，不进「清单加载失败」
+      if (applyVersionBlocked(err, id)) return
       taskListError.value = describeError(err)
     }
   }
@@ -844,6 +920,40 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     error.value = describeError(err)
   }
 
+  /**
+   * 「计划版本可见性门」的 409（2026-12-03，5号位 r14688～r14690）
+   *
+   * ⚠️ 只认**甘特读面五个端点**上的 409：那一处 409 **只**是「这一版当前读不了」。
+   *   `/versions`（版本下拉）未加门（后端 §五明说）⇒ 不走这里。
+   */
+  function isVersionBlocked(err: unknown): err is ApiError {
+    return err instanceof ApiError && err.code === 409
+  }
+
+  /**
+   * 落「版本不可读」状态：存后端 message 原文
+   *
+   * ⚠️ 若响应体里没有 message，axios 会兜一句英文「Request failed with status code 409」
+   *   ⇒ 那种英文**不上页面**（工厂用户看不懂），改用兜底大白话。
+   */
+  function markVersionBlocked(err: ApiError): void {
+    const msg = (err.message ?? '').trim()
+    const isAxiosFallback = !msg || /^Request failed with status code/i.test(msg)
+    versionBlocked.value = isAxiosFallback ? '该计划版本当前不可查看' : msg
+  }
+
+  /**
+   * 处理「可见性门 409」：命中即返回 true（调用方**不要**再走普通错误路径）
+   *
+   * ⚠️ **只在还是同一版时**才落状态：切版本时上一版的请求可能后到（409 也会后到）⇒
+   *   无条件落状态就会在新版页面上弹出**上一版**的「不可查看」⇒ 假提示。
+   */
+  function applyVersionBlocked(err: unknown, pv: number | null): boolean {
+    if (!isVersionBlocked(err)) return false
+    if (pv === currentVersionId.value) markVersionBlocked(err)
+    return true
+  }
+
   function reset(): void {
     cancelGanttLoad()
     versions.value = []
@@ -852,6 +962,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     ganttWindow.value = null
     loadedKey = null
     error.value = null
+    versionBlocked.value = null
     moreError.value = null
     buckets.value = null
     bucketsWindow.value = null
@@ -862,6 +973,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     resourceLoadError.value = null
     taskList.value = null
     loadedTaskListKey = null
+    taskListLoadedKeyword.value = ''
     taskListError.value = null
   }
 
@@ -872,6 +984,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     ganttWindow,
     loading,
     error,
+    versionBlocked,
     currentVersion,
     isEmpty,
     loadingMore,
@@ -888,6 +1001,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     taskList,
     taskListLoading,
     taskListError,
+    taskListLoadedKeyword,
     effectiveBucketWidth,
     bucketGroups,
     unscheduledBucketRows,

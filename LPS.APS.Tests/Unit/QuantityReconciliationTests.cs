@@ -22,8 +22,8 @@ public class QuantityReconciliationTests
 {
     // ── 构造器 ──────────────────────────────────────────────────────────
 
-    private static LogicalProductionDemand Demand(string key, decimal netQty, long allocSeq = 1)
-        => new() { LogicalDemandKey = key, NetOutputQty = netQty, AllocationSequence = allocSeq };
+    private static LogicalProductionDemand Demand(string key, decimal netQty, long allocSeq = 1, int materialId = 0)
+        => new() { LogicalDemandKey = key, NetOutputQty = netQty, AllocationSequence = allocSeq, MaterialId = materialId };
 
     /// <summary>1号位 回传的任务：`FinalDraftId` 是 GUID、`SourceDraftId` 才是 LogicalDemandKey。</summary>
     private static FinalTaskDraft Task_(string finalDraftId, string sourceDraftId)
@@ -49,10 +49,11 @@ public class QuantityReconciliationTests
     [Fact]
     public void 份额按_SourceDraftId_归集_而不是按业务DemandKey()
     {
+        var demands = new[] { Demand("2_265307", 100m, allocSeq: 265307) };
         var finalTasks = new[] { Task_("guid-1", "2_265307") };
         var shares = new[] { Share("guid-1", allocSeq: 265307, qty: 100m) };
 
-        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(finalTasks, shares);
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
 
         agg.UnmappedShareCount.Should().Be(0);
         agg.ScheduledQtyByDemandKey.Should().ContainKey("2_265307");
@@ -64,10 +65,11 @@ public class QuantityReconciliationTests
     [Fact]
     public void 同需求多份额累加()
     {
+        var demands = new[] { Demand("2_1", 100m, allocSeq: 1) };
         var finalTasks = new[] { Task_("g1", "2_1"), Task_("g2", "2_1") };
         var shares = new[] { Share("g1", 1, 30m), Share("g2", 1, 70m) };
 
-        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(finalTasks, shares);
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
 
         agg.ScheduledQtyByDemandKey["2_1"].Should().Be(100m);
     }
@@ -75,12 +77,15 @@ public class QuantityReconciliationTests
     [Fact]
     public void 份额的FinalDraftId找不到对应任务_计入未映射且不进字典()
     {
+        var demands = new[] { Demand("2_1", 100m, allocSeq: 1) };
         var finalTasks = new[] { Task_("g1", "2_1") };
         var shares = new[] { Share("g1", 1, 30m), Share("orphan-guid", 1, 70m) };
 
-        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(finalTasks, shares);
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
 
-        agg.UnmappedShareCount.Should().Be(1);
+        // 2026-12-03：任务不在 finalTasks（被隔离/未落库）⇒ 计 isolated，不再混入 unmapped
+        agg.IsolatedShareCount.Should().Be(1);
+        agg.UnmappedShareCount.Should().Be(0);
         agg.ScheduledQtyByDemandKey["2_1"].Should().Be(30m);
     }
 
@@ -233,7 +238,7 @@ public class QuantityReconciliationTests
         var finalTasks = new[] { Task_("g1", "2_5/WO:W1"), Task_("g2", "2_5/FREE") };
         var shares = new[] { Share("g1", 5, 300m), Share("g2", 5, 120m) };
 
-        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(finalTasks, shares);
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
         var r = Reconcile(demands, agg.ScheduledQtyByDemandKey, Unsched("2_5/FREE"));
 
         agg.ScheduledQtyByDemandKey["2_5/WO:W1"].Should().Be(300m);
@@ -243,6 +248,94 @@ public class QuantityReconciliationTests
         r.ScheduledQtyTotal.Should().Be(420m);
         r.UnscheduledQtyTotal.Should().Be(80m);
         r.DeltaQty.Should().Be(0m);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // 七之二、合批/共享批：归属键是 AllocationSequence，不是 Task 锚点
+    //     （2026-12-03：PV999692 的 1,171 条假未排全部由此产生）
+    // ═══════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public void 合批任务_份额按AllocationSequence归集_不按锚点SourceDraftId()
+    {
+        var demands = new[]
+        {
+            Demand("P_101500", 2m, allocSeq: 101500, materialId: 100),
+            Demand("P_52806", 1m, allocSeq: 52806, materialId: 200),
+        };
+        // 锚点指向 52806；但 2.0 的份额属于 seq=101500
+        var finalTasks = new[] { Task_("g1", "P_52806") };
+        var shares = new[] { Share("g1", 101500, 2m), Share("g1", 52806, 1m) };
+
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
+
+        agg.ScheduledQtyByDemandKey["P_101500"].Should().Be(2m,
+            "旧实现按锚点归集会把 2.0 记到 P_52806，使 P_101500 S=0、U=Q（假未排）");
+        agg.ScheduledQtyByDemandKey["P_52806"].Should().Be(1m);
+        agg.UnmappedShareCount.Should().Be(0);
+        agg.AmbiguousShareCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void 同seq多LPD_按物料唯一消歧()
+    {
+        var demands = new[]
+        {
+            Demand("K1", 3m, allocSeq: 5, materialId: 10),
+            Demand("K2", 3m, allocSeq: 5, materialId: 20),
+        };
+        var finalTasks = new[] { new FinalTaskDraft { FinalDraftId = "g1", SourceDraftId = "anchor", MaterialId = 20 } };
+        var shares = new[] { Share("g1", 5, 3m) };
+
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
+
+        agg.ScheduledQtyByDemandKey.Should().ContainKey("K2");
+        agg.ScheduledQtyByDemandKey["K2"].Should().Be(3m);
+        agg.ScheduledQtyByDemandKey.Should().NotContainKey("K1");
+    }
+
+    [Fact]
+    public void 同seq多LPD_消歧失败_计Ambiguous且不归任何键()
+    {
+        var demands = new[]
+        {
+            Demand("K1", 3m, allocSeq: 5, materialId: 10),
+            Demand("K2", 4m, allocSeq: 5, materialId: 10),
+        };
+        var finalTasks = new[] { new FinalTaskDraft { FinalDraftId = "g1", SourceDraftId = "anchor", MaterialId = 10 } };
+        var shares = new[] { Share("g1", 5, 1m) };   // 1 不匹配任何一条净量
+
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
+
+        agg.ScheduledQtyByDemandKey.Should().BeEmpty("消歧不了不得取首条、不得猜");
+        agg.AmbiguousShareCount.Should().Be(1);
+        agg.AmbiguousShareSamples.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public void 份额seq不在LPD集_退回SourceDraftId并计SeqNotFound()
+    {
+        var demands = new[] { Demand("P_1", 10m, allocSeq: 1) };
+        var finalTasks = new[] { Task_("g1", "P_1") };
+        var shares = new[] { Share("g1", 999, 4m) };   // seq 不在 LPD，旧路径可命中
+
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(demands, finalTasks, shares);
+
+        agg.SeqNotFoundShareCount.Should().Be(1);
+        agg.ScheduledQtyByDemandKey["P_1"].Should().Be(4m);
+    }
+
+    [Fact]
+    public void 零份额_不产生任何键()
+    {
+        var demands = new[] { Demand("P_1", 10m, allocSeq: 1) };
+        var finalTasks = new[] { Task_("g1", "P_1") };
+
+        var agg = QuantityReconciliation.AggregateScheduledByDemandKey(
+            demands, finalTasks, Array.Empty<AllocationTaskShare>());
+
+        agg.ScheduledQtyByDemandKey.Should().BeEmpty();
+        agg.UnmappedShareCount.Should().Be(0);
     }
 
     // ═══════════════════════════════════════════════════════════════════

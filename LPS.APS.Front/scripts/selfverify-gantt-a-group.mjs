@@ -22,6 +22,13 @@
  *           **不替后端断言**「只有一个订单」。
  *   · GT97 补一条：漏 import `ElDatePicker` ⇒ 任务清单「自选时间窗」的日期选择器静默不渲染
  *     （2026-11-21 实查到的真缺陷，已修并锁死）。
+ *
+ * 2026-12-03 新增 GT133（P05 任务清单 keyword 第四路 ＋「所属订单号」列，依据
+ * 5号位-2026-12-02《P05 任务清单 keyword 补订单号第四路回执…》）：
+ *   · 带 keyword 的超时必须分档到 60s（后端 9～10s）；
+ *   · 搜索框口径四路；「所属订单号」列读 `row.orderNo`（**不读 `rootOrderNo`**＝两个不同的数）；
+ *   · 关键词的本地复核按**请求键**（store 的 `taskListLoadedKeyword`），
+ *     不按本地字段逐行丢行（第四路命中的是「所属订单号」，客户端无从复核）。
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -33,15 +40,18 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const GANTT = 'src/views/Aps/Gantt.vue'
 const DHX = 'src/components/DhxGantt/src/DhxGantt.vue'
 const DHX_TYPES = 'src/components/DhxGantt/src/types.ts'
+const SCHEDULE_STORE = 'src/store/modules/aps/schedule.ts'
+const SCHEDULE_API = 'src/api/aps-v1/schedule.ts'
 
 const cases = [
   /* ===== GT91：分组维度选项 ===== */
   {
-    // 「按订单」选项被摘掉 ⇒ 下拉里没有这个视角 ⇒ 应转红
+    // ⚠️ 2026-12-03：「按订单」已**撤除** ⇒ 判据变成「下拉里**没有**它 + 剩 6 项」
+    //   ⇒ 变异方向反过来：**把它塞回去** ⇒ 「按订单已撤 / 选项数 6」两条同时转红。
     id: 'GT91',
     file: GANTT,
-    from: "{ value: 'order', label: '按订单' },",
-    to: ''
+    from: "{ value: 'material', label: '按物料' }",
+    to: "{ value: 'order', label: '按订单' },\n  { value: 'material', label: '按物料' }"
   },
   {
     // 「按物料」选项被摘掉 ⇒ 应转红
@@ -53,33 +63,41 @@ const cases = [
 
   /* ===== GT92：泳道行 id 与任务 parent 同源 ===== */
   {
-    // 泳道行 id 前缀被改（与 parent 不一致 ⇒ 任务条找不到自己的行 ⇒ 整批条子静默消失）⇒ 应转红
+    // 「按物料」泳道行 id 前缀被改（与 parent 不一致 ⇒ 任务条找不到自己的行 ⇒ 整批条子静默消失）⇒ 应转红
     id: 'GT92',
     file: GANTT,
-    from: 'id: `lane-order-${orderNo}`,',
-    to: 'id: `lane-ord-${orderNo}`,'
+    from: 'id: `lane-material-${code}`,',
+    to: 'id: `lane-mat-${code}`,'
   },
   {
     // 任务 parent 改成另一套写法 ⇒ 与泳道行 id 不同源 ⇒ 应转红
     id: 'GT92',
     file: GANTT,
-    from: "case 'order':\n      return `lane-order-${orderGroupValue(task)}`",
-    to: "case 'order':\n      return `lane-ord-${task.orderNo ?? '未标注订单'}`"
+    from: "case 'material':\n      return `lane-material-${materialGroupValue(task)}`",
+    to: "case 'material':\n      return `lane-mat-${task.materialCode ?? '未标注物料'}`"
   },
   {
     // 泳道侧改了取值助手（与 parent 侧断链）⇒ 应转红
-    // ⚠️ 只判「文件里出现过 orderGroupValue」的话，改成 orderGroupValueX 探针照绿（假绿）
+    // ⚠️ 只判「文件里出现过 materialGroupValue」的话，改成 materialGroupValueX 探针照绿（假绿）
     id: 'GT92',
     file: GANTT,
-    from: 'const key = orderGroupValue(t)',
-    to: 'const key = orderGroupValueX(t)'
+    from: 'const key = materialGroupValue(t)',
+    to: 'const key = materialGroupValueX(t)'
   },
   {
-    // 分组键改取自自造字段（不是后端已给的 orderNo / materialCode）⇒ 应转红
+    // 分组键改取自自造字段（不是后端已给的 materialCode）⇒ 应转红
     id: 'GT92',
     file: GANTT,
-    from: 'return t.orderNo?.trim() || ORDER_UNLABELED',
-    to: "return (t.taskId as unknown as string) || ORDER_UNLABELED"
+    from: 'return t.materialCode?.trim() || MATERIAL_UNLABELED',
+    to: 'return (t.taskId as unknown as string) || MATERIAL_UNLABELED'
+  },
+  {
+    // 组织方式①：`orderChainParts()` 算出的 laneId 与泳道分支的行 id 不是同一个字面量
+    //   （只改一处 ⇒ 任务条落不进叶子行 ⇒ 整批条子静默消失）⇒ 应转红
+    id: 'GT92',
+    file: GANTT,
+    from: 'laneId: `lane-oc-d-${orderKey}::${stageKey}::${deptKey}`',
+    to: 'laneId: `lane-oc-x-${orderKey}::${stageKey}::${deptKey}`'
   },
 
   /* ===== GT93：工具栏筛选控件 ===== */
@@ -345,10 +363,100 @@ const cases = [
   },
   {
     // 设备行改回内联拼串（绕过 laneLabel）⇒ 应转红
+    // ⚠️ 2026-12-03：设备行第三段已改显「本行任务的执行部门」⇒ 锚点跟着改
+    //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT122',
     file: GANTT,
-    from: '        label: laneLabel(identity, r.factoryName, r.productionDepartmentName),',
-    to: '        label: `${identity} | ${r.factoryName} / ${r.productionDepartmentName}`,'
+    from: '          label: laneLabel(identity, factory, execDeptText || null),',
+    to: '          label: `${identity} | ${factory} / ${execDeptText}`,'
+  },
+  /* ===== GT131：按资源泳道第三段＝本行任务的执行部门（2026-12-03） ===== */
+  {
+    // 第三段改回设备归属部门（主数据）⇒ 应转红
+    id: 'GT131',
+    file: GANTT,
+    from: '          label: laneLabel(identity, factory, execDeptText || null),',
+    to: '          label: laneLabel(identity, factory, r.productionDepartmentName),'
+  },
+  {
+    // 多部门文案（「等 N 个部门」）被抹掉 ⇒ 一行跨多执行部门时说不清 ⇒ 应转红
+    id: 'GT131',
+    file: GANTT,
+    from: '      return `${topName} 等 ${deptCount} 个部门`',
+    to: '      return `${topName}`'
+  },
+  {
+    // 悬停里的「本行任务执行部门」整行删掉 ⇒ 行标签换了口径、悬停里查不到 ⇒ 应转红
+    id: 'GT131',
+    file: GANTT,
+    from: '          ? [`本行任务执行部门：${lane.execDeptText}`]',
+    to: '          ? []'
+  },
+  /* ===== GT132：计划版本可见性门（信封 409）＝「这一版当前读不了」（2026-12-03） ===== */
+  {
+    // 409 判定改成别的 code ⇒ 可见性门的 409 认不出来 ⇒ 应转红
+    id: 'GT132',
+    file: SCHEDULE_STORE,
+    from: 'err instanceof ApiError && err.code === 409',
+    to: 'err instanceof ApiError && err.code === 500'
+  },
+  {
+    // gantt 本体的 catch 不再分流 409（直接落普通错误路径）⇒ 应转红
+    // ⚠️ 锚点取**第一处**（fetchGantt 在文件里最靠前 ⇒ replace 只改它这一处）
+    id: 'GT132',
+    file: SCHEDULE_STORE,
+    from: '      if (applyVersionBlocked(err, id)) {',
+    to: '      if (false) {'
+  },
+  {
+    // 页面提示位整个不渲染 ⇒ 用户看不到「这一版当前读不了」⇒ 应转红
+    id: 'GT132',
+    file: GANTT,
+    from: 'v-if="versionBlockedNotice"',
+    to: 'v-if="neverRendered"'
+  },
+  {
+    // 「加载失败」不再让位（409 时同时出现「加载失败」与版本提示）⇒ 应转红
+    id: 'GT132',
+    file: GANTT,
+    from: 'v-if="error && !versionBlocked"',
+    to: 'v-if="error"'
+  },
+  /* ===== GT133：P05 任务清单 keyword 第四路（所属订单号）＋「所属订单号」列（2026-12-03） ===== */
+  {
+    // 带 keyword 的超时退回 30s ⇒ 后端 9～10s 的正常响应被前端掐成「超时」⇒ 应转红
+    id: 'GT133',
+    file: SCHEDULE_API,
+    from: 'timeout: opts.keyword?.trim() ? 60_000 : 30_000,',
+    to: 'timeout: 30_000,'
+  },
+  {
+    // 搜索框退回三路（用户看不到「所属订单号」可搜）⇒ 应转红
+    id: 'GT133',
+    file: GANTT,
+    from: 'placeholder="物料编码 / 物料名称 / 任务号 / 所属订单号"',
+    to: 'placeholder="物料编码 / 物料名称 / 任务号"'
+  },
+  {
+    // ⚠️ 「所属订单号」列改读 rootOrderNo ⇒ 与「顶层订单号」混显（两个不同的数被混成一个）⇒ 应转红
+    id: 'GT133',
+    file: GANTT,
+    from: '<code v-if="row.orderNo" class="code-tag">{{ row.orderNo }}</code>',
+    to: '<code v-if="row.rootOrderNo" class="code-tag">{{ row.rootOrderNo }}</code>'
+  },
+  {
+    // 关键词本地复核退回「按本地字段逐行丢行」⇒ 后端第四路（所属订单号）命中的行被清空＝假故障 ⇒ 应转红
+    id: 'GT133',
+    file: GANTT,
+    from: '    if (kw !== taskListLoadedKeyword.value.trim().toLowerCase()) return false',
+    to: "    if (kw && !`${r.materialCode ?? ''} ${r.materialName ?? ''} ${r.taskNo ?? ''}`.toLowerCase().includes(kw)) return false"
+  },
+  {
+    // store 不再记录「这批行是按哪个关键词取回来的」⇒ 页面永远判成「不是当前关键词」⇒ 一行都不出 ⇒ 应转红
+    id: 'GT133',
+    file: SCHEDULE_STORE,
+    from: "taskListLoadedKeyword.value = request.keyword ?? ''",
+    to: "taskListLoadedKeyword.value = ''"
   },
   {
     // 人工泳道标签退回旧的一条「未分配资源」⇒ 应转红
@@ -359,9 +467,11 @@ const cases = [
   },
   {
     // 任务归组不再区分人工（全部丢进 lane-unassigned）⇒ 应转红
+    // ⚠️ 2026-12-03：人工槽改按**槽**成行（P04 H3）⇒ 锚点跟着改
+    //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT122',
     file: GANTT,
-    from: '      return isLaborTask(task) ? laborLaneId(task) : UNASSIGNED_LANE_ID',
+    from: '      return isLaborTask(task) ? laborTaskLaneId(task, resourceMap) : UNASSIGNED_LANE_ID',
     to: '      return UNASSIGNED_LANE_ID'
   },
   {
@@ -456,18 +566,26 @@ const cases = [
 
   /* ===== GT128：P04 三种组织方式按稿命名并置顶 +「按部门定位」筛选 + 常驻计数 ===== */
   {
+    // ⚠️ 2026-12-03：档名去掉末段「→任务」/「→时间顺序」（用户批注）
+    //   ⇒ 把末段**加回去** ⇒ 现场又看到冗长的「→任务」 ⇒ 应转红
+    id: 'GT128',
+    file: GANTT,
+    from: "{ value: 'orderChain', label: '按根订单→阶段→部门' },",
+    to: "{ value: 'orderChain', label: '按根订单→阶段→部门→任务' },"
+  },
+  {
     // 三种之一被改名（不按稿原句）⇒ 现场在下拉里认不出稿点名的组织方式 ⇒ 应转红
     id: 'GT128',
     file: GANTT,
-    from: "{ value: 'orderChain', label: '按根订单→大工艺→部门→任务' },",
-    to: "{ value: 'orderChain', label: '按订单→工艺→部门→任务' },"
+    from: "{ value: 'resource', label: '按资源' },",
+    to: "{ value: 'resource', label: '按资源→时间顺序' },"
   },
   {
     // 三种没置顶（补充视角排到前面）⇒ 应转红
     id: 'GT128',
     file: GANTT,
-    from: "{ value: 'orderChain', label: '按根订单→大工艺→部门→任务' },",
-    to: "{ value: 'stage', label: '按阶段' },\n  { value: 'orderChain', label: '按根订单→大工艺→部门→任务' },"
+    from: "{ value: 'orderChain', label: '按根订单→阶段→部门' },",
+    to: "{ value: 'stage', label: '按阶段' },\n  { value: 'orderChain', label: '按根订单→阶段→部门' },"
   },
   {
     // 「按部门定位」控件在但不进 filteredTasks ⇒ 点了没反应 ⇒ 应转红

@@ -27,6 +27,22 @@
  *  - 本次改：卡片「创建」+ Header「创建时间」+ 新增失败提示的「发起时间」三处统一 `formatLocal*`。
  *  - `computedAt`（对比端点**内存计算**时间，序列化带 +08:00 偏移）**保持** `formatUtcDateTimeSec` 不动
  *    （依 datetime.ts 头部口径注释：带偏移的时间走 UTC 解析恰好正确）。
+ *
+ * 2026-12-03：BL5 前端接入（**前端接入归属 4号位**，3号位 11-29 已更正此前「5号位（接入）」标注）
+ *  （依据《APS_V1_3号位致4号位_BL4销案收执_BL5裁甲重申已裁未落_BL6升级认可立项维持_回执_v1.0_20261129.md》
+ *    §二 BL5 裁甲＋落码规格，及 3号位 致5号位 同日《BL5核证收执》§二）
+ *  - 后端 BL5 已落码：列表谓词 `IN ('CANDIDATE','FAILED')`、`CandidateBriefDto.ErrorMessage`
+ *    ＝`ScheduleRun.errorMessage`、`CanActivate` 加 `Status='CANDIDATE'` 前置（FAILED 恒 false）。
+ *  - 本页改动四处：
+ *    ① 候选列表**分流**：候选类行（待确认 + 候选类运行失败）进主区卡片网格；
+ *      夜批全量/仿真的失败行进「其它运行失败（非候选版本）」表（沿用 11-27 BL2 口径，
+ *      **只分流位置、不隐藏数据**）；
+ *    ② FAILED 卡片**带失败原因**（截断 + 悬停看全文；缺原因显「未返回失败原因」，不造原因）；
+ *    ③ 选中 FAILED 行 → **失败详情卡**（原因全文 + 创建时间/运行类型/排程域），
+ *      **不发对比请求、不给确认/采用入口**（FAILED 行没有基准版本、也没有可比任务）；
+ *    ④ 状态标签走 `planVersionStatusTag`（中文 + 颜色），裸码 `FAILED` 不进用户视图。
+ *  - dev 实测（2026-12-03，候选摘要端点只读）：39 行中 33 行 FAILED、6 行候选类失败；
+ *    `errorMessage` 逐行可读（旧行 999338/999339/999340/999329/999590/999582 该键缺失）。
  */
 
 import { computed, onMounted, ref, watch } from 'vue'
@@ -39,7 +55,7 @@ import {
 import { storeToRefs } from 'pinia'
 import { useCandidateStore, type CandidateListItem } from '@/store/modules/aps/candidate'
 import { RUN_TYPE_LABEL } from '@/store/modules/aps/run'
-import { PLAN_VERSION_STATUS_LABELS } from '@/api/aps-v1/types'
+import { PLAN_VERSION_STATUS_LABELS, planVersionStatusTag } from '@/api/aps-v1/types'
 import { TRIGGER_RUN_MATRIX, type BusinessTriggerType } from '@/api/aps-v1'
 
 import {
@@ -77,6 +93,9 @@ const {
   scopeError,
   latestFailure,
   failureLoading,
+  currentFailure,
+  candidateRows,
+  otherRunRows,
   currentCandidateId,
   currentHeader,
   canConfirm,
@@ -304,12 +323,12 @@ watch(
           </div>
         </ElAlert>
       </div>
-      <div v-if="!list.length && !listLoading" class="panel-empty">
+      <div v-if="!candidateRows.length && !listLoading" class="panel-empty">
         <ElEmpty v-if="!latestFailure && !failureLoading" description="当前无候选版本" />
       </div>
       <div v-else class="candidate-grid">
         <div
-          v-for="item in list"
+          v-for="item in candidateRows"
           :key="item.candidatePlanVersionId"
           class="candidate-card"
           :class="{ active: currentCandidateId === item.candidatePlanVersionId }"
@@ -318,11 +337,14 @@ watch(
           <div class="card-head">
             <span class="card-code">{{ item.candidateVersionCode }}</span>
             <div class="card-head-tags">
-              <ElTag size="small" effect="plain">{{
+              <ElTag size="small" :type="planVersionStatusTag(item.status)" effect="plain">{{
                 PLAN_VERSION_STATUS_LABELS[item.status] ?? item.status
               }}</ElTag>
+              <ElTag v-if="item.status === 'FAILED'" size="small" type="danger" effect="plain">
+                不可采用
+              </ElTag>
               <ElTag
-                v-if="item.runType === 'INSERT_ORDER_WHATIF'"
+                v-else-if="item.runType === 'INSERT_ORDER_WHATIF'"
                 size="small"
                 type="info"
                 effect="plain"
@@ -387,8 +409,53 @@ watch(
               }}</span>
             </div>
           </div>
+          <!-- 失败原因（2026-12-03；BL5：FAILED 候选版本进列表，原因随行可读）
+               ⚠️ 缺原因 ＝ 后端没给 ⇒ 显「未返回失败原因」，**不造原因**；
+               卡片内截断，悬停看全文。 -->
+          <div v-if="item.status === 'FAILED'" class="card-reason">
+            <span class="reason-label">失败原因</span>
+            <ElTooltip
+              :content="item.errorMessage || '未返回失败原因'"
+              placement="top"
+              :show-after="200"
+            >
+              <span class="reason-text">{{ item.errorMessage || '未返回失败原因' }}</span>
+            </ElTooltip>
+          </div>
         </div>
       </div>
+    </ElCard>
+
+    <!-- ===== 其它运行失败（非候选版本：夜批全量 / 仿真）=====
+         2026-12-03（BL5）：后端列表谓词含 FAILED ⇒ 夜批/仿真的失败版本也随行出现。
+         沿用 11-27 口径「夜批全量与仿真不是本次候选」⇒ **另块展示**（不混进候选版本主区），
+         但**不隐藏** —— 后端给了的失败行，页面照实可见（带原因）。 -->
+    <ElCard v-if="otherRunRows.length" class="panel other-run-card">
+      <template #header>
+        <div class="panel-header">
+          <span>其它运行失败（非候选版本）</span>
+          <ElTag size="small" type="info" effect="plain">{{ otherRunRows.length }} 条</ElTag>
+        </div>
+      </template>
+      <ElTable :data="otherRunRows" size="small" max-height="260">
+        <ElTableColumn label="版本编码" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.candidateVersionCode }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="运行类型" min-width="110">
+          <template #default="{ row }">{{
+            row.runType ? (RUN_TYPE_LABEL[row.runType] ?? row.runType) : '—'
+          }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="创建时间" min-width="150">
+          <template #default="{ row }">{{ formatLocalDateTimeSec(row.createdAt) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="失败原因" min-width="320" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.errorMessage">{{ row.errorMessage }}</span>
+            <span v-else class="muted">未返回失败原因</span>
+          </template>
+        </ElTableColumn>
+      </ElTable>
     </ElCard>
 
     <!-- ===== 加载态 ===== -->
@@ -651,6 +718,52 @@ watch(
       </ElCard>
     </template>
 
+    <!-- ===== 失败候选详情（2026-12-03；BL5）=====
+         FAILED 候选版本**没有基准版本、也没有可比任务** ⇒ 前端不发 compare-with，
+         只展示后端随行给的原因（缺原因显「未返回失败原因」）；不给确认/采用入口。 -->
+    <template v-else-if="currentFailure">
+      <ElCard class="panel header-card">
+        <template #header>
+          <div class="panel-header">
+            <span>
+              <ElTag type="danger" effect="dark">本次候选运行失败</ElTag>
+              {{ currentFailure.candidateVersionCode }}
+            </span>
+            <div class="header-actions">
+              <ElTooltip content="失败候选版本没有可确认或可采用的对象" placement="top">
+                <ElTag type="danger" size="small" effect="plain">
+                  <Icon icon="vi-ep:lock" /> 不可采用
+                </ElTag>
+              </ElTooltip>
+            </div>
+          </div>
+        </template>
+        <ElAlert
+          type="error"
+          :closable="false"
+          show-icon
+          title="该候选版本运行失败，没有可确认或可采用的对象"
+        >
+          <div class="failure-reason">{{ currentFailure.errorMessage || '未返回失败原因' }}</div>
+        </ElAlert>
+        <ElDescriptions :column="3" size="small" border class="failure-desc">
+          <ElDescriptionsItem label="创建时间">
+            {{ formatLocalDateTimeSec(currentFailure.createdAt) }}
+          </ElDescriptionsItem>
+          <ElDescriptionsItem label="运行类型">
+            {{
+              currentFailure.runType
+                ? (RUN_TYPE_LABEL[currentFailure.runType] ?? currentFailure.runType)
+                : '—'
+            }}
+          </ElDescriptionsItem>
+          <ElDescriptionsItem label="排程域">
+            {{ candidateStore.humanLabel(currentFailure.domainKey) }}
+          </ElDescriptionsItem>
+        </ElDescriptions>
+      </ElCard>
+    </template>
+
     <!-- ===== 确认 Dialog ===== -->
     <ElDialog
       v-model="dialogVisible"
@@ -726,9 +839,9 @@ watch(
 
   .hint-text-v12 {
     display: block;
+    padding-top: 4px;
     margin-top: 4px;
     margin-left: 8px;
-    padding-top: 4px;
     font-size: 12px;
     line-height: 1.7;
     color: #64748b;
@@ -937,6 +1050,39 @@ watch(
     font-weight: 600;
     color: #475569;
   }
+}
+
+/* 失败原因（BL5：FAILED 候选版本进列表，原因随行可读） */
+.card-reason {
+  margin-top: 10px;
+  font-size: 12px;
+
+  .reason-label {
+    margin-right: 6px;
+    color: #94a3b8;
+  }
+
+  .reason-text {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    color: #ef4444;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+/* 失败候选详情卡 */
+.failure-reason {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #475569;
+  word-break: break-all;
+}
+
+.failure-desc {
+  margin-top: 12px;
 }
 
 /* 影响摘要 */

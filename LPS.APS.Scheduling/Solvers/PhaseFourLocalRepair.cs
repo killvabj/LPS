@@ -183,6 +183,9 @@ internal class PhaseFourLocalRepair
         // R08 §二.3：插入后邻接校验用的「后继 Task」索引（懒建，代价只在首次查询）。
         //   本路径会**原地替换** `scheduleResult.ScheduledTasks` 里的 Task ⇒ 排序键可能失效，替换处须 `Invalidate()`。
         var successorLookup = new SuccessorLookup(scheduleResult.ScheduledTasks);
+        // 2026-12-04（K06-3）：真实份额索引（TaskId → ATS），供必要数量阈值下界使用；缺失即回落并留痕。
+        var k06SharesByTask = BuildK06ShareIndex(scheduleResult, request);
+        var k06FloorFallbackReported = new HashSet<string>(StringComparer.Ordinal);
 
         // 1. 识别受ChangeSeed直接影响的任务和需求
         var affectedTasks = new HashSet<string>(); // FinalDraftId
@@ -949,6 +952,11 @@ internal class PhaseFourLocalRepair
                 continue;
             }
 
+            // ── K06-3（0号位 v2.16 §3；v2.21 §3.1-3）：共享供给逐父顺序台账改为**逐单元**求下界 ──
+            //   需求级不再用「全边剩余量」一次性卡死：父剩 40、可用 20、批策略允许 20 批时，
+            //   应由单元按实际批净量判断；只有该单元实际需要的量不足才局部未闭合。
+            //   （逐单元调用见下方 `foreach (repairUnits)`。）
+
             // P0-08：同 PI 自由份额不得排到连续份额之前（也不得与其时间重叠）。
             if (!demand.IsContinuation && !string.IsNullOrEmpty(demand.ProductionInstructionNo)
                 && continuityCompletionByPI.TryGetValue(demand.ProductionInstructionNo!, out var contEnd)
@@ -978,6 +986,24 @@ internal class PhaseFourLocalRepair
             foreach (var (unitBatchKey, unitDemand) in repairUnits)
             {
                 long swP4Try = SolverDiagnostics.HotspotStart();
+
+                // ── v2.21 §3.1-3：按**本单元实际批净量**求共享供给下界 ──
+                //   不足 ⇒ 本单元不修（不是整需求一刀切）；其后单元仍可各自试。
+                var unitFloor = dynamicMaterialFloor;
+                var unitReservations = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                var unitFloorStatus = TryApplyRequiredQuantityFloor(
+                    request, scheduleResult, result.RepairedTasks, demandKey, constraints,
+                    unitReservations, k06FloorFallbackReported, ref unitFloor,
+                    out var unitReservationDetails,
+                    attemptQty: unitDemand.NetOutputQty);
+                if (unitFloorStatus == PhaseTwoInitialScheduler.SharedSupplyFloorStatus.SupplyUnreached)
+                {
+                    continue;
+                }
+
+                // ── 2026-12-04（0号位 v2.14 §2 Q2/Q3）：**候选事务** ──
+                //   单元写集（占用/时间线/后继 Setup）全部记入事务；失败整体撤销，成功前先硬校验。
+                var unitTx = new K06RepairUnitTransaction();
                 var repairedTasks = TryResourceSwitch(
                     unitDemand,
                     unitBatchKey,
@@ -985,12 +1011,18 @@ internal class PhaseFourLocalRepair
                     resourceOccupancy,
                     successorLookup,   // R08 §二.3：插入后邻接重算要按资源二分找「后继 Task」（索引懒建，见 SuccessorLookup）
                     request,
-                    dynamicMaterialFloor,
-                    out var materialInsufficient);
+                    unitFloor,
+                    out var materialInsufficient,
+                    unitTx.Journal,
+                    unitTx: unitTx,
+                    k07Tasks: scheduleResult.ScheduledTasks.Concat(result.RepairedTasks).ToList());
                 SolverDiagnostics.HotspotEnd(swP4Try, SolverDiagnostics.Hotspot.Phase4TrySwitch);
 
                 if (repairedTasks.Count == 0)
                 {
+                    // 传了 journal ⇒ 撤回由调用方负责（`TryResourceSwitchOnGraph` 不再自撤）。
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+
                     // **不静默**（0号位 2026-10-26 P0 ③）：缺料 ⇒ 单独原因码，
                     //   与「无可用时间槽 / 无合格资源」分开，否则下游无法定位到底该找采购还是找工艺。
                     if (materialInsufficient && materialShortReported.Add(demandKey))
@@ -1000,8 +1032,54 @@ internal class PhaseFourLocalRepair
                     continue;
                 }
 
+                // ── 提交前硬校验（v2.14 实施门禁 (2)(3)）──
+                //   任一不过 ⇒ **一处不改**（撤销本单元写集），需求回落未排，不伪造成功。
+                var existingBeforeCommit = new List<FinalTaskDraft>(
+                    scheduleResult.ScheduledTasks.Count + result.RepairedTasks.Count);
+                existingBeforeCommit.AddRange(scheduleResult.ScheduledTasks);
+                existingBeforeCommit.AddRange(result.RepairedTasks);
+                if (!K06RepairUnitTransaction.ValidateBeforeCommit(
+                        repairedTasks,
+                        existingBeforeCommit,
+                        immovableTasks,
+                        resourceOccupancy,
+                        unitTx.Journal.AddedWindows,
+                        out var unitRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 提交前校验未通过，本单元整体撤销：{unitRefusal}"
+                    });
+                    continue;
+                }
+
+                // 0号位 v2.19 §3/§4：**锁定后继不得被 Setup 改写**（整体拒绝，不跳过）。
+                if (!K06RepairUnitTransaction.ValidateSuccessorRewrites(
+                        unitTx, immovableTasks, existingBeforeCommit, resourceOccupancy, out var successorRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 提交前校验未通过，本单元整体撤销：{successorRefusal}"
+                    });
+                    continue;
+                }
+
                 repairedBatchCount++;
                 result.RepairedTasks.AddRange(repairedTasks);
+
+                // v2.21 §3.1-3：本单元成功才提交其实际预留（失败单元已在上面 continue，不虚占）。
+                CommitSharedSupplyReservations(
+                    request, scheduleResult, result.RepairedTasks, constraints, demandKey, unitReservations,
+                    unitReservationDetails);
+
                 landedNet[demandKey] = landedNet.TryGetValue(demandKey, out var acc0) ? acc0 + unitDemand.NetOutputQty : unitDemand.NetOutputQty;
 
                 // ── 2026-10-28（跨物料越序真因）：修复出的 Task 必须回灌 `demandCompletion` ──
@@ -1078,6 +1156,9 @@ internal class PhaseFourLocalRepair
             {
                 result.StillUnscheduledKeys.Add(demandKey);
             }
+
+            // 台账预留已在每个成功单元内 `CommitSharedSupplyReservations` 逐条提交（v2.21 §3.1-3）；
+            // 失败单元不提交，需求级不再按全边剩余量二次记账。
         }
 
         return result;
@@ -1121,6 +1202,11 @@ internal class PhaseFourLocalRepair
 
         // R08 §二.3：插入后邻接校验用的「后继 Task」索引（懒建；本路径不替换已排 Task ⇒ 不会失效）。
         var successorLookup = new SuccessorLookup(scheduleResult.ScheduledTasks);
+        // 2026-12-04（v2.14 门禁 (2)）：提交前校验用的不可移动集合（与传播路径同源）。
+        var immovableTasks = IdentifyImmovableTasks(request, scheduleResult.ScheduledTasks);
+        // 2026-12-04（K06-3）：真实份额索引 + 回落留痕去重（与传播路径同口径）。
+        var k06SharesByTask = BuildK06ShareIndex(scheduleResult, request);
+        var k06FloorFallbackReported = new HashSet<string>(StringComparer.Ordinal);
 
         // 2026-10-20 二十四次定位：Phase4 5.5 s（ΣPhase 的 18.7%）此前**零埋点**，先切三块。纯观测。
         long swP4Prep = SolverDiagnostics.HotspotStart();
@@ -1196,6 +1282,8 @@ internal class PhaseFourLocalRepair
                 continue;
             }
 
+            // ── K06-3（v2.16 §3；v2.21 §3.1-3）：共享供给下界改为**逐单元**求 ──
+            //   需求级不再用全边剩余量卡死；每个修复单元按实际批净量判断（见下方单元循环）。
             // P0-08：同 PI 自由份额不得排到连续份额之前（也不得与其时间重叠）。
             if (!demand.IsContinuation && !string.IsNullOrEmpty(demand.ProductionInstructionNo)
                 && continuityCompletionByPI.TryGetValue(demand.ProductionInstructionNo!, out var contEnd)
@@ -1230,9 +1318,25 @@ internal class PhaseFourLocalRepair
             foreach (var (unitBatchKey, unitDemand) in repairUnits)
             {
                 long swP4Try = SolverDiagnostics.HotspotStart();
+                var unitDemandKey = demandKey ?? string.Empty;
+
+                // ── v2.21 §3.1-3：按**本单元实际批净量**求共享供给下界；不足只跳过本单元 ──
+                var unitFloor = dynamicMaterialFloor;
+                var unitReservations = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                var unitFloorStatus = TryApplyRequiredQuantityFloor(
+                    request, scheduleResult, result.RepairedTasks, unitDemandKey, constraints,
+                    unitReservations, k06FloorFallbackReported, ref unitFloor,
+                    out var unitReservationDetails,
+                    attemptQty: unitDemand.NetOutputQty);
+                if (unitFloorStatus == PhaseTwoInitialScheduler.SharedSupplyFloorStatus.SupplyUnreached)
+                {
+                    continue;
+                }
+
                 // 2026-11-27（0号位 v1.7 §C）：第一次尝试的写入由调用方持有日志 ⇒ 失败时**完整回滚**，
                 //   并把它的落点当作「已否决位置」传给重试（候选变更，见 avoidPlacements）。
-                var firstAttemptRollback = new RepairRollbackJournal();
+                // 2026-12-04（v2.14 §2 Q2/Q3）：日志升级为**单元事务**（含后继 Setup 写集与提交前校验）。
+                var unitTx = new K06RepairUnitTransaction();
                 var repairedTasks = TryResourceSwitch(
                     unitDemand,
                     unitBatchKey,
@@ -1240,9 +1344,11 @@ internal class PhaseFourLocalRepair
                     resourceOccupancy,
                     successorLookup,   // R08 §二.3：插入后邻接重算要按资源二分找「后继 Task」（索引懒建，见 SuccessorLookup）
                     request,
-                    dynamicMaterialFloor,
+                    unitFloor,
                     out var materialInsufficient,
-                    firstAttemptRollback);
+                    unitTx.Journal,
+                    unitTx: unitTx,
+                    k07Tasks: scheduleResult.ScheduledTasks.Concat(result.RepairedTasks).ToList());
                 SolverDiagnostics.HotspotEnd(swP4Try, SolverDiagnostics.Hotspot.Phase4TrySwitch);
 
                 // ── PV195 跨窗最后兜底（2026-10-29）──
@@ -1269,8 +1375,8 @@ internal class PhaseFourLocalRepair
                         //      否则重试会看见自己留下的幽灵块（r14493 修的就是这条，但只撤了一层）；
                         //   ② 候选变更：把第一次尝试的落点列为「已否决」，重试**不再落回同一劣质位置**；
                         //   ③ 已落定的合法批不受影响：只有在本次 0 Task 时才走这里。
-                        firstAttemptRollback.Rollback(resourceOccupancy, constraints.ProductTimeline);
-                        var avoidPlacements = firstAttemptRollback.AddedStarts;
+                        unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                        var avoidPlacements = unitTx.Journal.AddedStarts;
 
                         var previousAllowCrossWindow = constraints.AllowCrossWindowSlot;
                         constraints.AllowCrossWindowSlot = true;
@@ -1285,8 +1391,9 @@ internal class PhaseFourLocalRepair
                                 request,
                                 dynamicMaterialFloor,
                                 out materialInsufficient,
-                                rollbackJournal: null,
-                                avoidPlacements: avoidPlacements);
+                                unitTx.Journal,
+                                avoidPlacements,
+                                unitTx);
                         }
                         finally
                         {
@@ -1333,6 +1440,9 @@ internal class PhaseFourLocalRepair
 
                 if (repairedTasks.Count == 0)
                 {
+                    // 传了 journal ⇒ 撤回由调用方负责（两次尝试的残留一并撤净）。
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+
                     // **不静默**（0号位 2026-10-26 P0 ③）：缺料 ⇒ 单独原因码，
                     //   与「无可用时间槽 / 无合格资源」分开，否则下游无法定位到底该找采购还是找工艺。
                     if (materialInsufficient && materialShortReported.Add(demandKey))
@@ -1359,8 +1469,52 @@ internal class PhaseFourLocalRepair
                     continue;
                 }
 
+                // ── 提交前硬校验（v2.14 实施门禁 (2)(3)）：不过 ⇒ 本单元整体撤销 ──
+                var existingBeforeCommit = new List<FinalTaskDraft>(
+                    scheduleResult.ScheduledTasks.Count + result.RepairedTasks.Count);
+                existingBeforeCommit.AddRange(scheduleResult.ScheduledTasks);
+                existingBeforeCommit.AddRange(result.RepairedTasks);
+                if (!K06RepairUnitTransaction.ValidateBeforeCommit(
+                        repairedTasks,
+                        existingBeforeCommit,
+                        immovableTasks,
+                        resourceOccupancy,
+                        unitTx.Journal.AddedWindows,
+                        out var unitRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey ?? string.Empty,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 提交前校验未通过，本单元整体撤销：{unitRefusal}"
+                    });
+                    continue;
+                }
+
+                // 0号位 v2.19 §3/§4：**锁定后继不得被 Setup 改写**（整体拒绝，不跳过）。
+                if (!K06RepairUnitTransaction.ValidateSuccessorRewrites(
+                        unitTx, immovableTasks, existingBeforeCommit, resourceOccupancy, out var successorRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey ?? string.Empty,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 提交前校验未通过，本单元整体撤销：{successorRefusal}"
+                    });
+                    continue;
+                }
+
                 repairedBatchCount++;
                 result.RepairedTasks.AddRange(repairedTasks);
+
+                // v2.21 §3.1-3：本单元成功才提交其实际预留（失败单元不虚占整边份额）。
+                CommitSharedSupplyReservations(
+                    request, scheduleResult, result.RepairedTasks, constraints, unitDemandKey, unitReservations,
+                    unitReservationDetails);
 
                 // ── 2026-10-28（跨物料越序真因）：修复出的 Task 必须回灌 `demandCompletion` ──
                 //   原实现 `demandCompletion` 只在本方法开头由 `scheduleResult.ScheduledTasks` **建一次**、
@@ -1441,6 +1595,9 @@ internal class PhaseFourLocalRepair
             {
                 result.StillUnscheduledKeys.Add(demandKey);
             }
+
+            // 台账预留已在每个成功单元内 `CommitSharedSupplyReservations` 逐条提交（v2.21 §3.1-3）；
+            // 失败单元不提交，需求级不再按全边剩余量二次记账。
         }
 
         return result;
@@ -1516,6 +1673,62 @@ internal class PhaseFourLocalRepair
     /// P0-06修复：重建occupancy时也要加入ExternalDomain ResourceBlocks
     /// P1-05：internal static 供 Phase5 Gap Compaction 复用。
     /// </summary>
+    /// <summary>
+    /// **带产品身份的占用表**（0号位 v2.16 §K07）：窗口与
+    /// <see cref="BuildResourceOccupancy"/> 同口径（起点含 Setup、零时长窗不登记、含外域阻挡），
+    /// 另带 `MaterialId` / `TaskId`，供两侧 Setup 逐候选重评价。
+    /// <para>外域阻挡无产品身份 ⇒ `MaterialId = null`（该侧 Setup 不判定，不猜）。</para>
+    /// </summary>
+    internal static Dictionary<int, List<SlotOccupancyEntry>> BuildOccupancyEntries(
+        IReadOnlyList<FinalTaskDraft> tasks,
+        ConstraintContext constraints)
+    {
+        var map = new Dictionary<int, List<SlotOccupancyEntry>>();
+
+        List<SlotOccupancyEntry> Bucket(int resourceId)
+        {
+            if (!map.TryGetValue(resourceId, out var list))
+            {
+                map[resourceId] = list = new List<SlotOccupancyEntry>();
+            }
+            return list;
+        }
+
+        foreach (var task in tasks)
+        {
+            if (task?.ResourceId is not int rid) continue;
+            var start = task.PlannedStartTime.AddMinutes(-(double)task.SetupTime);
+            if (task.PlannedEndTime <= start) continue;   // 零时长窗不登记（同 BuildResourceOccupancy）
+
+            Bucket(rid).Add(new SlotOccupancyEntry
+            {
+                Window = new TimeWindow(start, task.PlannedEndTime),
+                MaterialId = task.MaterialId,
+                TaskId = task.FinalDraftId
+            });
+        }
+
+        foreach (var kvp in constraints.ResourceBlocks)
+        {
+            foreach (var block in kvp.Value)
+            {
+                Bucket(kvp.Key).Add(new SlotOccupancyEntry
+                {
+                    Window = new TimeWindow(block.StartTime, block.EndTime),
+                    MaterialId = null,
+                    TaskId = null
+                });
+            }
+        }
+
+        foreach (var list in map.Values)
+        {
+            list.Sort(static (x, y) => x.Window.Start.CompareTo(y.Window.Start));
+        }
+
+        return map;
+    }
+
     internal static Dictionary<int, List<TimeWindow>> BuildResourceOccupancy(
         List<FinalTaskDraft> tasks,
         ConstraintContext constraints)
@@ -1625,6 +1838,9 @@ internal class PhaseFourLocalRepair
         /// </summary>
         public HashSet<(int ResourceId, DateTime Start)> AddedStarts { get; } = new();
 
+        /// <summary>本日志登记过的占用窗（只读快照，供事务提交前校验把自己排除，避免自撞）。</summary>
+        internal IReadOnlyList<(int ResourceId, TimeWindow Window)> AddedWindows => _added;
+
         public void Placed(int resourceId, DateTime occEnd, int materialId) => _placed.Add((resourceId, occEnd, materialId));
 
         public void Rollback(Dictionary<int, List<TimeWindow>> occupancy, ResourceProductTimeline timeline)
@@ -1676,11 +1892,143 @@ internal class PhaseFourLocalRepair
     ///   Phase2 已成功落定的前序批**禁止**重新展开（否则同一批键产出第二套完整链 ⇒ 重复生产）。
     ///   未登记失败批（Phase2 未及形成该需求 / 单批回落 / 非批失败类未排）⇒ 回落既有口径，与升维前逐字一致。
     /// </summary>
+    /// <summary>
+    /// 测试钩子：直接跑 <see cref="ExpandRepairUnits"/>（**逐字同一份实现**），
+    /// 供「已落定批不得再展开」的守卫语义单测使用 —— 与 `CheckTaskDependenciesForTest` 同一纪律。
+    /// </summary>
+    internal static IReadOnlyList<(string BatchKey, LogicalProductionDemand Demand)> ExpandRepairUnitsForTest(
+        LogicalProductionDemand demand,
+        InitialScheduleResult scheduleResult,
+        ConstraintContext constraints)
+        => ExpandRepairUnits(demand, scheduleResult, constraints);
+
+    /// <summary>
+    /// 0号位 v2.23 §3.3：某执行批的**真实剩余量**与「是否已完整落定」。
+    ///
+    /// <para>完整性判据（优先用路由图）：该批**每一道必要工序**都已排产，且各道的最小完成量 ≥ 批净量。
+    /// 多 OP 不能直接 `Σ Task.Quantity` —— 同一批数量会在每道工序各出现一次，求和必然重复计数。</para>
+    ///
+    /// <para>路由图不可解析时退回「按 (Stage, OperationCode) 分组取各组最大量、再取各组最小」：
+    /// 比旧的「有任一 Task 即算落定」严格（能识别同一工序量不足），但仍无法识别「整道工序缺失」——
+    /// 此时**宁可把该批当未落定送进修复入口**，也不把未完成当完成。</para>
+    /// </summary>
+    private static (bool Complete, decimal Remaining) BatchRemainingQty(
+        LogicalProductionDemand demand,
+        ConstraintContext constraints,
+        string batchKey,
+        decimal plannedQty,
+        IReadOnlyList<FinalTaskDraft> batchTasks)
+    {
+        if (plannedQty <= 0m) return (true, 0m);
+        if (batchTasks.Count == 0) return (false, plannedQty);
+
+        decimal landed;
+        var requiredOps = ResolveRequiredOperations(demand, constraints, batchKey);
+        if (requiredOps is { Count: > 0 })
+        {
+            landed = decimal.MaxValue;
+            foreach (var (stage, op) in requiredOps)
+            {
+                var maxForOp = 0m;
+                foreach (var t in batchTasks)
+                {
+                    if (t is null) continue;
+                    if (!string.Equals(t.OperationCode, op, StringComparison.Ordinal)) continue;
+                    if (stage is not null && !string.Equals(t.StageCode, stage, StringComparison.Ordinal)) continue;
+                    if (t.Quantity > maxForOp) maxForOp = t.Quantity;
+                }
+                if (maxForOp < landed) landed = maxForOp;
+            }
+            if (landed == decimal.MaxValue) landed = 0m;
+        }
+        else
+        {
+            var maxByOp = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            foreach (var t in batchTasks)
+            {
+                if (t is null) continue;
+                var key = (t.StageCode ?? string.Empty) + "|" + (t.OperationCode ?? string.Empty);
+                var current = maxByOp.TryGetValue(key, out var v) ? v : 0m;
+                if (t.Quantity > current) maxByOp[key] = t.Quantity;
+                else if (!maxByOp.ContainsKey(key)) maxByOp[key] = current;
+            }
+            landed = 0m;
+            var first = true;
+            foreach (var v in maxByOp.Values)
+            {
+                if (first || v < landed) landed = v;
+                first = false;
+            }
+        }
+
+        var remaining = plannedQty - landed;
+        if (remaining <= 0.0001m) return (true, 0m);
+        return (false, remaining);
+    }
+
+    /// <summary>
+    /// 解析某批的**必要工序集**：优先本批已选路径，其次需求已选路径，最后需求自述路径；
+    /// 路由图缺失 / 路径不可解析 ⇒ 返回 <c>null</c>（调用方走保守回落）。
+    /// </summary>
+    private static List<(string? Stage, string Op)>? ResolveRequiredOperations(
+        LogicalProductionDemand demand,
+        ConstraintContext constraints,
+        string batchKey)
+    {
+        if (!constraints.RoutingGraphs.TryGetValue(demand.MaterialId, out var byPath) || byPath.Count == 0)
+        {
+            return null;
+        }
+
+        RoutePathKey? path = null;
+        if (!string.IsNullOrEmpty(batchKey)
+            && constraints.ChosenBatchRoutePaths.TryGetValue(batchKey, out var batchPath))
+        {
+            path = batchPath;
+        }
+        else if (!string.IsNullOrEmpty(demand.LogicalDemandKey)
+                 && constraints.ChosenRoutePaths.TryGetValue(demand.LogicalDemandKey, out var demandPath))
+        {
+            path = demandPath;
+        }
+        else if (!string.IsNullOrEmpty(demand.RouteCode) && demand.PathId is int pathId)
+        {
+            path = RoutePathKey.Of(demand.RouteCode!, pathId);
+        }
+
+        if (path is null || !byPath.TryGetValue(path.Value, out var graph) || graph is null)
+        {
+            return null;
+        }
+
+        var result = new List<(string? Stage, string Op)>();
+        foreach (var node in graph.Operations.Values)
+        {
+            if (node is null || string.IsNullOrEmpty(node.OperationCode)) continue;
+            result.Add((node.StageCode, node.OperationCode));
+        }
+        return result;
+    }
+
     private static IReadOnlyList<(string BatchKey, LogicalProductionDemand Demand)> ExpandRepairUnits(
         LogicalProductionDemand demand,
         InitialScheduleResult scheduleResult,
         ConstraintContext constraints)
     {
+        // 0号位 v2.23 §3.3：**按需求局部索引**本需求的 Task，不做全域 `ScheduledTasks` 扫描。
+        var tasksByBatch = new Dictionary<string, List<FinalTaskDraft>>(StringComparer.Ordinal);
+        foreach (var t in scheduleResult.ScheduledTasks)
+        {
+            if (t is null) continue;
+            if (!string.Equals(t.SourceDraftId, demand.LogicalDemandKey, StringComparison.Ordinal)) continue;
+            if (string.IsNullOrEmpty(t.ExecutionBatchDraftKey)) continue;
+            if (!tasksByBatch.TryGetValue(t.ExecutionBatchDraftKey!, out var list))
+            {
+                tasksByBatch[t.ExecutionBatchDraftKey!] = list = new List<FinalTaskDraft>();
+            }
+            list.Add(t);
+        }
+
         // P0-03：优先按「未落定执行批」展开 —— 已成功批**不在此表**，因此不会被重复修复。
         var unsettled = scheduleResult.FailedExecutionBatches
             .Where(f => string.Equals(f.LogicalDemandKey, demand.LogicalDemandKey, StringComparison.Ordinal))
@@ -1689,34 +2037,72 @@ internal class PhaseFourLocalRepair
 
         if (unsettled.Count > 0)
         {
-            return unsettled
-                .Select(f => (f.ExecutionBatchDraftKey,
-                    PhaseTwoInitialScheduler.CloneDemandWithBatchQty(
-                        demand, f.BatchQty, f.BatchPlannedProcessQty)))
-                .ToList();
+            // 0号位 v2.23 §3.3「需核与已落定交集如何裁决」：登记为失败、但**已被证明完整落定**的批
+            //   不再生成修复单元（完整落定优先于失败登记）；部分落定的按**真实剩余量**修，不整批重来。
+            var units = new List<(string BatchKey, LogicalProductionDemand Demand)>();
+            foreach (var f in unsettled)
+            {
+                var tasks = tasksByBatch.TryGetValue(f.ExecutionBatchDraftKey, out var list)
+                    ? (IReadOnlyList<FinalTaskDraft>)list
+                    : Array.Empty<FinalTaskDraft>();
+                var (complete, remaining) = BatchRemainingQty(
+                    demand, constraints, f.ExecutionBatchDraftKey, f.BatchQty, tasks);
+                if (complete || remaining <= 0m) continue;
+
+                var process = f.BatchQty > 0m ? f.BatchPlannedProcessQty * remaining / f.BatchQty : f.BatchPlannedProcessQty;
+                units.Add((f.ExecutionBatchDraftKey,
+                    PhaseTwoInitialScheduler.CloneDemandWithBatchQty(demand, remaining, process)));
+            }
+
+            if (units.Count > 0) return units;
         }
 
         if (constraints.ExecutionBatchPlans.TryGetValue(demand.LogicalDemandKey, out var plans) && plans.Count > 0)
         {
-            if (plans.Count == 1)
+            // ── 0号位 v2.22 §3.2 / v2.23 §3.3：**已完整落定批不得再展开，部分落定只修剩余量** ──
+            //   旧判据是「任一 ScheduledTask 带该批键 ⇒ 整批算落定」，既不证明该批所有必要工序
+            //   都已排产，也不能处理「只落了一部分」。现按每批的真实完成量计算剩余量：
+            //   完整 ⇒ 跳过；部分 ⇒ 只修 `批净量 − 已完成量`；未落定 ⇒ 修整批（零回归）。
+            var pendingPlans = new List<(string BatchKey, decimal Net, decimal Process)>();
+            foreach (var plan in plans)
+            {
+                var tasks = tasksByBatch.TryGetValue(plan.BatchKey, out var list)
+                    ? (IReadOnlyList<FinalTaskDraft>)list
+                    : Array.Empty<FinalTaskDraft>();
+                var (complete, remaining) = BatchRemainingQty(
+                    demand, constraints, plan.BatchKey, plan.NetOutputQty, tasks);
+                if (complete || remaining <= 0m) continue;
+
+                var process = plan.NetOutputQty > 0m
+                    ? plan.PlannedProcessQty * remaining / plan.NetOutputQty
+                    : plan.PlannedProcessQty;
+                pendingPlans.Add((plan.BatchKey, remaining, process));
+            }
+
+            if (pendingPlans.Count == 0)
+            {
+                return Array.Empty<(string BatchKey, LogicalProductionDemand Demand)>();
+            }
+
+            if (pendingPlans.Count == 1)
             {
                 // 单批：数量与需求一致时用原实例（零回归）。
                 // ── 0号位 v1.7 Q4 / N-05（2026-11-19）：被 PI/Stage 合法上限**截断**过的需求，
                 //    批方案数量 < 原需求净量 ⇒ 必须按**截断后的批数量**修复，否则一次局部修复就突破法定上限。
-                var singlePlan = plans[0];
+                var singlePlan = pendingPlans[0];
                 return new[]
                 {
                     (singlePlan.BatchKey,
-                     singlePlan.NetOutputQty == demand.NetOutputQty
+                     singlePlan.Net == demand.NetOutputQty
                          ? demand
                          : PhaseTwoInitialScheduler.CloneDemandWithBatchQty(
-                             demand, singlePlan.NetOutputQty, singlePlan.PlannedProcessQty))
+                             demand, singlePlan.Net, singlePlan.Process))
                 };
             }
 
-            return plans
+            return pendingPlans
                 .Select(p => (p.BatchKey,
-                    PhaseTwoInitialScheduler.CloneDemandWithBatchQty(demand, p.NetOutputQty, p.PlannedProcessQty)))
+                    PhaseTwoInitialScheduler.CloneDemandWithBatchQty(demand, p.Net, p.Process)))
                 .ToList();
         }
 
@@ -1838,6 +2224,160 @@ internal class PhaseFourLocalRepair
     }
 
     /// <summary>
+    /// **K07 受控启用：跨资源比较既有合法候选**（0号位 v2.16 §K07「既有合法候选跨资源比较
+    /// 及四层目标不能以 K01/K03 待批为由不做」）。
+    ///
+    /// <para>只读：不写占用、不写产品时间线、不产 Task、不改任何共享状态。
+    /// 判据与 P2 同序（P2 是「按优先层全量比较」的既有实现）：</para>
+    /// <list type="number">
+    ///   <item>按期 &gt; 不按期（`EffectiveDueJudgementBound`，G3 裁决）；</item>
+    ///   <item>同为按期：显式偏好/锚点 &gt; 普通；再按 Eligibility Priority 层（小者优先）；再按候选完成更早；</item>
+    ///   <item>都不按期：完成更早优先；同刻再按显式偏好、Priority 层；</item>
+    ///   <item>完全相同 ⇒ 保留偏好序靠前者（`eligibleResources` 已由 `OrderResourcesByPreference` 排过）。</item>
+    /// </list>
+    ///
+    /// <para>找不到任何合法候选 ⇒ <c>null</c>（调用方照旧走「本工序排不下」的既有分支）。</para>
+    /// </summary>
+    private (int ResourceId, int Rank)? SelectAdapterResourceCandidate(
+        LogicalProductionDemand demand,
+        OperationNode operation,
+        List<int> eligibleResources,
+        DateTime earliestStart,
+        ConstraintContext constraints,
+        IReadOnlyList<FinalTaskDraft> k07Tasks,
+        List<FinalTaskDraft> tasks,
+        HashSet<(int ResourceId, DateTime Start)>? avoidPlacements)
+    {
+        var entries = BuildOccupancyEntries(k07Tasks.Concat(tasks).ToList(), constraints);
+        var dueBound = constraints.EffectiveDueJudgementBound(demand);
+
+        var eligibilityKey = new EligibilityLookupKey(
+            demand.MaterialId, operation.ProductionDepartmentId, operation.RouteCode,
+            operation.PathId, operation.OperationCode);
+        constraints.OperationResourcePriorities.TryGetValue(eligibilityKey, out var resourcePriorities);
+        int TierOf(int id)
+            => resourcePriorities is not null && resourcePriorities.TryGetValue(id, out var p)
+                ? p
+                : int.MaxValue;
+
+        // 显式偏好/锚点：与 P2 同一口径（含 Continuation 的身份收窄）。
+        var preferenceApplies = !demand.IsContinuation
+            || (string.Equals(operation.OperationCode, demand.StartOperationCode, StringComparison.Ordinal)
+                && (string.IsNullOrEmpty(demand.StartStageCode)
+                    || string.Equals(operation.StageCode, demand.StartStageCode, StringComparison.Ordinal)));
+
+        int? preferred = null;
+        if (preferenceApplies)
+        {
+            if (!string.IsNullOrEmpty(demand.PreferredResourceCode)
+                && constraints.ResourceIdsByCode.TryGetValue(demand.PreferredResourceCode!, out var byCode))
+            {
+                preferred = byCode;
+            }
+            preferred ??= demand.PreferredResourceId;
+        }
+
+        var anchorCounts = constraints.BottleneckAnchorResourceId is int anchorId
+            && (constraints.BottleneckMode == DynamicBottleneckMode.ForceAnchor
+                || (constraints.BottleneckMode == DynamicBottleneckMode.PreferAnchor
+                    && constraints.ResourcesWithStaticLoad.Contains(anchorId)));
+
+        bool IsExplicit(int id)
+            => (preferenceApplies && (id == preferred || id == demand.FallbackResourceId))
+               || (anchorCounts && id == constraints.BottleneckAnchorResourceId);
+
+        var candidates = new List<(DateTime End, bool OnTime, bool Explicit, int Tier)>();
+        var candidateResourceIds = new List<int>();
+        var candidateRanks = new List<int>();
+
+        for (var ri = 0; ri < eligibleResources.Count; ri++)
+        {
+            var resourceId = eligibleResources[ri];
+
+            var capacityFactor = GetCapacityFactor(demand.MaterialId, operation, resourceId, constraints);
+            if (capacityFactor is null || capacityFactor <= 0) continue;
+
+            var adjustedDuration = operation.StandardDuration * demand.PlannedProcessQty / capacityFactor.Value;
+            var processDuration = TimeSpan.FromMinutes((double)adjustedDuration);
+
+            var resourceEntries = entries.TryGetValue(resourceId, out var re)
+                ? re
+                : new List<SlotOccupancyEntry>();
+
+            var found = SetupOptimizer.FindSlotWithAdapter(
+                earliestStart, processDuration, resourceId,
+                operation.OperationCode, operation.ProductionDepartmentId, operation.StageCode,
+                demand.MaterialId, constraints, resourceEntries);
+
+            if (!found.HasValue) continue;
+
+            if (avoidPlacements is not null
+                && avoidPlacements.Contains((resourceId, found.Value.Slot.Start)))
+            {
+                continue;
+            }
+
+            var end = found.Value.Slot.End;
+            var onTime = dueBound == DateTime.MaxValue || end <= dueBound;
+
+            candidates.Add((end, onTime, IsExplicit(resourceId), TierOf(resourceId)));
+            candidateResourceIds.Add(resourceId);
+            candidateRanks.Add(ri);
+        }
+
+        var winner = PickPreferredCandidateIndex(candidates);
+        return winner < 0 ? null : (candidateResourceIds[winner], candidateRanks[winner]);
+    }
+
+    /// <summary>
+    /// **四层择优（纯函数）**：返回胜者下标；空集 ⇒ -1。
+    ///
+    /// <para>次序（与 P2 既有实现同序，0号位 G3 裁决「按期最优先」）：</para>
+    /// <list type="number">
+    ///   <item>按期 &gt; 不按期；</item>
+    ///   <item>同为按期：显式偏好/锚点 &gt; 普通 → Priority 层（小者优先）→ 完成更早；</item>
+    ///   <item>都不按期：完成更早 → 显式偏好/锚点 → Priority 层；</item>
+    ///   <item>完全相同 ⇒ 保留原序靠前者（调用方传入的顺序 = 偏好顺序）。</item>
+    /// </list>
+    ///
+    /// <para>抽成纯函数只为可直测（四层次序的正反例不依赖资源占用/日历夹具）。</para>
+    /// </summary>
+    internal static int PickPreferredCandidateIndex(
+        IReadOnlyList<(DateTime End, bool OnTime, bool Explicit, int Tier)> candidates)
+    {
+        if (candidates.Count == 0) return -1;
+
+        var best = 0;
+        for (var i = 1; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
+            var b = candidates[best];
+
+            bool take;
+            if (c.OnTime != b.OnTime)
+            {
+                take = c.OnTime;
+            }
+            else if (c.OnTime)
+            {
+                if (c.Explicit != b.Explicit) take = c.Explicit;
+                else if (c.Tier != b.Tier) take = c.Tier < b.Tier;
+                else take = c.End < b.End;
+            }
+            else
+            {
+                if (c.End != b.End) take = c.End < b.End;
+                else if (c.Explicit != b.Explicit) take = c.Explicit;
+                else take = c.Tier < b.Tier;
+            }
+
+            if (take) best = i;
+        }
+
+        return best;
+    }
+
+    /// <summary>
     /// P0-03 批级修复入口：**先取图，再修**。
     ///
     /// 2026-11-20（本号位）：新增「失败批候选路径重试」—— 取不到图时，若本批 Phase2 已登记过
@@ -1855,7 +2395,9 @@ internal class PhaseFourLocalRepair
         DateTime dynamicMaterialFloor,
         out bool materialInsufficient,
         RepairRollbackJournal? rollbackJournal = null,
-        HashSet<(int ResourceId, DateTime Start)>? avoidPlacements = null)
+        HashSet<(int ResourceId, DateTime Start)>? avoidPlacements = null,
+        K06RepairUnitTransaction? unitTx = null,
+        IReadOnlyList<FinalTaskDraft>? k07Tasks = null)
     {
         // 供给不足**不得静默**（0号位 2026-10-26 四份整改单 P0 ③「Phase4／5 供给不足补原因码」）：
         //   缺料时本方法返回空表，旧实现的调用方只看到「没修出 Task」⇒ 分不清是**缺料**、
@@ -1871,7 +2413,7 @@ internal class PhaseFourLocalRepair
             return TryResourceSwitchOnGraph(
                 demand, batchDraftKey, routingGraph, constraints, resourceOccupancy,
                 successorLookup, request, dynamicMaterialFloor, out materialInsufficient,
-                rollbackJournal, avoidPlacements);
+                rollbackJournal, avoidPlacements, unitTx, k07Tasks);
         }
 
         // ── 2026-11-20 失败批候选路径重试（见方法注释）──
@@ -1892,7 +2434,7 @@ internal class PhaseFourLocalRepair
                 var attemptedTasks = TryResourceSwitchOnGraph(
                     demand, batchDraftKey, attemptedGraph, constraints, resourceOccupancy,
                     successorLookup, request, dynamicMaterialFloor, out var attemptedMaterialInsufficient,
-                    rollback);
+                    rollback, unitTx: unitTx, k07Tasks: k07Tasks);
 
                 // 缺料是**路径无关**的业务结论（同一物料的供给总量）⇒ 任一路径判缺料即如实回传。
                 if (attemptedMaterialInsufficient) materialInsufficient = true;
@@ -1928,7 +2470,9 @@ internal class PhaseFourLocalRepair
         DateTime dynamicMaterialFloor,
         out bool materialInsufficient,
         RepairRollbackJournal? rollback = null,
-        HashSet<(int ResourceId, DateTime Start)>? avoidPlacements = null)
+        HashSet<(int ResourceId, DateTime Start)>? avoidPlacements = null,
+        K06RepairUnitTransaction? unitTx = null,
+        IReadOnlyList<FinalTaskDraft>? k07Tasks = null)
     {
         materialInsufficient = false;
 
@@ -2041,10 +2585,32 @@ internal class PhaseFourLocalRepair
             //   撞 0号位「排不下红线」），只在「靠 TopN 之外的资源才落下」时留一条 Warning，
             //   作为「TopN 配小了」的判别证据。TopN ≤ 0 视为未配置 ⇒ 不设窗口、不留痕。
             int resourceTopN = request.StrategySnapshot.CandidateGuardrail.ResourceTopN;
+
+            // ── 0号位 v2.16 §K07：非 Off ⇒「既有合法候选**跨资源比较**」──
+            //   现状（Off）是**首个可容纳即胜出**；受控启用时，先只读地把多台合格资源的合法候选
+            //   按**既有四层口径**比较出胜者（按期 → 显式偏好/锚点 → Priority 层 → 完成更早；
+            //   同刻保留偏好序靠前者），再让下面的提交循环**只对胜者落地**。
+            //   ⚠ 提交块（占用/时间线/后继 Setup 重算/回滚登记）逐字未动 ⇒ 失败撤回语义不变。
+            //   ⚠ 不改 Off 行为：Off 时 `adapterWinner` 恒 null，循环与改前逐字相同。
+            (int ResourceId, int Rank)? adapterWinner = null;
+            if (constraints.K07AdapterMode != K07AdapterMode.Off && k07Tasks is not null)
+            {
+                adapterWinner = SelectAdapterResourceCandidate(
+                    demand, operation, eligibleResources, earliestStart,
+                    constraints, k07Tasks, tasks, avoidPlacements);
+            }
+
             for (int ri = 0; ri < eligibleResources.Count; ri++)
             {
                 var resourceId = eligibleResources[ri];
                 bool beyondResourceTopN = resourceTopN > 0 && ri >= resourceTopN;
+
+                // K07 非 Off：比较已在预选里完成 ⇒ 只对胜者落地（其余资源不再重复找槽）。
+                if (adapterWinner is { } adapterWin && resourceId != adapterWin.ResourceId)
+                {
+                    continue;
+                }
+
 
                 // P0-04修复：Duration = StandardDuration × PlannedProcessQty ÷ CapacityFactor
                 // 第4轮Setup修复：加上SetupTime占用资源时间轴
@@ -2069,13 +2635,30 @@ internal class PhaseFourLocalRepair
 
                 // item1 接线（阶段二）：Setup = 规则查找「当前工序+当前设备+前产品→当前产品」（v1.2 §2/§5），
                 // 不再读 RoutingOperation.SetupTime（§1.2/§20.3 废止）；§12 候选评价即含 Setup。
-                var found = SetupOptimizer.FindSlotWithDynamicSetup(
-                    earliestStart, processDuration, resourceId,
-                    operation.OperationCode, operation.ProductionDepartmentId, operation.StageCode, demand.MaterialId,
-                    constraints.ProductTimeline, constraints.SetupExactRules, constraints.SetupDefaultRules,
-                    // R08 §二.3：候选槽先过「插入后邻接校验」—— 会顶到同资源后继的槽直接不合法（不再事后补救）
-                    (f, total) => FindSlotAvoidingSuccessorSetup(
-                        f, total, resourceId, demand.MaterialId, constraints, resourceOccupancy, successorLookup, request.PlanningEnd));
+                // ── 0号位 v2.16 §K07：非 Off ⇒ 改用统一原语一次性找槽（两侧 Setup 逐候选、带产品身份）──
+                (TimeWindow Slot, decimal SetupMinutes, SetupOptimizer.SetupResolution Resolution)? found;
+                if (constraints.K07AdapterMode != K07AdapterMode.Off && k07Tasks is not null)
+                {
+                    var entries = BuildOccupancyEntries(k07Tasks.Concat(tasks).ToList(), constraints);
+                    var resourceEntries = entries.TryGetValue(resourceId, out var re)
+                        ? re
+                        : new List<SlotOccupancyEntry>();
+
+                    found = SetupOptimizer.FindSlotWithAdapter(
+                        earliestStart, processDuration, resourceId,
+                        operation.OperationCode, operation.ProductionDepartmentId, operation.StageCode,
+                        demand.MaterialId, constraints, resourceEntries);
+                }
+                else
+                {
+                    found = SetupOptimizer.FindSlotWithDynamicSetup(
+                        earliestStart, processDuration, resourceId,
+                        operation.OperationCode, operation.ProductionDepartmentId, operation.StageCode, demand.MaterialId,
+                        constraints.ProductTimeline, constraints.SetupExactRules, constraints.SetupDefaultRules,
+                        // R08 §二.3：候选槽先过「插入后邻接校验」—— 会顶到同资源后继的槽直接不合法（不再事后补救）
+                        (f, total) => FindSlotAvoidingSuccessorSetup(
+                            f, total, resourceId, demand.MaterialId, constraints, resourceOccupancy, successorLookup, request.PlanningEnd));
+                }
 
                 // ── 2026-11-27（0号位 v1.7 §C）：失败重试不得总选同一劣质位置 ──
                 //   上一次尝试在本资源落下的占用起点若已被列为「已否决」，就当没找到槽 ⇒
@@ -2229,7 +2812,13 @@ internal class PhaseFourLocalRepair
                             var setupDuration = TimeSpan.FromMinutes((double)splitTask.SetupTime);
                             var resourceStart = splitTask.PlannedStartTime - setupDuration;
                             var splitWindow = new TimeWindow(resourceStart, splitTask.PlannedEndTime);
-                            resourceOccupancy[ridSplit].Add(splitWindow);
+                            // ── 2026-12-04（0号位 v2.14 §2 Q3）：**统一有序插入** ──
+                            //   旧写法 `List.Add` 是尾插；拆出多件时若中间件先落、后续件更早，
+                            //   占用表会脱离「按 Start 升序」不变式（本文件 `AddOccupancyWindowSorted`
+                            //   与 Phase2 `AddOccupancyWindow` 的二分插入都以该不变式为前提）。
+                            //   读侧 `FindForwardSlot` / `CrossWindowSlotLocator` 各有自检重排兜底，
+                            //   故此前不是可复现缺陷；此处改为**写侧守恒**，不再依赖读侧补救。
+                            AddOccupancyWindowSorted(resourceOccupancy, ridSplit, splitWindow);
                             // item1 接线（阶段二）：拆分件逐个登记产品时间线（首件前产品=时间线邻接，后续件=前件同产品）
                             constraints.ProductTimeline.Place(ridSplit, splitTask.PlannedEndTime, splitTask.MaterialId);
                             unitRollback.AddedOccupancy(ridSplit, splitWindow);
@@ -2293,7 +2882,8 @@ internal class PhaseFourLocalRepair
         }
 
         // R08 §二.3：整只修复单元落定后才给邻居落值（单元失败 ⇒ 邻居旧对象原样保留）
-        ApplySuccessorSetupRewrites(successorSetupRewrites, successorLookup, resourceOccupancy);
+        // 2026-12-04（v2.14 §2 Q3）：改写同时登记到事务，供提交前失败时精确恢复。
+        ApplySuccessorSetupRewrites(successorSetupRewrites, successorLookup, resourceOccupancy, unitTx);
 
         if (CrossWindowSlotLocator.ActiveProbe is { } probeOk)
         {
@@ -2337,6 +2927,299 @@ internal class PhaseFourLocalRepair
     /// 任一子件未成功排程（缺料）时 childUnavailable=true，调用方应保持该需求 Unscheduled。
     /// P1-05：internal static 供 Phase5 Gap Compaction 复用。
     /// </summary>
+    /// <summary>
+    /// 2026-12-04（K06-3）：TaskId → 该 Task 的真实份额（ATS）。空表表示本 Run 无份额证据。
+    /// </summary>
+    private static Dictionary<string, List<AllocationTaskShare>> BuildK06ShareIndex(
+        InitialScheduleResult scheduleResult,
+        DomainSolveRequest request)
+    {
+        var shares = FiniteCapacitySolver.BuildK06Shares(scheduleResult, request);
+        if (shares.Count == 0) return new Dictionary<string, List<AllocationTaskShare>>(StringComparer.Ordinal);
+
+        var map = new Dictionary<string, List<AllocationTaskShare>>(StringComparer.Ordinal);
+        foreach (var share in shares)
+        {
+            if (string.IsNullOrEmpty(share.FinalDraftId)) continue;
+            if (!map.TryGetValue(share.FinalDraftId, out var list))
+            {
+                map[share.FinalDraftId] = list = new List<AllocationTaskShare>();
+            }
+            list.Add(share);
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// **K06-3 必要数量阈值下界**（0号位 v2.14 §3）：
+    /// 父件下界 = max(既有时间下界, max_e(τ_e + lag_e))。
+    ///
+    /// <para>只在「真实边 + 真实份额」都可用时抬高下界；缺边、同父同子多边、无份额证据、
+    /// 累计不足 ⇒ **回落原下界**并留一条 `K06_REQUIRED_QTY_FALLBACK`，不猜、不用近似冒充。</para>
+    /// </summary>
+    internal static PhaseTwoInitialScheduler.SharedSupplyFloorStatus TryApplyRequiredQuantityFloor(
+        DomainSolveRequest request,
+        InitialScheduleResult scheduleResult,
+        List<FinalTaskDraft> repairedSoFar,
+        string demandKey,
+        ConstraintContext constraints,
+        Dictionary<string, decimal> pendingReservations,
+        HashSet<string> fallbackReported,
+        ref DateTime floor,
+        decimal attemptQty = 0m)
+        => TryApplyRequiredQuantityFloorCore(
+            request, scheduleResult, repairedSoFar, demandKey, constraints,
+            pendingReservations, fallbackReported, ref floor, out _, attemptQty);
+
+    /// <summary>
+    /// 同上，并带出**检查时选中的逐来源份额**（0号位 v2.23 §2.1）。
+    /// </summary>
+    internal static PhaseTwoInitialScheduler.SharedSupplyFloorStatus TryApplyRequiredQuantityFloor(
+        DomainSolveRequest request,
+        InitialScheduleResult scheduleResult,
+        List<FinalTaskDraft> repairedSoFar,
+        string demandKey,
+        ConstraintContext constraints,
+        Dictionary<string, decimal> pendingReservations,
+        HashSet<string> fallbackReported,
+        ref DateTime floor,
+        out Dictionary<(string ChildKey, string SourceId), decimal> reservationDetails,
+        decimal attemptQty = 0m)
+        => TryApplyRequiredQuantityFloorCore(
+            request, scheduleResult, repairedSoFar, demandKey, constraints,
+            pendingReservations, fallbackReported, ref floor, out reservationDetails, attemptQty);
+
+    private static PhaseTwoInitialScheduler.SharedSupplyFloorStatus TryApplyRequiredQuantityFloorCore(
+        DomainSolveRequest request,
+        InitialScheduleResult scheduleResult,
+        List<FinalTaskDraft> repairedSoFar,
+        string demandKey,
+        ConstraintContext constraints,
+        Dictionary<string, decimal> pendingReservations,
+        HashSet<string> fallbackReported,
+        ref DateTime floor,
+        out Dictionary<(string ChildKey, string SourceId), decimal> reservationDetails,
+        decimal attemptQty = 0m)
+    {
+        reservationDetails = new Dictionary<(string ChildKey, string SourceId), decimal>();
+        var edges = new List<(string ChildKey, decimal RequiredQty, decimal LagMinutes)>();
+        foreach (var kv in constraints.CrossMaterialEdges)
+        {
+            if (!string.Equals(kv.Key.Parent, demandKey, StringComparison.Ordinal)) continue;
+
+            if (constraints.CrossMaterialEdgeAmbiguous.Contains(kv.Key) || kv.Value.Count != 1)
+            {
+                ReportRequiredQuantityFallback(constraints, demandKey, fallbackReported,
+                    $"K06_EDGE_MULTI_UNRESOLVED({kv.Key.Child})");
+                return PhaseTwoInitialScheduler.SharedSupplyFloorStatus.OrderUnresolved;
+            }
+
+            var edge = kv.Value[0];
+            if (edge.RequiredQty <= 0m) continue;
+            edges.Add((edge.ChildKey, edge.RequiredQty, edge.LagMinutes));
+        }
+        if (edges.Count == 0) return PhaseTwoInitialScheduler.SharedSupplyFloorStatus.Ok;
+
+        var combinedTasks = scheduleResult.ScheduledTasks.Concat(repairedSoFar).ToList();
+
+        // 前缀按**父件业务顺序**（DemandSequence），不按「谁先落定」——否则后序父件先落定
+        // 就成了事实上的业务优先级（0号位 v2.16/v2.17「逐父顺序不得新造业务优先级」）。
+        var businessPrefixes = SharedSupplyLedger.TryComputeBusinessPrefixes(
+            request, constraints, demandKey, edges.Select(e => e.ChildKey).ToArray());
+
+        // 0号位 v2.20 §3.1：本父件在各子件上的已提交量（总量守恒闸；时间前缀仍按业务顺序）。
+        var ownCommittedByChild = edges.ToDictionary(
+            e => e.ChildKey,
+            e => constraints.SharedSupplyCommittedByEdge.TryGetValue((demandKey, e.ChildKey), out var committed) ? committed : 0m,
+            StringComparer.Ordinal);
+
+        // 0号位 v2.21 §3.1-3：逐单元按**实际候选批**折算本次必要量（父批净量占需求净量的比例，
+        //   线性 BOM 口径），而不是把全边剩余量一概当作本次批需求；`attemptQty=0` 保持原全量口径（P2）。
+        Dictionary<string, decimal>? requestedQtyByChild = null;
+        if (attemptQty > 0m)
+        {
+            var parentNet = request.LogicalProductionDemands
+                .FirstOrDefault(d => string.Equals(d?.LogicalDemandKey, demandKey, StringComparison.Ordinal))?.NetOutputQty ?? 0m;
+            requestedQtyByChild = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            foreach (var e in edges)
+            {
+                var own = ownCommittedByChild.TryGetValue(e.ChildKey, out var ownQty) ? ownQty : 0m;
+                var remaining = Math.Max(0m, e.RequiredQty - own);
+                var need = parentNet > 0m
+                    ? e.RequiredQty * attemptQty / parentNet
+                    : Math.Min(remaining, attemptQty);
+                requestedQtyByChild[e.ChildKey] = Math.Min(remaining, Math.Max(0m, need));
+            }
+        }
+
+        if (!SharedSupplyLedger.TryComputeEdgeFloors(
+                edges,
+                child => SharedSupplyLedger.BuildTimelineForDemand(request, combinedTasks, child),
+                constraints.SharedSupplyConsumedQty,
+                out var quantityFloor,
+                out var localReservations,
+                out var failures,
+                out var reservationSlices,
+                businessPrefixByChild: businessPrefixes,
+                ownCommittedByChild: ownCommittedByChild,
+                requestedQtyByChild: requestedQtyByChild,
+                supplyFactKindForChild: child => SharedSupplyLedger.ClassifySupplyFacts(
+                    request, combinedTasks, child),
+                committedBySource: constraints.SharedSupplyConsumedBySource))
+        {
+            // 数量/供给不足 ⇒ 局部未闭合，不得回落全量完工把父件修下去。
+            var unreached = failures.Any(f => f.Contains("K06_SHARED_SUPPLY_UNREACHED", StringComparison.Ordinal));
+            if (unreached)
+            {
+                constraints.TraceNotes.Add(new SolveTraceNote
+                {
+                    Key = demandKey,
+                    ReasonCode = "K06_SHARED_SUPPLY_UNREACHED",
+                    Level = "Info",
+                    Message = "共享供给按业务顺序累计不足，局部未闭合（P4 不修复）：" + string.Join("；", failures)
+                });
+                return PhaseTwoInitialScheduler.SharedSupplyFloorStatus.SupplyUnreached;
+            }
+
+            ReportRequiredQuantityFallback(constraints, demandKey, fallbackReported, string.Join("；", failures));
+            return PhaseTwoInitialScheduler.SharedSupplyFloorStatus.OrderUnresolved;
+        }
+
+        // 全部直接子件都被台账覆盖 ⇒ **替换**下界（可提前也可推后）；部分覆盖 ⇒ 取 max。
+        var covered = new HashSet<string>(edges.Select(e => e.ChildKey), StringComparer.Ordinal);
+        var allChildrenCovered = constraints.CrossMaterialParentToChildren.TryGetValue(demandKey, out var allChildren)
+                                 && allChildren.All(c => covered.Contains(c));
+        floor = allChildrenCovered
+            ? quantityFloor
+            : (quantityFloor > floor ? quantityFloor : floor);
+
+        // 预留**只登记、不立即生效**；调用方在真实落定后推进 `SharedSupplyConsumedQty`。
+        foreach (var reservation in localReservations)
+        {
+            pendingReservations[reservation.Key] =
+                (pendingReservations.TryGetValue(reservation.Key, out var existing) ? existing : 0m)
+                + reservation.Value;
+        }
+
+        // 0号位 v2.23 §2.1：带出本次选中的逐来源份额，提交点照此提交，不再按 FIFO 重推。
+        foreach (var slice in reservationSlices)
+        {
+            var key = (slice.ChildKey, slice.SourceId);
+            reservationDetails[key] = reservationDetails.GetValueOrDefault(key) + slice.Qty;
+        }
+
+        return PhaseTwoInitialScheduler.SharedSupplyFloorStatus.Ok;
+    }
+
+    /// <summary>
+    /// 0号位 v2.21 §3.1-3：**逐单元**提交共享供给预留（成功才提交、失败整体不提交）。
+    /// 按实际供给来源逐条归属（`LINEAGE:{seq}` / `TASK:{批键}`），只提交本单元实际需要的量，
+    /// 不再在需求级把「全边剩余量」一次性计入（否则部分落定会虚占整边份额）。
+    /// </summary>
+    private static void CommitSharedSupplyReservations(
+        DomainSolveRequest request,
+        InitialScheduleResult scheduleResult,
+        List<FinalTaskDraft> repairedSoFar,
+        ConstraintContext constraints,
+        string demandKey,
+        IReadOnlyDictionary<string, decimal> reservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails = null)
+    {
+        if (reservations.Count == 0) return;
+
+        var combinedTasks = scheduleResult.ScheduledTasks.Concat(repairedSoFar).ToList();
+        foreach (var reservation in reservations)
+        {
+            if (reservation.Value <= 0m) continue;
+
+            // ── 0号位 v2.23 §2.1：优先提交**检查时选中的逐来源份额** ──
+            //   旧实现用 `AllocateRange(timeline, 已消费总量, take)` 按 FIFO 重推来源 ⇒
+            //   检查说「A 占 S1 40」、提交却落成「S1 20 + S2 20」。这里改为提交同一份明细。
+            List<(string SourceId, decimal Qty)>? slices = null;
+            if (reservationDetails is not null)
+            {
+                slices = reservationDetails
+                    .Where(kv => kv.Value > 0m
+                                 && string.Equals(kv.Key.ChildKey, reservation.Key, StringComparison.Ordinal))
+                    .Select(kv => (kv.Key.SourceId, kv.Value))
+                    .ToList();
+                if (slices.Count == 0) slices = null;
+            }
+
+            decimal committed;
+            if (slices is not null)
+            {
+                var sliceSum = slices.Sum(s => s.Qty);
+                if (Math.Abs(sliceSum - reservation.Value) > 0.0001m)
+                {
+                    // 明细与汇总对不上 ⇒ 账本错位。既不 `max(0)` 吞差，也不按 FIFO 猜：
+                    //   只提交明细本身（它才是检查时选中的那份），并留痕等待定位。
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey,
+                        ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                        Level = "Warning",
+                        Message = $"预留明细合计 {sliceSum} ≠ 汇总预留 {reservation.Value}（子件 {reservation.Key}）；只提交明细部分。"
+                    });
+                }
+
+                committed = sliceSum;
+                foreach (var (sourceId, qty) in slices)
+                {
+                    var sourceKey = (reservation.Key, sourceId);
+                    constraints.SharedSupplyConsumedBySource[sourceKey] =
+                        constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + qty;
+                    // v2.22 §2.1：逐父 + 逐来源账，与上一条同点写入（P5 用它区分「谁占着哪一笔来源」）。
+                    var parentSourceKey = (demandKey, reservation.Key, sourceId);
+                    constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
+                        constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + qty;
+                }
+            }
+            else
+            {
+                // 拿不到明细（旧调用/明细缺失）⇒ 保持原 FIFO 口径，但这是**兜底**，不是期望路径。
+                var skip = constraints.SharedSupplyConsumedQty.GetValueOrDefault(reservation.Key);
+                var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, combinedTasks, reservation.Key);
+
+                foreach (var allocated in SharedSupplyLedger.AllocateRange(timeline, skip, reservation.Value))
+                {
+                    var sourceKey = (reservation.Key, allocated.SourceId);
+                    constraints.SharedSupplyConsumedBySource[sourceKey] =
+                        constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + allocated.Qty;
+                    var parentSourceKey = (demandKey, reservation.Key, allocated.SourceId);
+                    constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
+                        constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + allocated.Qty;
+                }
+
+                committed = reservation.Value;
+            }
+
+            constraints.SharedSupplyConsumedQty[reservation.Key] =
+                constraints.SharedSupplyConsumedQty.GetValueOrDefault(reservation.Key) + committed;
+
+            // 逐父边提交账（v2.19 §2.2）：只记真实已提交量，供 P2/P4 的业务顺序前缀使用。
+            var edgeKey = (demandKey, reservation.Key);
+            constraints.SharedSupplyCommittedByEdge[edgeKey] =
+                constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(edgeKey) + committed;
+        }
+    }
+
+    private static void ReportRequiredQuantityFallback(
+        ConstraintContext constraints,
+        string demandKey,
+        HashSet<string> fallbackReported,
+        string detail)
+    {
+        if (!fallbackReported.Add(demandKey)) return;
+        constraints.TraceNotes.Add(new SolveTraceNote
+        {
+            Key = demandKey,
+            ReasonCode = "K06_REQUIRED_QTY_FALLBACK",
+            Level = "Info",
+            Message = "共享供给台账未能给出下界（回落 max(子件完工)+lag）：" + detail
+        });
+    }
+
     internal static DateTime GetDynamicMaterialFloor(
         string demandKey,
         ConstraintContext constraints,
@@ -2529,10 +3412,53 @@ internal class PhaseFourLocalRepair
     ///
     /// 只在**整个修复单元全部落定后**调用：单元失败 ⇒ 邻居旧对象原样保留，不会留下半改状态。
     /// </summary>
+    /// <summary>
+    /// 测试钩子（K07/R08）：暴露「插入后邻接校验」的槽查找，纯读、不改任务或占用。
+    /// <para>生产调用链不变；仅供 `LPS.APS.Tests` 对「后继 Setup 增大会顶到我 ⇒ 跳过该后继继续找」取证。</para>
+    /// </summary>
+    internal static TimeWindow? FindSlotAvoidingSuccessorSetupForTest(
+        DateTime floor,
+        TimeSpan totalDuration,
+        int resourceId,
+        int materialId,
+        ConstraintContext constraints,
+        Dictionary<int, List<TimeWindow>> resourceOccupancy,
+        List<FinalTaskDraft> tasks,
+        DateTime planningEnd)
+    {
+        var successorLookup = new SuccessorLookup(tasks);
+        return FindSlotAvoidingSuccessorSetup(
+            floor, totalDuration, resourceId, materialId, constraints,
+            resourceOccupancy, successorLookup, planningEnd);
+    }
+
+    /// <summary>
+    /// 测试钩子（K07/R08）：把后继 Setup 重算值落到任务与占用图，验证「占用起点同步」。
+    /// <para>生产调用方仍是 `TryResourceSwitchOnGraph`；本钩子不改变其行为。</para>
+    /// </summary>
+    internal static void ApplySuccessorSetupRewritesForTest(
+        List<FinalTaskDraft> tasks,
+        Dictionary<int, List<TimeWindow>> resourceOccupancy,
+        IReadOnlyList<(string FinalDraftId, decimal SetupMinutes)> rewrites,
+        K06RepairUnitTransaction? unitTx = null)
+    {
+        var successorLookup = new SuccessorLookup(tasks);
+        var resolved = new List<(FinalTaskDraft Task, decimal SetupMinutes)>(rewrites.Count);
+        foreach (var (finalDraftId, setupMinutes) in rewrites)
+        {
+            var task = tasks.FirstOrDefault(
+                t => string.Equals(t.FinalDraftId, finalDraftId, StringComparison.Ordinal));
+            if (task is not null) resolved.Add((task, setupMinutes));
+        }
+
+        ApplySuccessorSetupRewrites(resolved, successorLookup, resourceOccupancy, unitTx);
+    }
+
     private static void ApplySuccessorSetupRewrites(
         List<(FinalTaskDraft Task, decimal SetupMinutes)> rewrites,
         SuccessorLookup successorLookup,
-        Dictionary<int, List<TimeWindow>> resourceOccupancy)
+        Dictionary<int, List<TimeWindow>> resourceOccupancy,
+        K06RepairUnitTransaction? unitTx = null)
     {
         if (rewrites.Count == 0) return;
 
@@ -2556,6 +3482,25 @@ internal class PhaseFourLocalRepair
 
             var oldOccStart = task.PlannedStartTime.AddMinutes(-(double)task.SetupTime);
             var newOccStart = task.PlannedStartTime.AddMinutes(-(double)kvp.Value);
+
+            // ── 2026-12-04（0号位 v2.14 §2 Q3）：**后继 Setup 改写进入同一事务写集** ──
+            //   回滚必须恢复**原对象**与原占用窗，不能留下「保守多挡」的虚假占用。
+            var rewrittenWindowIndex = -1;
+            var rewrittenWindow = default(TimeWindow);
+            if (task.ResourceId is int ridForRecord && resourceOccupancy.TryGetValue(ridForRecord, out var windowsForRecord))
+            {
+                for (var w = 0; w < windowsForRecord.Count; w++)
+                {
+                    var window = windowsForRecord[w];
+                    if (window.End == task.PlannedEndTime && window.Start == oldOccStart)
+                    {
+                        rewrittenWindowIndex = w;
+                        rewrittenWindow = window;
+                        break;
+                    }
+                }
+            }
+            unitTx?.RecordSuccessorRewrite(task.FinalDraftId, task, rewrittenWindowIndex, rewrittenWindow);
 
             scheduledTasks[index] = CloneTaskWithSetup(task, kvp.Value);
             changed = true;

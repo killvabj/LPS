@@ -60,10 +60,12 @@ public class K07AdapterSolveTests
         Assert.True(task.PlannedEndTime <= D0.AddHours(8), $"终点 {task.PlannedEndTime:O} 超出日历");
         Assert.True(task.PlannedStartTime <= task.PlannedEndTime);
 
+        // 2026-12-04：P2 生产调用点已切到「带产品身份」的 `FindSlotWithAdapter`
+        //   ⇒ 本路径不再经 `FindForwardSlot` 的旧比对计数（`正排 N 次`），改报产品身份找槽次数。
         var note = Assert.Single(adapted.SolveTraceNotes.Where(n => n.ReasonCode == "K07_SLOT_ADAPTER"));
         Assert.Equal("Info", note.Level);
-        Assert.Contains("正排 1 次", note.Message);
-        Assert.Contains("同槽 1", note.Message);
+        Assert.Contains("P2 产品身份找槽 1 次", note.Message);
+        Assert.Contains("给槽 1", note.Message);
         Assert.Contains("未正式启用", note.Message);
     }
 
@@ -104,7 +106,7 @@ public class K07AdapterSolveTests
         // 失败需求不得产出任务
         Assert.DoesNotContain(adapted.FinalTasks, t => t.SourceDraftId == "d1");
         var note = Assert.Single(adapted.SolveTraceNotes.Where(n => n.ReasonCode == "K07_SLOT_ADAPTER"));
-        Assert.Contains("两侧无槽", note.Message);
+        Assert.Contains("无槽(含两侧Setup不可证/未找到) 1", note.Message);
     }
 
     // ── ⑤ 倒排：启用 Both 后候选合法且与旧判据一致 ──
@@ -142,7 +144,7 @@ public class K07AdapterSolveTests
 
         // ① P2 正排入口自己没给出槽（统一原语判「技术未求解」，不产跨窗候选）。
         var note = Assert.Single(adapted.SolveTraceNotes.Where(n => n.ReasonCode == "K07_SLOT_ADAPTER"));
-        Assert.Contains("两侧无槽", note.Message);
+        Assert.Contains("无槽(含两侧Setup不可证/未找到) 1", note.Message);
 
         // ② 最终任务若有，必是 Phase4 授权跨窗的结果：**没有任何单一日历窗装得下它**。
         //    若 P2 私自跨窗，它同样会不落在单窗内 —— 但 ① 已证 P2 报告无槽，
@@ -180,6 +182,37 @@ public class K07AdapterSolveTests
         Assert.True(p4Calls >= 1, $"P4/P5 找槽入口未被适配器接管：{note.Message}");
 
         // 只读边界：最终任务逐项相同（P4 修复结果不因换路径改变）
+        Assert.Equal(TaskKeys(baseline), TaskKeys(adapted));
+    }
+
+    // ── ⑧ 产品身份：第二件按**真实前产品**取两侧 Setup，槽整体后移一个换型时长 ──
+    [Fact]
+    public async Task 正排适配器_产品身份_第二件按真实前产品取Setup()
+    {
+        // 物料1→物料2 在 R1/OP10 上换型 60min；两件各 1h，日历 8h。
+        var adapted = await new FiniteCapacitySolver { K07AdapterModeOverride = K07AdapterMode.Forward }
+            .SolveAsync(BuildTwoMaterialRequest(setupMinutes: 60m));
+
+        Assert.True(adapted.Success, adapted.ErrorMessage);
+
+        // ⚠ 顺序不预设：Phase5 会在同一资源上按换型/完成时刻做合法重排（两向规则等价时两种次序都合法），
+        //   故按**时间序**断言「第二件 = 第一件结束 + 真实换型 60min」，而不是按物料号断言谁在前。
+        var tasks = adapted.FinalTasks.OrderBy(t => t.PlannedStartTime).ToArray();
+        Assert.Equal(2, tasks.Length);
+        Assert.Equal(0m, tasks[0].SetupTime);           // 首件：确无前邻 ⇒ 初始设备状态
+        Assert.Equal(D0, tasks[0].PlannedStartTime);
+        Assert.Equal(D0.AddHours(1), tasks[0].PlannedEndTime);
+
+        // 第二件的前邻就是第一件 ⇒ Setup 必须取 EXACT 规则 60min（不是 0、也不是「前邻未取到」）。
+        Assert.Equal(60m, tasks[1].SetupTime);
+        Assert.Equal(D0.AddHours(2), tasks[1].PlannedStartTime);   // 前件结束 + 换型占用
+        Assert.Equal(D0.AddHours(3), tasks[1].PlannedEndTime);
+
+        // 同规则下 Off 路径（产品时间线口径）必须给出**逐值相同**的槽：
+        //   两条路径身份来源相同（占用表 End ↔ PlannedEndTime），只是评价方式不同。
+        var baseline = await new FiniteCapacitySolver { K07AdapterModeOverride = K07AdapterMode.Off }
+            .SolveAsync(BuildTwoMaterialRequest(setupMinutes: 60m));
+        Assert.True(baseline.Success, baseline.ErrorMessage);
         Assert.Equal(TaskKeys(baseline), TaskKeys(adapted));
     }
 
@@ -293,6 +326,120 @@ public class K07AdapterSolveTests
                 new() { ResourceId = 1, Start = D0, End = D0.AddHours(4), IsAvailable = true },
                 new() { ResourceId = 1, Start = D0.AddHours(16), End = D0.AddHours(20), IsAvailable = true }
             });
+    }
+
+    /// <summary>
+    /// 两件不同产品（物料1 → 物料2）共用 R1/OP10，并带 EXACT 换型规则 `1→2 = setupMinutes`。
+    /// 用于验证 P2 生产调用点的**产品身份**（第二件的 Setup 来自真实前邻，而不是 0）。
+    /// </summary>
+    private static DomainSolveRequest BuildTwoMaterialRequest(decimal setupMinutes)
+    {
+        const int deptId = 100;
+        const string stage = "STAGE1";
+        const string opCode = "OP10";
+        const int resourceId = 1;
+
+        var demands = new[]
+        {
+            new LogicalProductionDemand
+            {
+                LogicalDemandKey = "m1", PlanVersionId = 1L, DomainKey = "DOMAIN",
+                AllocationSequence = 1, DemandKey = "m1", MaterialId = 1, FactoryId = 1,
+                StartStageCode = stage, NetOutputQty = 1m, PlannedProcessQty = 1m,
+                RequiredAvailableTime = D1, DemandSequence = 1
+            },
+            new LogicalProductionDemand
+            {
+                LogicalDemandKey = "m2", PlanVersionId = 1L, DomainKey = "DOMAIN",
+                AllocationSequence = 2, DemandKey = "m2", MaterialId = 2, FactoryId = 1,
+                StartStageCode = stage, NetOutputQty = 1m, PlannedProcessQty = 1m,
+                RequiredAvailableTime = D1, DemandSequence = 2
+            }
+        };
+
+        return new DomainSolveRequest
+        {
+            LogicalProductionDemands = demands.ToList(),
+            CalendarSlots = new List<ResourceCalendarSlot>
+            {
+                new() { ResourceId = resourceId, Start = D0, End = D0.AddHours(8), IsAvailable = true }
+            },
+            PlanVersionId = 1,
+            DomainKey = "DOMAIN",
+            PlanningStart = D0,
+            PlanningEnd = D1,
+            RoutingOperations = new List<RoutingOperation>
+            {
+                new()
+                {
+                    MaterialId = 1, ProductionDepartmentId = deptId, RouteCode = "DEFAULT", PathId = 1,
+                    OperationCode = opCode, StageCode = stage, StandardDuration = 3600m, SetupTime = 0m
+                },
+                new()
+                {
+                    MaterialId = 2, ProductionDepartmentId = deptId, RouteCode = "DEFAULT", PathId = 1,
+                    OperationCode = opCode, StageCode = stage, StandardDuration = 3600m, SetupTime = 0m
+                }
+            },
+            OperationResourceEligibility = new List<OperationResourceEligibility>
+            {
+                new()
+                {
+                    MaterialId = 1, ProductionDepartmentId = deptId, RouteCode = "DEFAULT",
+                    OperationCode = opCode, ResourceId = resourceId, Priority = 1, CapacityFactor = 1m
+                },
+                new()
+                {
+                    MaterialId = 2, ProductionDepartmentId = deptId, RouteCode = "DEFAULT",
+                    OperationCode = opCode, ResourceId = resourceId, Priority = 1, CapacityFactor = 1m
+                }
+            },
+            MaterialStageDepartmentContexts = new List<MaterialStageDepartmentContextDto>
+            {
+                new() { MaterialId = 1, StageCode = stage, ProductionDepartmentId = deptId },
+                new() { MaterialId = 2, StageCode = stage, ProductionDepartmentId = deptId }
+            },
+            Resources = new List<ResourceDefinition>
+            {
+                new() { ResourceId = resourceId, ResourceCode = "R1", FactoryCode = "F1", Capacity = 1m }
+            },
+            MaterialConstraints = new List<MaterialAvailabilitySlice>
+            {
+                new() { AllocationSequence = 1, MaterialId = 1, FactoryId = 1, Quantity = 1000m, AvailableTime = D0 },
+                new() { AllocationSequence = 2, MaterialId = 2, FactoryId = 1, Quantity = 1000m, AvailableTime = D0 }
+            },
+            StrategySnapshot = new SolverStrategySnapshot
+            {
+                Parameters = new FiniteCapacityParameters { SchedulingDirection = "FORWARD" },
+                BatchPolicies = TestBatchPolicy.Permissive(new[] { 1, 2 }, deptId),
+                // 两个方向都给规则：避免「只给 1→2」时优化层把次序改成 2→1（0 换型）而掩盖被测语义。
+                SetupTransitionRules = new List<SetupTransitionRuleSnapshot>
+                {
+                    new()
+                    {
+                        ProductionDepartmentId = deptId,
+                        StageCode = stage,
+                        OperationCode = opCode,
+                        ResourceId = resourceId,
+                        FromMaterialId = 1,
+                        ToMaterialId = 2,
+                        RuleType = "EXACT",
+                        SetupMinutes = setupMinutes
+                    },
+                    new()
+                    {
+                        ProductionDepartmentId = deptId,
+                        StageCode = stage,
+                        OperationCode = opCode,
+                        ResourceId = resourceId,
+                        FromMaterialId = 2,
+                        ToMaterialId = 1,
+                        RuleType = "EXACT",
+                        SetupMinutes = setupMinutes
+                    }
+                }
+            }
+        };
     }
 
     private static DomainSolveRequest Request(

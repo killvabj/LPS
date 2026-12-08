@@ -286,6 +286,18 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
         // ⚠**排序必须放到外层**（12-01 实测）：在同一 SELECT 内 `ORDER BY SUM(...) DESC, <分组表达式>` 会把计划拖成
         // 11-30 版 25.4s；包一层派生表、外层按别名排序 ⇒ **1.05s**（差 24 倍，同数据同条件）。
+        // P07 R5-b（12-03 4号位 选定）：**列表不带 4 个 `COUNT(DISTINCT)`**——真库实测 4 个 distinct 使全量
+        // 聚合 22～26s（去 distinct 1.88s）；只在**来源下钻**（`supplySourceKey` 已给 ⇒ src.Mode≠0，单来源 ≤3 千行，
+        // 实测 0.25～0.30s）时才算。列表 4 键保留、值=null（4号位 前端已按「点开查看」接，真值走下钻通道）。
+        var demandCols = src.Mode != 0
+            ? @"COUNT(DISTINCT p.RootOrderId)                            AS DemandCount,
+    COUNT(DISTINCT CASE WHEN p.OrderType = N'SALES_ORDER' THEN p.RootOrderId END)            AS SalesOrderCount,
+    COUNT(DISTINCT CASE WHEN p.OrderType = N'PRODUCTION_INSTRUCTION' THEN p.RootOrderId END) AS PiOrderCount,"
+            : @"CAST(NULL AS int) AS DemandCount, CAST(NULL AS int) AS SalesOrderCount, CAST(NULL AS int) AS PiOrderCount,";
+        var materialCountCol = src.Mode != 0
+            ? @"COUNT(DISTINCT p.MaterialCode)                           AS MaterialCount,"
+            : @"CAST(NULL AS int) AS MaterialCount,";
+
         var sql = @"
 SELECT g.* FROM (
 SELECT
@@ -295,13 +307,11 @@ SELECT
     NULLIF(MIN(p.SupplyDocumentNo), N'')                     AS SupplyDocumentNo,
     COUNT(*)                                                 AS AllocationCount,
     SUM(p.AllocatedQty)                                      AS AllocatedQtySum,
-    COUNT(DISTINCT p.RootOrderId)                            AS DemandCount,
-    COUNT(DISTINCT CASE WHEN p.OrderType = N'SALES_ORDER' THEN p.RootOrderId END)            AS SalesOrderCount,
-    COUNT(DISTINCT CASE WHEN p.OrderType = N'PRODUCTION_INSTRUCTION' THEN p.RootOrderId END) AS PiOrderCount,
+    " + demandCols + @"
     MIN(p.KnownAvailableTime)                                AS EarliestAvailableTime,
     CAST(MAX(CASE WHEN p.CrossFactoryEdgeId IS NOT NULL THEN 1 ELSE 0 END) AS bit) AS HasCrossFactoryEdge,
     MIN(p.SupplyWarehouseCode)                               AS SupplyWarehouseCode,
-    COUNT(DISTINCT p.MaterialCode)                           AS MaterialCount,
+    " + materialCountCol + @"
     MIN(m.MaterialName)                                      AS SingleMaterialName,
     MIN(m.UOM)                                               AS SingleUom,
     COUNT(*) OVER ()                                         AS TotalSources   -- R24：来源总数（翻页不变）
@@ -383,19 +393,27 @@ OPTION (RECOMPILE)";   // P07 v1.7（12-02）：**去掉 SQL 侧外层 ORDER BY�
                                 .Where(m => !string.IsNullOrEmpty(m)).Select(m => m!).Distinct().ToList();
             if (docKeys.Count > 0 || matKeys.Count > 0)
             {
-                var detailSql = @"
-;WITH f AS (
-    SELECT " + TraceSourceKeyExpr + @" AS K, p.MaterialCode, ISNULL(p.CommitmentStatus, N'UNKNOWN') AS CS
-    FROM PeggingSupplyAllocation p
-    WHERE p.PlanVersionId = @PlanVersionId
-      AND ((@HasDocs = 1 AND p.SupplyDocumentNo IN @Docs) OR (@HasMats = 1 AND p.MaterialCode IN @Mats))
-),
-md AS (SELECT K, MaterialCode FROM f GROUP BY K, MaterialCode),
-mc AS (SELECT K, STRING_AGG(MaterialCode, N',') AS Codes FROM md GROUP BY K),
-cd AS (SELECT K, CS FROM f GROUP BY K, CS),
-cc AS (SELECT K, STRING_AGG(CS, N',') AS Sts FROM cd GROUP BY K)
-SELECT mc.K AS SupplySourceKey, mc.Codes, cc.Sts
-FROM mc LEFT JOIN cc ON cc.K = mc.K";
+                // R1/R2-①（12-04 4号位件）：页内第二段新增两列聚合——
+//   DemandFactoryCodes＝组内 p.DemandFactoryCode 去重（归组键不含需求厂，单值会静默丢厂）；
+//   SupplyWarehouseCodes＝组内 p.SupplyWarehouseCode 去重（替代 MIN 取一个的假值；空数组＝该来源无仓）。
+// ⚠形状＝**#temp 两阶段**（11-07 #tc 计划退化教训同族）：真库实测（PV 999692、top-200 键页、跑两遍一致）——
+//   CTE 单段 9 消费（f 被展开重扫四次）＝**10.6s**；旧 5 消费 CTE＝2.15s；
+//   `INSERT #k SELECT DISTINCT`（一次扫）＋从 #k 做四个轻聚合＝**1.10s**（聚合部分仅 25ms）。
+//   同批次单命令执行（CREATE/INSERT/SELECT/DROP 一批），池化连接下会话安全（键名同 #tc 纪律：不跨调用）。
+var detailSql = @"
+SET NOCOUNT ON;
+CREATE TABLE #k(K nvarchar(400) NOT NULL, MC nvarchar(100) NULL, CS nvarchar(50) NULL, DF nvarchar(50) NULL, WH nvarchar(50) NULL);
+INSERT #k
+SELECT DISTINCT " + TraceSourceKeyExpr + @", p.MaterialCode, ISNULL(p.CommitmentStatus, N'UNKNOWN'), ISNULL(p.DemandFactoryCode, N''), ISNULL(p.SupplyWarehouseCode, N'')
+FROM PeggingSupplyAllocation p
+WHERE p.PlanVersionId = @PlanVersionId
+  AND ((@HasDocs = 1 AND p.SupplyDocumentNo IN @Docs) OR (@HasMats = 1 AND p.MaterialCode IN @Mats));
+SELECT mc.K AS SupplySourceKey, mc.Codes, cc.Sts, fc.Fs, wc.Ws
+FROM (SELECT K, STRING_AGG(MC, N',') AS Codes FROM (SELECT DISTINCT K, MC FROM #k) a GROUP BY K) mc
+LEFT JOIN (SELECT K, STRING_AGG(CS, N',') AS Sts FROM (SELECT DISTINCT K, CS FROM #k) b GROUP BY K) cc ON cc.K = mc.K
+LEFT JOIN (SELECT K, STRING_AGG(DF, N',') AS Fs FROM (SELECT DISTINCT K, DF FROM #k WHERE DF <> N'') c GROUP BY K) fc ON fc.K = mc.K
+LEFT JOIN (SELECT K, STRING_AGG(WH, N',') AS Ws FROM (SELECT DISTINCT K, WH FROM #k WHERE WH <> N'') d GROUP BY K) wc ON wc.K = mc.K;
+DROP TABLE #k;";
                 var detailRows = (await _connectionManager.QueryAsync<SupplySetRow>(detailSql,
                     new
                     {
@@ -414,6 +432,19 @@ FROM mc LEFT JOIN cc ON cc.K = mc.K";
                             g.MaterialCodes.AddRange(set.Codes.Split(',', StringSplitOptions.RemoveEmptyEntries));
                         if (!string.IsNullOrEmpty(set.Sts))
                             g.CommitmentStatuses.AddRange(set.Sts.Split(',', StringSplitOptions.RemoveEmptyEntries));
+                        // R1：需求厂数组（去重升序；SQL 已滤空串，此处再防御一次）
+                        if (!string.IsNullOrEmpty(set.Fs))
+                            g.DemandFactoryCodes.AddRange(set.Fs.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                                .Select(x => x.Trim()).Where(x => x.Length > 0).Distinct()
+                                .OrderBy(x => x, StringComparer.Ordinal));
+                        // R2-①：仓码数组（去重升序）；单值键改为**仅唯一仓时给值**（多仓=null，不再 MIN 冒充）
+                        if (!string.IsNullOrEmpty(set.Ws))
+                        {
+                            g.SupplyWarehouseCodes.AddRange(set.Ws.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                                .Select(x => x.Trim()).Where(x => x.Length > 0).Distinct()
+                                .OrderBy(x => x, StringComparer.Ordinal));
+                            g.SupplyWarehouseCode = g.SupplyWarehouseCodes.Count == 1 ? g.SupplyWarehouseCodes[0] : null;
+                        }
                     }
                 }
             }
@@ -643,11 +674,21 @@ ORDER BY MaterialCode";
     private async Task FillWarehouseNamesForGroupsAsync(List<PeggingSupplyGroupDto> groups, CancellationToken ct)
     {
         if (groups.Count == 0) return;
-        var names = await ResolveWarehouseNamesAsync(groups.Select(g => g.SupplyWarehouseCode), ct);
+        // R2-①（12-04）：按**数组全量**解析仓名（与治理端同一字典 ext_MES_ProcessCode_View.processname）；
+        // 单值键的仓名只在"唯一仓且字典命中"时给值——多仓时单值本身=null，名也留 null（不挑一个冒充）。
+        var names = await ResolveWarehouseNamesAsync(
+            groups.SelectMany(g => g.SupplyWarehouseCodes), ct);
         if (names.Count == 0) return;
         foreach (var g in groups)
-            if (!string.IsNullOrEmpty(g.SupplyWarehouseCode) && names.TryGetValue(g.SupplyWarehouseCode!, out var n))
-                g.SupplyWarehouseName = n;
+        {
+            foreach (var code in g.SupplyWarehouseCodes)
+                if (names.TryGetValue(code, out var n) && !string.IsNullOrEmpty(n))
+                    g.SupplyWarehouseNames.Add(n);
+            if (g.SupplyWarehouseCodes.Count == 1
+                && names.TryGetValue(g.SupplyWarehouseCodes[0], out var single)
+                && !string.IsNullOrEmpty(single))
+                g.SupplyWarehouseName = single;
+        }
     }
 
     private sealed class CodeNamePair
@@ -708,12 +749,14 @@ ORDER BY MaterialCode";
         return string.IsNullOrEmpty(mat) ? null : mat;
     }
 
-    /// <summary>R13 第二段的行（来源键 → 物料码集合 / 承诺性集合）。</summary>
+    /// <summary>R13 第二段的行（来源键 → 物料码集合 / 承诺性集合；12-04 起＋需求厂集合 / 仓码集合）。</summary>
     private sealed class SupplySetRow
     {
         public string? SupplySourceKey { get; set; }
         public string? Codes { get; set; }
         public string? Sts { get; set; }
+        public string? Fs { get; set; }
+        public string? Ws { get; set; }
     }
 
     // ── P07-R4（11-30 4号位件）：**未闭合结果读面**（`APS_UnresolvedCrossFactorySupplyResult`，只读） ──

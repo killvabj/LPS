@@ -1,0 +1,79 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="7386c650-7676-45fe-aa2d-3effb576dbbd" name="C02525@CN1000-7050D4HV 2026-12-07 13:12:45" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-07T13:12:45.2924563+08:00" queuing="2026-12-07T13:12:45.2924568+08:00" start="2026-12-07T13:12:44.4981652+08:00" finish="2026-12-07T13:12:45.2980996+08:00" />
+  <TestSettings name="default" id="8ad18c0d-8ebb-4a43-8f17-5820ffaa53d9">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-07_13_12_45" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="04a20916-86a5-4474-93a3-079392a42922" testId="5a16c78d-f4a2-2d5b-ea2c-9e5bb55a2a8f" testName="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.已落定批不再展开_只返回未落定批" computerName="CN1000-7050D4HV" duration="00:00:00.0015034" startTime="2026-12-07T13:12:45.2278756+08:00" endTime="2026-12-07T13:12:45.2278757+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="04a20916-86a5-4474-93a3-079392a42922" />
+    <UnitTestResult executionId="f7970463-8d66-46c9-9ab2-a383413f9537" testId="51645ab7-1dfb-694d-6fd6-6aba1cfd451d" testName="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.全部批都已落定_返回空_不重建" computerName="CN1000-7050D4HV" duration="00:00:00.0003713" startTime="2026-12-07T13:12:45.2281092+08:00" endTime="2026-12-07T13:12:45.2281093+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f7970463-8d66-46c9-9ab2-a383413f9537" />
+    <UnitTestResult executionId="6c84b015-87ad-400c-b539-653beffd291b" testId="bbb605b0-ca3b-1d94-5fd7-e4f97e1c0971" testName="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.无任何落定批_仍按全部批方案修复_零回归" computerName="CN1000-7050D4HV" duration="00:00:00.0030824" startTime="2026-12-07T13:12:45.2279553+08:00" endTime="2026-12-07T13:12:45.2279553+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6c84b015-87ad-400c-b539-653beffd291b" />
+    <UnitTestResult executionId="1c0dd598-0c4f-4e15-9cdc-73f729243e1d" testId="ff38e940-d822-0fd8-ce0d-5c59fff5a3bb" testName="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.有失败批登记时_仍只修登记的那批" computerName="CN1000-7050D4HV" duration="00:00:00.0004777" startTime="2026-12-07T13:12:45.2281240+08:00" endTime="2026-12-07T13:12:45.2281240+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1c0dd598-0c4f-4e15-9cdc-73f729243e1d" />
+    <UnitTestResult executionId="bfcaaed5-2207-4d35-a825-0ad73afd12aa" testId="5d91214e-f38f-9129-2810-f6c99c1c2747" testName="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.单批已落定_返回空" computerName="CN1000-7050D4HV" duration="00:00:00.0211126" startTime="2026-12-07T13:12:45.2256352+08:00" endTime="2026-12-07T13:12:45.2256469+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bfcaaed5-2207-4d35-a825-0ad73afd12aa">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Empty() Failure: Collection was not empty&#xD;
+Collection: [Tuple ("EB|P|001", LogicalProductionDemand { AllocationSequence = 1, BomNo = null, ContinuationKey = null, DemandGoal = null, DemandKey = "P", ··· })]</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.单批已落定_返回空() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LandedBatchNotRepairedTests.cs:line 58&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.无任何落定批_仍按全部批方案修复_零回归" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="bbb605b0-ca3b-1d94-5fd7-e4f97e1c0971">
+      <Execution id="6c84b015-87ad-400c-b539-653beffd291b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests" name="无任何落定批_仍按全部批方案修复_零回归" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.已落定批不再展开_只返回未落定批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="5a16c78d-f4a2-2d5b-ea2c-9e5bb55a2a8f">
+      <Execution id="04a20916-86a5-4474-93a3-079392a42922" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests" name="已落定批不再展开_只返回未落定批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.有失败批登记时_仍只修登记的那批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ff38e940-d822-0fd8-ce0d-5c59fff5a3bb">
+      <Execution id="1c0dd598-0c4f-4e15-9cdc-73f729243e1d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests" name="有失败批登记时_仍只修登记的那批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.全部批都已落定_返回空_不重建" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="51645ab7-1dfb-694d-6fd6-6aba1cfd451d">
+      <Execution id="f7970463-8d66-46c9-9ab2-a383413f9537" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests" name="全部批都已落定_返回空_不重建" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.单批已落定_返回空" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="5d91214e-f38f-9129-2810-f6c99c1c2747">
+      <Execution id="bfcaaed5-2207-4d35-a825-0ad73afd12aa" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests" name="单批已落定_返回空" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="5a16c78d-f4a2-2d5b-ea2c-9e5bb55a2a8f" executionId="04a20916-86a5-4474-93a3-079392a42922" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="51645ab7-1dfb-694d-6fd6-6aba1cfd451d" executionId="f7970463-8d66-46c9-9ab2-a383413f9537" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="bbb605b0-ca3b-1d94-5fd7-e4f97e1c0971" executionId="6c84b015-87ad-400c-b539-653beffd291b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ff38e940-d822-0fd8-ce0d-5c59fff5a3bb" executionId="1c0dd598-0c4f-4e15-9cdc-73f729243e1d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5d91214e-f38f-9129-2810-f6c99c1c2747" executionId="bfcaaed5-2207-4d35-a825-0ad73afd12aa" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="5" executed="5" passed="4" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.37]       Assert.Empty() Failure: Collection was not empty&#xD;
+[xUnit.net 00:00:00.37]       Collection: [Tuple ("EB|P|001", LogicalProductionDemand { AllocationSequence = 1, BomNo = null, ContinuationKey = null, DemandGoal = null, DemandKey = "P", ··· })]&#xD;
+[xUnit.net 00:00:00.37]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.37]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LandedBatchNotRepairedTests.cs(58,0): at LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.单批已落定_返回空()&#xD;
+[xUnit.net 00:00:00.37]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.37]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.37]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-07T13:12:45.2241112+08:00">
+        <Text>[xUnit.net 00:00:00.37]     LPS.APS.Tests.Unit.K06LandedBatchNotRepairedTests.单批已落定_返回空 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

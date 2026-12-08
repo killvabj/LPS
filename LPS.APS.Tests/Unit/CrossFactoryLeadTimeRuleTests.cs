@@ -91,4 +91,60 @@ public class CrossFactoryLeadTimeRuleTests
 
         Assert.False(PeggingOrchestrator.TryResolveCrossFactoryLagMinutes(rules, "BJ", "CN", null, out _));
     }
+
+    // ── 2026-12-07：SH 目标厂必须取「需求厂」，不得取供给厂 ──────────────────
+
+    private static SupplyAllocationItem ShAlloc(string sourceCode = "BJ")
+        => new()
+        {
+            FactoryId = 3,          // 供给厂 = 发货厂 BJ
+            FactoryCode = "BJ",
+            SourceFactoryId = 3,
+            SourceFactoryCode = sourceCode
+        };
+
+    private static LogicalProductionDemand Consumer(int factoryId, string factoryCode)
+        => new()
+        {
+            FactoryId = factoryId,
+            FactoryCode = factoryCode
+        };
+
+    [Fact(DisplayName = "SH跨厂LT：供给厂BJ、需求厂CN ⇒ 取需求厂，命中 BJ→CN 24h（不是 0）")]
+    public void ShLag_TargetIsDemandFactory_NotSupplyFactory()
+    {
+        var rules = new[] { Rule("BJ", "CN", 24) };
+
+        Assert.True(PeggingOrchestrator.TryResolveShLagMinutes(
+            ShAlloc("BJ"), Consumer(2, "CN"), 3, rules, null, out var lag));
+        Assert.Equal(1440m, lag);
+    }
+
+    [Fact(DisplayName = "SH跨厂LT：源厂=需求厂（都BJ）⇒ 结构性 0")]
+    public void ShLag_SameFactory_ReturnsZero()
+    {
+        var rules = new[] { Rule("BJ", "CN", 24) };
+
+        Assert.True(PeggingOrchestrator.TryResolveShLagMinutes(
+            ShAlloc("BJ"), Consumer(3, "BJ"), 3, rules, null, out var lag));
+        Assert.Equal(0m, lag);
+    }
+
+    [Fact(DisplayName = "SH跨厂LT：需求厂CN但无 BJ→CN 规则 ⇒ false，不默认 0")]
+    public void ShLag_CrossWithoutRule_ReturnsFalse()
+    {
+        var rules = new[] { Rule("CN", "BJ", 24) };
+
+        Assert.False(PeggingOrchestrator.TryResolveShLagMinutes(
+            ShAlloc("BJ"), Consumer(2, "CN"), 3, rules, null, out _));
+    }
+
+    [Fact(DisplayName = "SH跨厂LT：需求厂码为空 ⇒ false，不猜")]
+    public void ShLag_MissingDemandCode_ReturnsFalse()
+    {
+        var rules = new[] { Rule("BJ", "CN", 24) };
+
+        Assert.False(PeggingOrchestrator.TryResolveShLagMinutes(
+            ShAlloc("BJ"), Consumer(2, ""), 3, rules, null, out _));
+    }
 }

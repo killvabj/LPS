@@ -132,26 +132,36 @@ public sealed class PeggingSupplyGroupDto
     public string? SupplyType { get; init; }
     public string? SupplyFactoryCode { get; init; }
     public string? SupplyDocumentNo { get; init; }
-    /// <summary>覆盖物料数（来源级）</summary>
-    public int MaterialCount { get; init; }
+    /// <summary>覆盖物料数（来源级）。**R5-b（12-03）：列表不计算 ⇒ null**（真值走来源下钻）；
+    /// 非 null 时＝`COUNT(DISTINCT MaterialCode)` 原值。禁把 null 当 0。</summary>
+    public int? MaterialCount { get; init; }
     /// <summary>覆盖物料码集合（来源级；实测单来源最多 35 种）</summary>
     public List<string> MaterialCodes { get; init; } = new();
     /// <summary>单物料来源的品名（`MaterialCount=1` 时有值；多物料来源=null，页面显示数量）</summary>
     public string? MaterialName { get; init; }
     /// <summary>单物料来源的单位（同上）</summary>
     public string? Uom { get; init; }
-    /// <summary>仓码（来源级 `MIN(p.SupplyWarehouseCode)`；列全空时=null）</summary>
+    /// <summary>仓码（来源级 `MIN(p.SupplyWarehouseCode)`；列全空时=null）——**保留兼容**，
+    /// 新前端请读 <see cref="SupplyWarehouseCodes"/>（多值）。</summary>
     public string? SupplyWarehouseCode { get; set; }
-    /// <summary>仓名（`SupplyWarehouseCode → ext_MES_ProcessCode_View.processname`；列全空时=null）</summary>
+    /// <summary>仓名（`SupplyWarehouseCode → ext_MES_ProcessCode_View.processname`；列全空时=null）。</summary>
     public string? SupplyWarehouseName { get; set; }
+    /// <summary>**R2-①（12-04 4号位）**：该来源的**仓码多值**（`SupplyWarehouseCode` 去重、升序）。
+    /// 空数组＝该来源无仓（≠未提供，键恒在）；一个来源横跨多仓时**不挑一个冒充**。</summary>
+    public List<string> SupplyWarehouseCodes { get; set; } = new();
+    /// <summary>**R2-①**：上述仓码对应的仓名（同源解析；字典未命中的码不入列，读侧按码回退显示）。</summary>
+    public List<string> SupplyWarehouseNames { get; set; } = new();
+    /// <summary>**R1（12-04 4号位）**：该来源被哪些**需求厂**要（`p.DemandFactoryCode` 去重、升序）。
+    /// 空数组＝该组没有需求厂；**禁拿 `supplyFactoryCode` 顶替**（供给厂≠需求厂）。</summary>
+    public List<string> DemandFactoryCodes { get; set; } = new();
     public int AllocationCount { get; init; }
     public decimal AllocatedQtySum { get; init; }
-    /// <summary>需求条数＝被承接的根订单数（distinct RootOrderId）</summary>
-    public int DemandCount { get; init; }
-    /// <summary>受影响顶层客户订单数（`OrderType=SALES_ORDER` 的 distinct 根订单）</summary>
-    public int SalesOrderCount { get; init; }
-    /// <summary>受影响顶层生产指示数（`OrderType=PRODUCTION_INSTRUCTION` 的 distinct 根订单）</summary>
-    public int PiOrderCount { get; init; }
+    /// <summary>需求条数＝被承接的根订单数（distinct RootOrderId）。**R5-b：列表=null**（下钻才有值）。</summary>
+    public int? DemandCount { get; init; }
+    /// <summary>受影响顶层客户订单数（`OrderType=SALES_ORDER` 的 distinct 根订单）。**R5-b：列表=null**。</summary>
+    public int? SalesOrderCount { get; init; }
+    /// <summary>受影响顶层生产指示数（`OrderType=PRODUCTION_INSTRUCTION` 的 distinct 根订单）。**R5-b：列表=null**。</summary>
+    public int? PiOrderCount { get; init; }
     /// <summary>最早可用时间（`MIN(KnownAvailableTime)`；仅 PIPELINE 子集有值）</summary>
     public DateTime? EarliestAvailableTime { get; init; }
     /// <summary>承诺性集合（来源内出现过的承诺性原值）</summary>

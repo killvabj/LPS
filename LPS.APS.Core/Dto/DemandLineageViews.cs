@@ -11,9 +11,9 @@ namespace LPS.APS.Core.Dto;
 ///   三支共用同一个 `DemandKey`（`ORDER_{OrderId}_{Material}_{Factory}`）。</para>
 ///
 /// <para><b>供给边为什么是空的（必须如实标，不得假装连上）</b>：
-///   冻结 07 v5.1.18／08 v5.1.8.12 的 `PeggingSupplyAllocation` **33 列里没有任何需求身份键**
+///   冻结 07 v5.1.18／08 v5.1.8.12 的 `PeggingSupplyAllocation` **全部列（Id 外 33 个业务列）里没有任何需求身份键**
 ///   （只有 `RootOrderId/DemandFactoryCode/DemandStageCode/DemandQty` 这些**属性列**）。
-///   实测 PV999692：A34↔PSA 按 `AllocationSequence`＝0、按 `(RootOrderId, MaterialId)` 仅 118/51,323。
+///   实测 PV999692：A34↔PSA 按 `AllocationSequence`＝0、按 `(RootOrderId, MaterialId)` 仅 **118/51,009 个 (订单,物料) 组**。
 ///   ⇒ 按合同**无法**把 PSA 行连到某条需求上；本视图因此只给
 ///   <see cref="SupplyLinked"/>=false 与原因，**不按模糊键拼**。</para>
 ///

@@ -23,7 +23,7 @@ public class K06StageBatchLedgerTests
         string id, string demand, int material, int resource,
         DateTime start, DateTime end,
         string? execBatch = null, string? stageBatch = null,
-        decimal qty = 1m, string stage = "S1", string op = "M101")
+        decimal qty = 1m, string stage = "S1", string op = "M101", int priority = 0)
         => new()
         {
             FinalDraftId = id,
@@ -42,6 +42,7 @@ public class K06StageBatchLedgerTests
             PlannedEndTime = end,
             SetupTime = 0m,
             IsCriticalPath = true,
+            Priority = priority,
             Duration = (decimal)(end - start).TotalMinutes,
             EffectiveProcessMinutes = (decimal)(end - start).TotalMinutes,
             ExecutionBatchDraftKey = execBatch,
@@ -83,6 +84,10 @@ public class K06StageBatchLedgerTests
         };
         var request = new DomainSolveRequest
         {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 10, NetOutputQty = 100m }
+            },
             AllocationLineage = new List<AllocationLineage>
             {
                 new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "PRODUCTION_INSTRUCTION" },
@@ -109,14 +114,178 @@ public class K06StageBatchLedgerTests
             Task("T1", "d1", 10, 900, Work0, Work0.AddHours(1), qty: 75m)
         };
 
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new()
+                {
+                    LogicalDemandKey = "d1", MaterialId = 10,
+                    NetOutputQty = 75m, PlannedProcessQty = 75m
+                }
+            }
+        };
+
         var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(
-            tasks, Array.Empty<AllocationTaskShare>(), new DomainSolveRequest());
+            tasks, Array.Empty<AllocationTaskShare>(), request);
 
         Assert.Empty(rejections);
         var e = Assert.Single(events);
         Assert.Equal(75m, e.Qty);
         Assert.Null(e.AllocationSequence);
         Assert.Equal(K06QuantityEventKind.NormalPi, e.Kind);
+    }
+
+    // ── ③b 无分配行但需求键不在 LPD 域 ⇒ 身份未知，不按整量发放（v2.13 §5.2）──
+    [Fact]
+    public void 无分配行但需求键不在LPD_拒绝不发放()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "GHOST", 10, 900, Work0, Work0.AddHours(1), qty: 75m)
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 10, NetOutputQty = 75m }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(
+            tasks, Array.Empty<AllocationTaskShare>(), request);
+
+        Assert.Empty(events);
+        var rejection = Assert.Single(rejections);
+        Assert.Equal(K06QuantityEventRejectReasons.DemandIdentityUnknown, rejection.Reason);
+        Assert.Equal("GHOST", rejection.DemandKey);
+    }
+
+    // ── ③c 份额归属的需求键不在 LPD 域 ⇒ 身份未知，不发放 ──
+    [Fact]
+    public void 份额归属需求键不在LPD_拒绝不发放()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "d1", 10, 900, Work0, Work0.AddHours(1), qty: 100m)
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 1, ComponentQty = 60m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 10, NetOutputQty = 100m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                // 份额序号存在，但归属键 GHOST 不是本 Run 的真实 LPD。
+                new() { AllocationSequence = 1, DemandKey = "GHOST", SupplyType = "PRODUCTION_INSTRUCTION" }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(events);
+        Assert.Equal(K06QuantityEventRejectReasons.DemandIdentityUnknown,
+            Assert.Single(rejections).Reason);
+    }
+
+    // ── ③d 键域：LDK（`PlanVersion_AllocationSeq`）≠ `AllocationLineage.DemandKey`（原始需求键）──
+    //   生产事实（PeggingOrchestrator.cs:20375 / :21417）。旧夹具把两者写成同一字符串，掩盖了比较恒不命中的缺陷。
+    [Fact]
+    public void 合批份额_LDK与原始需求键不同域_按LPD桥归属()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "999539_101", 10, 900, Work0, Work0.AddHours(1), qty: 100m)
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 101, ComponentQty = 60m },
+            new() { FinalDraftId = "T1", AllocationSequence = 102, ComponentQty = 40m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "999539_101", DemandKey = "ORDER_11_X_6", AllocationSequence = 101, NetOutputQty = 60m },
+                new() { LogicalDemandKey = "999539_102", DemandKey = "ORDER_11_X_6", AllocationSequence = 102, NetOutputQty = 40m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 101, DemandKey = "ORDER_11_X_6", SupplyType = "PRODUCTION_INSTRUCTION", Quantity = 60m },
+                new() { AllocationSequence = 102, DemandKey = "ORDER_11_X_6", SupplyType = "PRODUCTION_INSTRUCTION", Quantity = 40m }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(rejections);
+        Assert.Equal(2, events.Count);
+        Assert.Equal(60m, events.Single(e => e.DemandKey == "999539_101").Qty);
+        Assert.Equal(40m, events.Single(e => e.DemandKey == "999539_102").Qty);
+    }
+
+    // ── ③e 合批需求有分配行但缺 ATS：必须按 **LDK** 认出「有分配行」 ──
+    //   修复前 `demandHasLineage` 存原始键、Task 键是 LDK ⇒ 永不命中 ⇒ 整量 100 当独立需求发放（fail-OPEN）。
+    [Fact]
+    public void 合批需求有分配行但缺ATS_按LDK识别_不当作独立需求发放()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "999539_101", 10, 900, Work0, Work0.AddHours(1), qty: 100m)
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "999539_101", DemandKey = "ORDER_11_X_6", AllocationSequence = 101, NetOutputQty = 100m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 101, DemandKey = "ORDER_11_X_6", SupplyType = "PRODUCTION_INSTRUCTION", Quantity = 100m }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(
+            tasks, Array.Empty<AllocationTaskShare>(), request);
+
+        Assert.Empty(events);
+        Assert.Equal(K06QuantityEventRejectReasons.AtsMissing, Assert.Single(rejections).Reason);
+    }
+
+    // ── ③f 同序号对应多个 LPD ⇒ 归属歧义，拒绝不发放 ──
+    [Fact]
+    public void 同序号多LPD_归属歧义_拒绝不发放()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "999539_101", 10, 900, Work0, Work0.AddHours(1), qty: 50m)
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 101, ComponentQty = 50m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "999539_101", DemandKey = "ORDER_11_X_6", AllocationSequence = 101, NetOutputQty = 50m },
+                new() { LogicalDemandKey = "999540_101", DemandKey = "ORDER_11_X_6", AllocationSequence = 101, NetOutputQty = 50m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 101, DemandKey = "ORDER_11_X_6", SupplyType = "PRODUCTION_INSTRUCTION", Quantity = 50m }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(events);
+        Assert.Equal(K06QuantityEventRejectReasons.DemandIdentityUnknown, Assert.Single(rejections).Reason);
     }
 
     // ── ④ 有分配行但缺 ATS ⇒ **不得**按整 Task 量顶替，登记 K06_ATS_MISSING ──
@@ -160,6 +329,11 @@ public class K06StageBatchLedgerTests
         };
         var request = new DomainSolveRequest
         {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 10, NetOutputQty = 10m },
+                new() { LogicalDemandKey = "d2", MaterialId = 20, NetOutputQty = 20m }
+            },
             // TimeBasis 刻意设成 SH_LINKED：**不得**据此判 SH（v2.9 §3）
             MaterialConstraints = new List<MaterialAvailabilitySlice>
             {
@@ -168,7 +342,8 @@ public class K06StageBatchLedgerTests
             AllocationLineage = new List<AllocationLineage>
             {
                 new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "PRODUCTION_INSTRUCTION" },
-                new() { AllocationSequence = 2, DemandKey = "d2", SupplyType = "INTER_FACTORY_ORDER" }
+                // v1.31 K06-4：SH 身份必须带真实 SupplyKey，否则 fail-closed（见 ⑲/新增用例）。
+                new() { AllocationSequence = 2, DemandKey = "d2", SupplyType = "INTER_FACTORY_ORDER", SupplyKey = "SH-2" }
             }
         };
 
@@ -199,6 +374,11 @@ public class K06StageBatchLedgerTests
         };
         var request = new DomainSolveRequest
         {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "dA", MaterialId = 10, NetOutputQty = 60m },
+                new() { LogicalDemandKey = "dB", MaterialId = 10, NetOutputQty = 40m }
+            },
             AllocationLineage = new List<AllocationLineage>
             {
                 new() { AllocationSequence = 1, DemandKey = "dA", SupplyType = "PRODUCTION_INSTRUCTION" },
@@ -230,6 +410,10 @@ public class K06StageBatchLedgerTests
         };
         var request = new DomainSolveRequest
         {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 10, NetOutputQty = 10m }
+            },
             AllocationLineage = new List<AllocationLineage>
             {
                 new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "" }
@@ -450,6 +634,10 @@ public class K06StageBatchLedgerTests
         };
         var request = new DomainSolveRequest
         {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 20, NetOutputQty = 100m }
+            },
             AllocationLineage = new List<AllocationLineage>
             {
                 new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "INTER_FACTORY_ORDER", SupplyKey = "SH-1" },
@@ -510,6 +698,180 @@ public class K06StageBatchLedgerTests
         Assert.Null(ledger.LastWriteSet);
     }
 
+    // ── ⑰ 份额身份按**份额自己的** AllocationSequence 反查，不按 Task 锚点需求归错 ──
+    [Fact]
+    public void 份额身份_按份额序号反查_不按Task锚点需求()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "A", 10, 900, Work0, Work0.AddHours(1), qty: 100m)
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 1, ComponentQty = 60m },
+            new() { FinalDraftId = "T1", AllocationSequence = 2, ComponentQty = 40m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "A", MaterialId = 10, NetOutputQty = 60m },
+                new() { LogicalDemandKey = "B", MaterialId = 10, NetOutputQty = 40m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 1, DemandKey = "A", SupplyType = "PRODUCTION_INSTRUCTION" },
+                new() { AllocationSequence = 2, DemandKey = "B", SupplyType = "PRODUCTION_INSTRUCTION" }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(rejections);
+        Assert.Equal(2, events.Count);
+        // 旧实现把两条都写成 Task.SourceDraftId=A；正确结果必须按份额序号归 A/B。
+        Assert.Equal(60m, events.Single(e => e.DemandKey == "A").Qty);
+        Assert.Equal(40m, events.Single(e => e.DemandKey == "B").Qty);
+    }
+
+    // ── ⑱ 份额序号查不到 ⇒ fail-closed：不回落 Task 需求、不填 0 ──
+    [Fact]
+    public void 份额序号不可证_拒绝且不回落Task需求()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "A", 10, 900, Work0, Work0.AddHours(1), qty: 100m)
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 99, ComponentQty = 100m }
+        };
+        var request = new DomainSolveRequest
+        {
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 1, DemandKey = "A", SupplyType = "PRODUCTION_INSTRUCTION" }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(events);
+        var rejection = Assert.Single(rejections);
+        Assert.Equal(K06QuantityEventRejectReasons.ShareIdentityUnknown, rejection.Reason);
+        Assert.Equal("A", rejection.DemandKey);
+    }
+
+    // ── ⑲ 同一 SH 键跨两个必要 Stage：各一条 100，不跨 Stage 合成 200 ──
+    [Fact]
+    public void SH整单_两个必要Stage各一条_不跨Stage合成()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "d1", 20, 900, Work0, Work0.AddHours(1), qty: 100m, stage: "S1"),
+            Task("T2", "d1", 20, 901, Work0.AddHours(2), Work0.AddHours(3), qty: 100m, stage: "S2")
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 1, ComponentQty = 100m },
+            new() { FinalDraftId = "T2", AllocationSequence = 2, ComponentQty = 100m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 20, NetOutputQty = 100m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "INTER_FACTORY_ORDER", SupplyKey = "SH-1" },
+                new() { AllocationSequence = 2, DemandKey = "d1", SupplyType = "INTER_FACTORY_ORDER", SupplyKey = "SH-1" }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(rejections);
+        Assert.Equal(2, events.Count);                          // 不是一条 200
+        Assert.Equal(100m, events.Single(e => e.StageCode == "S1").Qty);
+        Assert.Equal(100m, events.Single(e => e.StageCode == "S2").Qty);
+        Assert.Equal(Work0.AddHours(1), events.Single(e => e.StageCode == "S1").At);
+        Assert.Equal(Work0.AddHours(3), events.Single(e => e.StageCode == "S2").At);
+    }
+
+    // ── ⑲b SH 身份无真实 SupplyKey ⇒ fail-closed，不得原样留存 ──
+    [Fact]
+    public void SH身份无Key_拒绝而不原样留存()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("T1", "d1", 20, 900, Work0, Work0.AddHours(1), qty: 100m, stage: "S1")
+        };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "T1", AllocationSequence = 1, ComponentQty = 100m }
+        };
+        var request = new DomainSolveRequest
+        {
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "d1", MaterialId = 20, NetOutputQty = 100m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 1, DemandKey = "d1", SupplyType = "INTER_FACTORY_ORDER", SupplyKey = "" }
+            }
+        };
+
+        var (events, rejections) = K06BatchLedger.BuildQuantityTimeEvents(tasks, shares, request);
+
+        Assert.Empty(events);
+        Assert.Equal(K06QuantityEventRejectReasons.ShKeyMissing, Assert.Single(rejections).Reason);
+    }
+
+    // ── ⑳ 失败提交：完整基线对象原样恢复，版本与上一份合法写集不变 ──
+    [Fact]
+    public void 失败提交_恢复完整基线对象_版本与写集不变()
+    {
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("A1", "dA", 10, 900, Work0, Work0.AddHours(1), execBatch: "B1", qty: 10m, priority: 7),
+            Task("A2", "dB", 11, 901, Work0, Work0.AddHours(1), execBatch: "B1", qty: 10m, priority: 8)
+        };
+        var ctx = new ConstraintContext();
+        ctx.ResourceCalendars[900] = new List<TimeWindow> { new(Work0, Work0.AddHours(10)) };
+        ctx.ResourceCalendars[901] = new List<TimeWindow> { new(Work0, Work0.AddHours(2)) };
+        var ledger = new K06BatchLedger();
+
+        // 第一次：原地重排可成功（两台资源都能装下 0–1h）。
+        var first = ledger.TryApplyWithState(
+            tasks, Request(), ctx, "B1", Work0, expectedVersion: 0, shares: null, out var firstRefusal);
+        Assert.True(first, firstRefusal);
+        Assert.Equal(1, ledger.Version);
+
+        var afterFirst = tasks.ToList();
+        var writeSetAfterFirst = ledger.LastWriteSet;
+        Assert.NotNull(writeSetAfterFirst);
+
+        // 第二次：A1 能移到 2h，A2 的资源窗只有 0–1h ⇒ 找不到合法槽，整次撤销。
+        var second = ledger.TryApplyWithState(
+            tasks, Request(), ctx, "B1", Work0.AddHours(2), expectedVersion: 1, shares: null, out var secondRefusal);
+        Assert.False(second);
+        Assert.Contains("K06_NO_LEGAL_SLOT", secondRefusal);
+
+        // ① 任务表回到第一次提交后的**同一批对象**（完整字段，不只时间）
+        Assert.Equal(afterFirst.Count, tasks.Count);
+        for (var i = 0; i < tasks.Count; i++) Assert.Same(afterFirst[i], tasks[i]);
+        Assert.Equal(7, tasks[0].Priority);
+        Assert.Equal(8, tasks[1].Priority);
+        Assert.Equal(0m, tasks[0].SetupTime);
+
+        // ② 版本不递增，上一份合法写集不被清空
+        Assert.Equal(1, ledger.Version);
+        Assert.Same(writeSetAfterFirst, ledger.LastWriteSet);
+        Assert.Equal(1, ledger.LastWriteSet!.Version);
+    }
+
     // ─────────────────────────── 夹具 ───────────────────────────
 
     private static List<FinalTaskDraft> TwoLayerTasks()
@@ -519,7 +881,15 @@ public class K06StageBatchLedgerTests
             Task("P1", "demand_P1", 201, 901, Work0.AddHours(1), Work0.AddHours(2), execBatch: "B2", stage: "S2")
         };
 
-    private static DomainSolveRequest Request() => new() { PlanningEnd = new DateTime(2027, 1, 1) };
+    private static DomainSolveRequest Request() => new()
+    {
+        PlanningEnd = new DateTime(2027, 1, 1),
+        LogicalProductionDemands = new List<LogicalProductionDemand>
+        {
+            new() { LogicalDemandKey = "demand_D", MaterialId = 101, NetOutputQty = 1m },
+            new() { LogicalDemandKey = "demand_P1", MaterialId = 201, NetOutputQty = 1m }
+        }
+    };
 
     private static ConstraintContext Ctx()
     {

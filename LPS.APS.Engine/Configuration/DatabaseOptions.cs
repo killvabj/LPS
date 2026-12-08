@@ -41,6 +41,17 @@ public class DatabaseConnectionOptions
     public bool Pooling { get; set; } = true;
 
     /// <summary>
+    /// 只读**重查询**并发闸门槽数（按库各一份；默认 8）。
+    ///
+    /// <para>只作用于 <c>QueryPooledHeavyAsync</c> / <c>QueryFirstOrDefaultPooledHeavyAsync</c>：
+    /// 同一库同时打到数据库的重查询不超过该值，其余在应用内排队（等的是闸门，不是进程级单连接）。</para>
+    /// <para>与 <see cref="MaxPoolSize"/>（连接池上限）不是一回事：池上限管"最多开多少条物理连接"，
+    /// 本值管"最多允许几条重查询同时压库"。4 发并发已在库侧实测无劣化（2026-12-02 5号位 P02 实测），
+    /// 取 8 留一倍余量。</para>
+    /// </summary>
+    public int HeavyReadConcurrency { get; set; } = 8;
+
+    /// <summary>
     /// 是否只读
     /// </summary>
     public bool ReadOnly { get; set; } = false;

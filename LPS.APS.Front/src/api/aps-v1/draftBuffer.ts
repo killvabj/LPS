@@ -14,6 +14,11 @@
  * 2026-11-18：`buildPutBody` 由「5 个 `*Json` 主题列」扩为「5 主题 + `crossFactoryLeadTimeRulesJson`」
  *   —— 依据 3号位《跨厂LT 走通用参数接口与快照保留_回执 v1.1_20261117》。
  *   ⚠️ 第三个参数**不给** ⇒ 该键**不进请求体**（后端语义＝「本次不维护本块，保留既有快照值」）。
+ *
+ * 2026-12-02：`ParameterRow` 增 `required`（字段目录标了必填的字段 ⇒ 行上标「必填」）
+ *   —— 依据 3号位《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR · 页面口径说明 v1.0_20261202》
+ *   （`Lock.Trigger.ProtectedOrderTypes` 为必填门槛，后端发布期报 `INVALID_LOCK_ORDERTYPES`）。
+ *   ⚠️ 本层只**透传标记**，不做任何值改写（不预填、不兜底）。
  */
 
 import type {
@@ -74,6 +79,8 @@ export interface ParameterRow {
   hidden?: boolean
   /** D 类 V1 固定 ⇒ 只读展示（editable 同时为 false） */
   fixed?: boolean
+  /** 必填字段（后端发布校验会拦；目前只有需求保护触发门槛）⇒ 行上标「必填」 */
+  required?: boolean
   /** 启发式推断是否敏感 */
   sensitive: boolean
   /** 启发式推断是否可编辑 */
@@ -115,6 +122,7 @@ export function flattenBlocks(blocks: ParameterSetBlocks): ParameterRow[] {
           inert: isInertBlockField(block, keyPath),
           hidden,
           fixed,
+          required: def?.required,
           sensitive: isSensitive(keyPath),
           editable: !hidden && !fixed && isTextList && isEditable(keyPath)
         })
@@ -137,6 +145,7 @@ export function flattenBlocks(blocks: ParameterSetBlocks): ParameterRow[] {
         inert: isInertBlockField(block, keyPath),
         hidden,
         fixed,
+        required: def?.required,
         sensitive: isSensitive(keyPath),
         editable: !hidden && !fixed && isEditable(keyPath)
       })

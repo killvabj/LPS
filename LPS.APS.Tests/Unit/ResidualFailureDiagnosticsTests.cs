@@ -54,6 +54,31 @@ public class ResidualFailureDiagnosticsTests
         Assert.NotEqual(Phase2BlockCodes.Unknown, diag.RootCauseCode);
     }
 
+    // ── ①b I-07 补证：**多候选**（2 批 / 3 批）全部失败 ⇒ 胜者诊断仍被回填，不被候选隔离吞掉 ──
+    [Fact]
+    public void 多候选全部失败_胜者诊断仍回填()
+    {
+        // 夹具自检口径（构造保证 ≥2 个批方案候选）：
+        //   数量 120、min 40、max 60 ⇒ 经济参考批数 = ceil(120/60)=2，可成批数上界 = floor(120/40)=3
+        //   ⇒ 候选批数 {2,3}（外加基线）都会进 `EnumerateLegalBatchPlanCandidatesWithBudget`。
+        //   单件工时 600s、首批最少 40 件 ⇒ 首批就 400min > 日历 6h(360min) ⇒ **每个候选都在第 0 批失败**（零进展）。
+        var request = BuildMultiCandidateFailingRequest();
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(request);
+
+        var result = new PhaseTwoInitialScheduler().Schedule(
+            request, constraints, CancellationToken.None);
+
+        Assert.DoesNotContain(result.ScheduledTasks, t => t.SourceDraftId == "d_multi");
+        Assert.Contains("d_multi", result.UnscheduledDemandKeys);
+
+        // 关键断言：候选试跑在克隆上下文里跑，胜者那份诊断必须回填到父上下文（否则多候选失败时诊断整体消失）。
+        Assert.True(constraints.Phase2BlockDiagnostics.TryGetValue("d_multi", out var diag),
+            "多候选全部失败后，胜者的 Phase2 失败诊断被吞掉了");
+        Assert.NotEqual(Phase2BlockCodes.Unknown, diag!.FirstRejectionCode);
+        Assert.NotEqual(Phase2BlockCodes.Unknown, diag.RootCauseCode);
+        Assert.StartsWith("P2_", diag.FirstRejectionCode);
+    }
+
     // ── ② 只有成功需求 ⇒ 诊断集合为空（不凭空造诊断） ──
     [Fact]
     public void 全部成功_诊断集合为空()
@@ -132,6 +157,84 @@ public class ResidualFailureDiagnosticsTests
             }
         };
     }
+
+    /// <summary>
+    /// 多批方案候选都失败的单需求夹具：数量 120 / min 40 / max 60 ⇒ 候选批数 {2,3}；
+    /// 单件 600s、日历 6h ⇒ 首批（≥40 件 = 400min）就装不下，所有候选零进展失败。
+    /// </summary>
+    private static DomainSolveRequest BuildMultiCandidateFailingRequest()
+        => new()
+        {
+            PlanVersionId = 1,
+            DomainKey = "DOMAIN",
+            PlanningStart = D0,
+            PlanningEnd = D1,
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new()
+                {
+                    LogicalDemandKey = "d_multi",
+                    PlanVersionId = 1L,
+                    DomainKey = "DOMAIN",
+                    AllocationSequence = 1,
+                    DemandKey = "d_multi",
+                    MaterialId = 1,
+                    FactoryId = 1,
+                    StartStageCode = "S1",
+                    NetOutputQty = 120m,
+                    PlannedProcessQty = 120m,
+                    RequiredAvailableTime = D1,
+                    DemandSequence = 1
+                }
+            },
+            RoutingOperations = new List<RoutingOperation>
+            {
+                new()
+                {
+                    MaterialId = 1, ProductionDepartmentId = DeptId, RouteCode = "DEFAULT",
+                    PathId = 1, OperationCode = "OP10", StageCode = "S1",
+                    StandardDuration = 600m, SetupTime = 0m
+                }
+            },
+            OperationResourceEligibility = new List<OperationResourceEligibility>
+            {
+                new()
+                {
+                    MaterialId = 1, ProductionDepartmentId = DeptId, RouteCode = "DEFAULT",
+                    OperationCode = "OP10", ResourceId = 1, Priority = 1, CapacityFactor = 1m
+                }
+            },
+            MaterialStageDepartmentContexts = new List<MaterialStageDepartmentContextDto>
+            {
+                new() { MaterialId = 1, StageCode = "S1", ProductionDepartmentId = DeptId }
+            },
+            Resources = new List<ResourceDefinition>
+            {
+                new() { ResourceId = 1, ResourceCode = "R1", FactoryCode = "F1", Capacity = 1m }
+            },
+            CalendarSlots = new List<ResourceCalendarSlot>
+            {
+                // 6h 窗装不下任何首批（40 件 × 600s = 400min > 360min）。
+                new() { ResourceId = 1, Start = D0, End = D0.AddHours(6), IsAvailable = true }
+            },
+            MaterialConstraints = new List<MaterialAvailabilitySlice>
+            {
+                new() { AllocationSequence = 1, MaterialId = 1, FactoryId = 1, Quantity = 1000m, AvailableTime = D0 }
+            },
+            StrategySnapshot = new SolverStrategySnapshot
+            {
+                Parameters = new FiniteCapacityParameters { SchedulingDirection = "FORWARD" },
+                BatchPolicies = new[]
+                {
+                    new BatchPolicyRuleSnapshot
+                    {
+                        MaterialId = 1, ProductionDepartmentId = DeptId,
+                        MinExecutionBatchQty = 40m, MaxExecutionBatchQty = 60m,
+                        AllowSplit = true, AllowMerge = false
+                    }
+                }
+            }
+        };
 
     private static LogicalProductionDemand Demand(string key, int materialId, int seq)
         => new()

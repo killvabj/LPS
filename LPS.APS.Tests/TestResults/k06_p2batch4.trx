@@ -1,0 +1,34 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="56af8bdc-a9d4-420f-9fc1-af8717931324" name="C02525@CN1000-7050D4HV 2026-12-05 13:52:30" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-05T13:52:30.1929898+08:00" queuing="2026-12-05T13:52:30.1929903+08:00" start="2026-12-05T13:52:29.3081775+08:00" finish="2026-12-05T13:52:30.1992763+08:00" />
+  <TestSettings name="default" id="4f309054-3bb1-47b8-87af-cf268d2a669f">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-05_13_52_30" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="d65e854f-f80a-4ea0-8918-8addd1b91266" testId="519c5c0e-ad79-8df8-1386-5ab9d745d801" testName="LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20" computerName="CN1000-7050D4HV" duration="00:00:00.1370483" startTime="2026-12-05T13:52:30.1247438+08:00" endTime="2026-12-05T13:52:30.1247561+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d65e854f-f80a-4ea0-8918-8addd1b91266" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="519c5c0e-ad79-8df8-1386-5ab9d745d801">
+      <Execution id="d65e854f-f80a-4ea0-8918-8addd1b91266" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06P2BatchPartialTests" name="供给只有20_父可拆40成20加20_只落第一批20_U20" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="519c5c0e-ad79-8df8-1386-5ab9d745d801" executionId="d65e854f-f80a-4ea0-8918-8addd1b91266" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="1" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.12]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.32]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.49]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

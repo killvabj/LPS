@@ -45,7 +45,12 @@ public sealed class DemandStageTimingResultRow
     /// <summary><c>ROOT</c> / <c>EDGE</c>（取自需求角色，非链路推断）。</summary>
     public string? StageScopeType { get; init; }
 
-    /// <summary>需求净产出量 Q。</summary>
+    /// <summary>
+    /// 需求净产出量 Q —— **本行所属 `LogicalDemandKey` 的净量**。
+    /// ⚠ 它**不必然等于合并需求节点**（如 X=100）的总量：一个合并节点可能产生多条 LPD/多行，
+    ///   各行只带自己那一片的量；**不得按行累加成节点总量，也不得把各边 `BindingRefs.Qty` 在此重复携带**
+    ///   （0号位 2026-12-04 联合裁决 §55.5）。
+    /// </summary>
     public decimal DemandNetQty { get; init; }
 
     /// <summary>
@@ -106,7 +111,9 @@ public static class DemandStageTimingResultType
 public static class DemandStageTimingTimeStatus
 {
     /// <summary>
-    /// <c>CompletionTimeCertain = true</c>：时间由真实事实推出，可作承诺／供给可用时间。
+    /// <c>CompletionTimeCertain = true</c>：时间由真实事实推出（**时间可信**）。
+    /// <para>⚠ 可信 **≠** 承诺（0号位 2026-12-03 v1.5 §2.5 第四）：本值只说明该时间不是估值，
+    /// **不得**据此转成 COMMITTED／客户交期承诺；承诺只看 `PeggingSupplyAllocation.CommitmentStatus`。</para>
     /// **值必须与已批准 DDL 的 `CK_ADSTR_TimeStatus` 一致**（CALCULATED／UNCERTAIN／UNAVAILABLE）——
     /// 2026-11-29 实测：原值域写成 CERTAIN/UNCERTAIN/UNKNOWN，与约束不相容，A34 行从未写入成功。
     /// </summary>

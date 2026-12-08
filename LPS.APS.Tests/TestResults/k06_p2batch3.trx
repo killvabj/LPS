@@ -1,0 +1,145 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="9b8ea71c-20e7-48ed-9908-200486a99591" name="C02525@CN1000-7050D4HV 2026-12-05 13:51:59" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-05T13:51:59.6744549+08:00" queuing="2026-12-05T13:51:59.6744552+08:00" start="2026-12-05T13:51:58.8201951+08:00" finish="2026-12-05T13:51:59.7533443+08:00" />
+  <TestSettings name="default" id="855354f5-8b40-44da-a8e7-89b26443c5ee">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-05_13_51_59" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="f7563342-653e-4fdf-b0f5-468db1616bd9" testId="4e535d7a-f175-2bee-65db-1d8eed93c8c4" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" computerName="CN1000-7050D4HV" duration="00:00:00.0013205" startTime="2026-12-05T13:51:59.6497909+08:00" endTime="2026-12-05T13:51:59.6497910+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f7563342-653e-4fdf-b0f5-468db1616bd9" />
+    <UnitTestResult executionId="3eaee9f7-6985-41fa-aa80-6395fc7ae16a" testId="dcf82123-50b6-6ad7-e719-8008ec5f921c" testName="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests.共享子件两父_按顺序消费_P先T1_B等T2" computerName="CN1000-7050D4HV" duration="00:00:00.1018592" startTime="2026-12-05T13:51:59.5984938+08:00" endTime="2026-12-05T13:51:59.5984940+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3eaee9f7-6985-41fa-aa80-6395fc7ae16a" />
+    <UnitTestResult executionId="08b8a139-9f06-4d05-964e-b1780c0819ad" testId="bc79f02f-5d72-5d6f-e600-a47eb4581e79" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.B先提交40_A后修复_供给60_总提交不得超过60" computerName="CN1000-7050D4HV" duration="00:00:00.0674704" startTime="2026-12-05T13:51:59.7008209+08:00" endTime="2026-12-05T13:51:59.7008210+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="08b8a139-9f06-4d05-964e-b1780c0819ad" />
+    <UnitTestResult executionId="310fa365-6ad9-42ab-be01-70ab2d77eaf1" testId="096b3467-f653-e465-7b37-88f333bd30a4" testName="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边第二来源只有19_总49_不得放行整批50" computerName="CN1000-7050D4HV" duration="00:00:00.1104550" startTime="2026-12-05T13:51:59.6071194+08:00" endTime="2026-12-05T13:51:59.6071197+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="310fa365-6ad9-42ab-be01-70ab2d77eaf1" />
+    <UnitTestResult executionId="9df0ba0e-367a-4394-ab13-74d23cd93db9" testId="fc8958d1-e7e4-3e46-eecb-df782eb6836d" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20" computerName="CN1000-7050D4HV" duration="00:00:00.1352318" startTime="2026-12-05T13:51:59.6319098+08:00" endTime="2026-12-05T13:51:59.6319103+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9df0ba0e-367a-4394-ab13-74d23cd93db9" />
+    <UnitTestResult executionId="f5850c1d-98b4-4300-b331-03e19cc8f6d2" testId="519c5c0e-ad79-8df8-1386-5ab9d745d801" testName="LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20" computerName="CN1000-7050D4HV" duration="00:00:00.1335745" startTime="2026-12-05T13:51:59.6531561+08:00" endTime="2026-12-05T13:51:59.6531563+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f5850c1d-98b4-4300-b331-03e19cc8f6d2">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Collections differ&#xD;
+           ↓ (pos 0)&#xD;
+Expected: [20, 20]&#xD;
+Actual:   [14, 13, 13]&#xD;
+           ↑ (pos 0)</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06P2BatchPartialTests.cs:line 42&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="34652ce9-54cc-479a-9230-905f7c2069f5" testId="258aa26c-1cb7-4418-bf78-c5ebd8b4c1df" testName="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.后序父先占T1_优先父修复只能等T2" computerName="CN1000-7050D4HV" duration="00:00:00.0073571" startTime="2026-12-05T13:51:59.7095355+08:00" endTime="2026-12-05T13:51:59.7095358+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="34652ce9-54cc-479a-9230-905f7c2069f5" />
+    <UnitTestResult executionId="abfae8b5-91ea-406a-8ab3-e24400a6d767" testId="b2206354-8b1e-51c9-3ebe-23c9adab6ec3" testName="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.全PI两批_A需60得T1_B需40得T2_P5不推回" computerName="CN1000-7050D4HV" duration="00:00:00.2053622" startTime="2026-12-05T13:51:59.7020427+08:00" endTime="2026-12-05T13:51:59.7020429+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="abfae8b5-91ea-406a-8ab3-e24400a6d767" />
+    <UnitTestResult executionId="0e832aa3-4101-459e-8153-dd46d71a758f" testId="eca8dbd5-aabb-1ef7-e1df-a0f859741905" testName="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" computerName="CN1000-7050D4HV" duration="00:00:00.0182744" startTime="2026-12-05T13:51:59.6254535+08:00" endTime="2026-12-05T13:51:59.6254536+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="0e832aa3-4101-459e-8153-dd46d71a758f" />
+    <UnitTestResult executionId="dfef8f6c-c8c8-49ba-b096-e4c90fbc386a" testId="b334286c-8536-7c98-8be6-1d724753f534" testName="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests.释放后序B_A可取40_再评B不得再交40_失败恢复原账" computerName="CN1000-7050D4HV" duration="00:00:00.0335890" startTime="2026-12-05T13:51:59.5320206+08:00" endTime="2026-12-05T13:51:59.5320379+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="dfef8f6c-c8c8-49ba-b096-e4c90fbc386a" />
+    <UnitTestResult executionId="f8cd9799-b3e8-4376-87cf-3b7af88ff26f" testId="c2907582-aae8-e287-a5be-3e0f7b8e59cd" testName="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests.父件只需子件首批_生产入口修复下界取阈值时点而非全部完工" computerName="CN1000-7050D4HV" duration="00:00:00.0009861" startTime="2026-12-05T13:51:59.5995306+08:00" endTime="2026-12-05T13:51:59.5995308+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f8cd9799-b3e8-4376-87cf-3b7af88ff26f" />
+    <UnitTestResult executionId="8456ba97-de63-438b-9a76-81b69b410712" testId="2e27e5a2-1cc1-4333-24fd-c660864a2857" testName="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.父需100_等T2" computerName="CN1000-7050D4HV" duration="00:00:00.0014312" startTime="2026-12-05T13:51:59.7133101+08:00" endTime="2026-12-05T13:51:59.7133102+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8456ba97-de63-438b-9a76-81b69b410712" />
+    <UnitTestResult executionId="4b3fedb2-09ac-4faa-aef4-7ffee4171b24" testId="7cb64d42-b8fb-d245-ca38-0d5e9e4aa2b7" testName="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.库存30加PI40加40_A得T1_B得T2_库存不双计" computerName="CN1000-7050D4HV" duration="00:00:00.0013354" startTime="2026-12-05T13:51:59.7146955+08:00" endTime="2026-12-05T13:51:59.7146956+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4b3fedb2-09ac-4faa-aef4-7ffee4171b24" />
+    <UnitTestResult executionId="669d3ae3-11cb-410c-9544-6773edde5e1e" testId="c28ef172-db5d-fe74-986a-34571c78590f" testName="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests.T1只有60_后序B占40_A需40_必须等T2" computerName="CN1000-7050D4HV" duration="00:00:00.0087710" startTime="2026-12-05T13:51:59.5404337+08:00" endTime="2026-12-05T13:51:59.5404340+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="669d3ae3-11cb-410c-9544-6773edde5e1e" />
+    <UnitTestResult executionId="18032975-be95-4f8f-8bad-9eb376a07c39" testId="3e1162db-46c1-6b80-29cf-6a873f9f2c0c" testName="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.P4跨窗修复_后序父已占T1_A等T2" computerName="CN1000-7050D4HV" duration="00:00:00.0022181" startTime="2026-12-05T13:51:59.7117889+08:00" endTime="2026-12-05T13:51:59.7117890+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="18032975-be95-4f8f-8bad-9eb376a07c39" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="519c5c0e-ad79-8df8-1386-5ab9d745d801">
+      <Execution id="f5850c1d-98b4-4300-b331-03e19cc8f6d2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06P2BatchPartialTests" name="供给只有20_父可拆40成20加20_只落第一批20_U20" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.B先提交40_A后修复_供给60_总提交不得超过60" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="bc79f02f-5d72-5d6f-e600-a47eb4581e79">
+      <Execution id="08b8a139-9f06-4d05-964e-b1780c0819ad" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="B先提交40_A后修复_供给60_总提交不得超过60" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.P4跨窗修复_后序父已占T1_A等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3e1162db-46c1-6b80-29cf-6a873f9f2c0c">
+      <Execution id="18032975-be95-4f8f-8bad-9eb376a07c39" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests" name="P4跨窗修复_后序父已占T1_A等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests.共享子件两父_按顺序消费_P先T1_B等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="dcf82123-50b6-6ad7-e719-8008ec5f921c">
+      <Execution id="3eaee9f7-6985-41fa-aa80-6395fc7ae16a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests" name="共享子件两父_按顺序消费_P先T1_B等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.库存30加PI40加40_A得T1_B得T2_库存不双计" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="7cb64d42-b8fb-d245-ca38-0d5e9e4aa2b7">
+      <Execution id="4b3fedb2-09ac-4faa-aef4-7ffee4171b24" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests" name="库存30加PI40加40_A得T1_B得T2_库存不双计" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fc8958d1-e7e4-3e46-eecb-df782eb6836d">
+      <Execution id="9df0ba0e-367a-4394-ab13-74d23cd93db9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="A允拆20_后序B占40_供给60_只落合法20_U20" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边第二来源只有19_总49_不得放行整批50" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="096b3467-f653-e465-7b37-88f333bd30a4">
+      <Execution id="310fa365-6ad9-42ab-be01-70ab2d77eaf1" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests" name="同一边第二来源只有19_总49_不得放行整批50" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests.释放后序B_A可取40_再评B不得再交40_失败恢复原账" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b334286c-8536-7c98-8be6-1d724753f534">
+      <Execution id="dfef8f6c-c8c8-49ba-b096-e4c90fbc386a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests" name="释放后序B_A可取40_再评B不得再交40_失败恢复原账" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.父需100_等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="2e27e5a2-1cc1-4333-24fd-c660864a2857">
+      <Execution id="8456ba97-de63-438b-9a76-81b69b410712" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests" name="父需100_等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.全PI两批_A需60得T1_B需40得T2_P5不推回" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b2206354-8b1e-51c9-3ebe-23c9adab6ec3">
+      <Execution id="abfae8b5-91ea-406a-8ab3-e24400a6d767" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests" name="全PI两批_A需60得T1_B需40得T2_P5不推回" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests.后序父先占T1_优先父修复只能等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="258aa26c-1cb7-4418-bf78-c5ebd8b4c1df">
+      <Execution id="34652ce9-54cc-479a-9230-905f7c2069f5" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SharedLedgerSolveAsyncTests" name="后序父先占T1_优先父修复只能等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests.T1只有60_后序B占40_A需40_必须等T2" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c28ef172-db5d-fe74-986a-34571c78590f">
+      <Execution id="669d3ae3-11cb-410c-9544-6773edde5e1e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06ReleaseCandidateLedgerTests" name="T1只有60_后序B占40_A需40_必须等T2" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="eca8dbd5-aabb-1ef7-e1df-a0f859741905">
+      <Execution id="0e832aa3-4101-459e-8153-dd46d71a758f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests" name="同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="4e535d7a-f175-2bee-65db-1d8eed93c8c4">
+      <Execution id="f7563342-653e-4fdf-b0f5-468db1616bd9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests.父件只需子件首批_生产入口修复下界取阈值时点而非全部完工" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c2907582-aae8-e287-a5be-3e0f7b8e59cd">
+      <Execution id="f8cd9799-b3e8-4376-87cf-3b7af88ff26f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.P4RequiredQuantityFloorRepairEntryTests" name="父件只需子件首批_生产入口修复下界取阈值时点而非全部完工" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="4e535d7a-f175-2bee-65db-1d8eed93c8c4" executionId="f7563342-653e-4fdf-b0f5-468db1616bd9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="dcf82123-50b6-6ad7-e719-8008ec5f921c" executionId="3eaee9f7-6985-41fa-aa80-6395fc7ae16a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="bc79f02f-5d72-5d6f-e600-a47eb4581e79" executionId="08b8a139-9f06-4d05-964e-b1780c0819ad" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="096b3467-f653-e465-7b37-88f333bd30a4" executionId="310fa365-6ad9-42ab-be01-70ab2d77eaf1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fc8958d1-e7e4-3e46-eecb-df782eb6836d" executionId="9df0ba0e-367a-4394-ab13-74d23cd93db9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="519c5c0e-ad79-8df8-1386-5ab9d745d801" executionId="f5850c1d-98b4-4300-b331-03e19cc8f6d2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="258aa26c-1cb7-4418-bf78-c5ebd8b4c1df" executionId="34652ce9-54cc-479a-9230-905f7c2069f5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b2206354-8b1e-51c9-3ebe-23c9adab6ec3" executionId="abfae8b5-91ea-406a-8ab3-e24400a6d767" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="eca8dbd5-aabb-1ef7-e1df-a0f859741905" executionId="0e832aa3-4101-459e-8153-dd46d71a758f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b334286c-8536-7c98-8be6-1d724753f534" executionId="dfef8f6c-c8c8-49ba-b096-e4c90fbc386a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c2907582-aae8-e287-a5be-3e0f7b8e59cd" executionId="f8cd9799-b3e8-4376-87cf-3b7af88ff26f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2e27e5a2-1cc1-4333-24fd-c660864a2857" executionId="8456ba97-de63-438b-9a76-81b69b410712" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7cb64d42-b8fb-d245-ca38-0d5e9e4aa2b7" executionId="4b3fedb2-09ac-4faa-aef4-7ffee4171b24" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c28ef172-db5d-fe74-986a-34571c78590f" executionId="669d3ae3-11cb-410c-9544-6773edde5e1e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3e1162db-46c1-6b80-29cf-6a873f9f2c0c" executionId="18032975-be95-4f8f-8bad-9eb376a07c39" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="15" executed="15" passed="14" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.50]       Assert.Equal() Failure: Collections differ&#xD;
+[xUnit.net 00:00:00.50]                  ↓ (pos 0)&#xD;
+[xUnit.net 00:00:00.50]       Expected: [20, 20]&#xD;
+[xUnit.net 00:00:00.50]       Actual:   [14, 13, 13]&#xD;
+[xUnit.net 00:00:00.50]                  ↑ (pos 0)&#xD;
+[xUnit.net 00:00:00.50]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.50]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06P2BatchPartialTests.cs(42,0): at LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20()&#xD;
+[xUnit.net 00:00:00.50]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.50]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.56]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-05T13:51:59.6834030+08:00">
+        <Text>[xUnit.net 00:00:00.50]     LPS.APS.Tests.Unit.K06P2BatchPartialTests.供给只有20_父可拆40成20加20_只落第一批20_U20 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

@@ -134,8 +134,9 @@ public class RoutelessDiagnosticAttributionTests
                     MaterialId = M,
                     Stages = new List<StageSequenceStep>
                     {
-                        new() { StageCode = "CS1", StageSeq = 10 },
-                        new() { StageCode = "CS2", StageSeq = 20 }
+                        // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
+                        new() { StageCode = "CS1", StageSeq = 10, StageFactoryCode = "F1", StageFactoryId = 1 },
+                        new() { StageCode = "CS2", StageSeq = 20, StageFactoryCode = "F1", StageFactoryId = 1 }
                     }
                 }
             },

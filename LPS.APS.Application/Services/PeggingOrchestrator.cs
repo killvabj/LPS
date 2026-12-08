@@ -702,7 +702,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             }
 
             progress.Begin("④ 构建求解请求(装载+投影)");
-            var (solveRequest, overCommitEvents, peggingMs, _) =
+            var (solveRequest, overCommitEvents, peggingMs, _, bindingEdgeMeta) =
                 await BuildSolveRequestAsync(
                     request, voucher, frozenSnapshot, continuityFacts, bomSnapshot, sw, cancellationToken);
 
@@ -814,7 +814,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     // A34 的 StageSegmentsJson 需要「Stage 顺序／执行厂」；都在链目录里，原样透传不重算。
                     solveRequest.StageChainDefinitions,
                     // A34 `InputDigest`（G4 07 v5.1.18 §A34：新 Run 应与同次 Solve DTO 摘要一致）
-                    solveInputDigest);
+                    solveInputDigest,
+                    // A34 `BindingRefs` 的边级父 LPD＋真实父边必要量（PM 联合裁决 §55.4/§55.5）：
+                    //   在构建求解请求时算出、原样透传；落库段不重算（重算会与求解用的那份分叉）。
+                    bindingEdgeMeta);
             persistSw.Stop();
             _logger.LogInformation(
                 "[Pegging] 统一事务落库: Task={Tasks}, Pegging={Pegging}, SupplyAllocation={Alloc}",
@@ -1271,7 +1274,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         DomainSolveRequest SolveRequest,
         List<ContinuityOverCommitEvent> OverCommits,
         long PeggingMs,
-        IReadOnlyList<LogicalProductionDemand> PreBucketingDemands)>
+        IReadOnlyList<LogicalProductionDemand> PreBucketingDemands,
+        BindingEdgeMeta BindingEdgeMeta)>
         BuildSolveRequestAsync(
             PeggingExecutionRequest request,
             PeggingResultVoucher voucher,
@@ -1531,7 +1535,17 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   `DEFAULT / 1` 不得作为归一化后的业务真值；A/B 必须发固定真实 Route/Path。
         //   真值来源唯一：5号位 按 slice 交付（唯一命中才交付、歧义/无匹配留 null），我方原样消费、不补默认值。
         // 运行期留痕：一条统计日志（已带真值 / 缺 RouteCode / 缺 PathId / 物料无路由 / 载荷多条路径样本）。
-        DiagnoseContinuationRouteIdentities(voucher, routingOperations, _logger);
+        // 2026-12-03：加工 A/B 的码前缀补 PathId —— 取本 Run 连续份额涉及工单的 TechProcessNum。
+        var contWorkOrders = voucher.LogicalProductionDemands
+            .Where(d => d.IsContinuation)
+            .Select(d => ExtractMesWorkOrderNo(d.LogicalDemandKey))
+            .Where(w => !string.IsNullOrEmpty(w))
+            .Cast<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var techByWorkOrder = await LoadTechProcessFactsByWorkOrderAsync(
+            request.SchedulingContext?.ScheduleRunId ?? 0, contWorkOrders, cancellationToken);
+        DiagnoseContinuationRouteIdentities(voucher, routingOperations, _logger, techByWorkOrder);
 
         // ④ 数量单位回填（2026-10-09，P1-08 方案a 取值源修正）：需求**自身物料**的 Material.UOM
         //   → LogicalProductionDemand.UOM。原实现从不在 BuildLogicalProductionDemand 里赋值 ⇒ PV2 实测
@@ -1726,7 +1740,29 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         var linksBeforeFill = voucher.MaterialRequirementLinks.Count(l => !string.IsNullOrEmpty(l.ProducerLogicalDemandKey));
         var linksTotal = voucher.MaterialRequirementLinks.Count;
         var shToSourceLpd = await BuildShToSourceLpdMapAsync(voucher, BomSourcePlanVersionId(request));
+        // 2026-12-04（0号位 联合裁决 §55.5）：`BindingRefs.Qty` 必须承载**真实父边必要需求量**。
+        //   该值在 link 构造时写入（父产出×单耗 / demandQty），但 `LinkSharedPiProductionSource`
+        //   会把 `RequiredQty` **重写为生产来源承接份额**（单源=该源份额、多源按份额拆边）。
+        //   ⇒ 必须在重写**之前**留快照；重写后不得再拿 `RequiredQty` 当父边量
+        //   （否则 A60/B40 的合计 100 会被 PI 承接的 70 冒充）。
+        var edgeRequirementSnapshot = SnapshotEdgeRequirements(voucher.MaterialRequirementLinks);
         var piLinkStat = LinkSharedPiProductionSource(voucher, shToSourceLpd);
+
+        // ── 2026-12-08：SH 源厂 link 的跨厂 Lag（BFS 边在 LinkSharedPiProductionSource 才回填 producer）──
+        //   上一轮只读探针：link `999725_1 → 999725_27`（Qty 1162）Lag=0，消费者是 FG 需求（CN），
+        //   SH 源厂 BJ ⇒ 应按 BJ→CN 24h=1440。此前 r14800 只修 SH 专边，专边在“消费需求无 LPD”时不建。
+        var shLagPatched = ApplyShLagToLinksBySourceLpd(
+            voucher.MaterialRequirementLinks,
+            voucher.LogicalProductionDemands,
+            shToSourceLpd,
+            voucher.SupplyAllocations,
+            frozenSnapshot.CrossFactoryLeadTimeRules);
+        if (shLagPatched.Patched > 0 || shLagPatched.NoRule > 0)
+        {
+            Console.WriteLine(
+                $"[Pegging][CF-007] SH 源厂 link 跨厂 Lag 后处理：对齐 {shLagPatched.Patched} 条"
+                + $"｜规则未命中 {shLagPatched.NoRule} 条（保持原值）｜同厂置 0 {shLagPatched.SameFactory} 条");
+        }
         if (piLinkStat.Linked > 0 || piLinkStat.PiWithMultiLpd > 0)
         {
             var linksAfterFill = voucher.MaterialRequirementLinks.Count(l => !string.IsNullOrEmpty(l.ProducerLogicalDemandKey));
@@ -1746,6 +1782,63 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   ⚠ 必须在 `LinkSharedPiProductionSource` **之后**做：那一步才把 `ProducerLogicalDemandKey` 回填上。
         var chainBindingsWithParent = FillParentDemandKeys(
             effectiveStages.ChainBindings, voucher.MaterialRequirementLinks);
+
+        // 2026-12-04（0号位 联合裁决 §55.4／§55.5）：逐**真实边**给出「边级父 LPD」与「真实父边必要量」，
+        //   供 A34 `EvidenceJson.BindingRefs` 投影。三条约束：
+        //   ① 多个合法消费 LPD **须保留全部真实关联**（不取首条、不抹成 NULL）——分桶后父需求被切成
+        //      `/WO:…`／`#S{n}`／`/FREE` 多片，链接里带的仍是**分桶前的源键** ⇒ 这里把源键展开为
+        //      当前真实存在的切片键（`BuildCurrentKeysBySource`）；
+        //   ② Qty 取重写前的快照，**不**取 `RequiredQty`（承接份额）、**不**按边分摊需求净量；
+        //      多个来源链接指向同一（父件码, 子需求键）时无法逐边归属 ⇒ Qty 留 null（不可判定）；
+        //   ③ 父件物料码取自 `MaterialRequirementLink.ConsumerMaterialId`，不依赖父 LPD 是否还在。
+        var demandKeyByLpd = voucher.LogicalProductionDemands
+            .Where(d => !string.IsNullOrEmpty(d.LogicalDemandKey))
+            .GroupBy(d => d.LogicalDemandKey, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().DemandKey ?? string.Empty, StringComparer.Ordinal);
+        var currentKeysBySource = BuildCurrentKeysBySource(voucher.LogicalProductionDemands);
+        // 物料 Id→Code：LPD 本体不带物料码。
+        //   ⚠ 不能取 `voucher.BomPath` —— 该集合**全仓无写入点**（恒空），据此建映射会让
+        //     `BindingEdgeMeta` 全部为 null（功能静默失效）。改为：
+        //     ① 先用本轮已装载的 PI 权威事实（`PiRemainingFacts` 带 MaterialId+MaterialCode）；
+        //     ② 仍缺的按 Id 集合一次性查 `Material`（OPENJSON 传参，避免裸 IN）。
+        var materialCodeById = continuityFacts.PiRemainingFacts
+            .Where(f => f.MaterialId > 0 && !string.IsNullOrWhiteSpace(f.MaterialCode))
+            .GroupBy(f => f.MaterialId)
+            .ToDictionary(g => g.Key, g => g.First().MaterialCode);
+        var missingMaterialIds = voucher.LogicalProductionDemands
+            .Select(d => d.MaterialId)
+            .Where(id => id > 0 && !materialCodeById.ContainsKey(id))
+            .Distinct()
+            .ToList();
+        if (missingMaterialIds.Count > 0)
+        {
+            var lookup = await _connectionManager.QueryAsync<MaterialCodeRow>(
+                @"SELECT m.Id, m.MaterialCode
+                    FROM Material m
+                    INNER JOIN OPENJSON(@IdsJson) j ON j.value = m.Id",
+                new { IdsJson = System.Text.Json.JsonSerializer.Serialize(missingMaterialIds) },
+                db: DatabaseId.APS);
+            foreach (var row in lookup)
+                materialCodeById[row.Id] = row.MaterialCode;
+        }
+        var bindingEdgeMeta = BuildBindingEdgeMeta(
+            chainBindingsWithParent, voucher.MaterialRequirementLinks, edgeRequirementSnapshot,
+            materialCodeById, demandKeyByLpd, currentKeysBySource);
+
+        // 不静默：边级父 LPD / 父边量的覆盖率必须可观测（为空时定位是装载还是匹配问题）。
+        var edgeBindingTotal = chainBindingsWithParent.Count(b => !string.IsNullOrWhiteSpace(b.ParentMaterialCode));
+        var edgeLpdFilled = bindingEdgeMeta.ConsumerLpdsByBinding.Values.Count(list => list.Count > 0);
+        var edgeLpdExpanded = bindingEdgeMeta.ConsumerLpdsByBinding.Values.Sum(list => list.Count);
+        var edgeQtyFilled = bindingEdgeMeta.EdgeQtyByBinding.Values.Count(v => v.HasValue);
+        _logger.LogInformation(
+            "[Pegging][BindingRefs] 边级元数据：有父件码的绑定={Total}，父 LPD 命中绑定={Lpd}（展开关联 {Expanded} 条），" +
+            "父边量填入={Qty}，物料码映射={MatMap}（缺失 Id={Missing} 已按 Material 补查）",
+            edgeBindingTotal, edgeLpdFilled, edgeLpdExpanded, edgeQtyFilled, materialCodeById.Count, missingMaterialIds.Count);
+        if (edgeBindingTotal > 0 && edgeLpdFilled == 0)
+            _logger.LogWarning(
+                "[Pegging][BindingRefs] 有父件码的绑定 {Total} 条，但**父 LPD 一条都没填上**" +
+                "（检查 MaterialRequirementLink 的 ConsumerLogicalDemandKey/ChildDemandKey 是否为空、或物料码映射是否缺失）",
+                edgeBindingTotal);
 
         var solveRequest = new DomainSolveRequest
         {
@@ -1890,7 +1983,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // 阶段3前：Pegging 阶段耗时（供给装载 + BOM 遍历扣减 + Routing 装载 + 请求构建）
         var peggingMs = sw.ElapsedMilliseconds;
         MarkBuild("18 求解请求装配");
-        return (solveRequest, overCommitEvents, peggingMs, preBucketingDemands);
+        return (solveRequest, overCommitEvents, peggingMs, preBucketingDemands, bindingEdgeMeta);
     }
 
     /// <summary>
@@ -2189,7 +2282,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         var t3 = sw.ElapsedMilliseconds;
         var redLineErrors = ValidatePeggingResult(supplyPool, voucher);
 
-        var (solveRequest, overCommits, peggingMs, preBucketing) = await BuildSolveRequestAsync(
+        var (solveRequest, overCommits, peggingMs, preBucketing, bindingEdgeMeta) = await BuildSolveRequestAsync(
             request, voucher, frozenSnapshot, continuityFacts, bomSnapshot, sw, ct);
         var t4 = sw.ElapsedMilliseconds;
 
@@ -2199,7 +2292,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         return new PeggingPayload(
             request.PlanVersionId, voucher, solveRequest, overCommits, redLineErrors,
-            peggingMs, sw.ElapsedMilliseconds, preBucketing, continuityFacts.PiPositions);
+            peggingMs, sw.ElapsedMilliseconds, preBucketing, continuityFacts.PiPositions, bindingEdgeMeta);
     }
 
     /// <summary>装载给 1号位 的完整产出（Solver 之前的全部数据）——验收探针读取用。</summary>
@@ -2214,7 +2307,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // 分桶**前**的源需求（分桶守恒核验基准）
         IReadOnlyList<LogicalProductionDemand> PreBucketingDemands,
         // PI Position 事实（含 ExistingExecutionContexts；E 重复计核验基准）
-        IReadOnlyDictionary<string, ProductionInstructionPositionResult> PiPositions);
+        IReadOnlyDictionary<string, ProductionInstructionPositionResult> PiPositions,
+        // A34 `BindingRefs` 的边级元数据（父 LPD＋真实父边量）；装载探针据此核填充率（不落库）
+        BindingEdgeMeta BindingEdgeMeta);
 
     public async System.Threading.Tasks.Task<IEnumerable<PeggingOrchestrationResult>> ExecuteBatchPeggingWorkflowAsync(
         PeggingExecutionRequest request,
@@ -2641,7 +2736,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             IReadOnlyList<PiStageQuantityBaseline>? stageBaselines = null,
             IReadOnlyList<DemandStageChainBinding>? demandStageChainBindings = null,
             IReadOnlyList<StageChainDefinition>? stageChainDefinitions = null,
-            string? solveInputDigest = null)
+            string? solveInputDigest = null,
+            BindingEdgeMeta? bindingEdgeMeta = null)
     {
         // ── O34（2026-11-07）：工序名唯一命名字典 ────────────────────────────────
         //   事务外装载（只读参考数据，不占锁）；键 = (MaterialId, ProductionDepartmentId, OperationCode)。
@@ -2794,9 +2890,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 //   `Task.RouteCode/PathId` 之外，这一列是唯一能"看起来关联上"的订单入口，写错等于全面误导
                 //   （前端展示、按订单统计、下发对账全部会挂到不相关的单上）。
                 // 【改法】`FinalTaskDraft.SourceDraftId` = 源 `LogicalProductionDemand.LogicalDemandKey`
-                //   （`PhaseTwoInitialScheduler` 的 `SourceDraftId = demand.LogicalDemandKey`），每个 Task 由**一条**需求
-                //   派生 ⇒ 取该需求自己的 `OrderId` 即可，一对一、无歧义（实测多份额同 Task 仅 131/106,224 = 0.12%，
-                //   且那是份额层的一对多，不影响任务的主订单归属）。
+                //   （`PhaseTwoInitialScheduler` 的 `SourceDraftId = demand.LogicalDemandKey`）。
+                //   ⚠ 2026-12-03 更正：合批/共享批下**一个 Task 可承载多条需求**的份额，`SourceDraftId` 只是**锚点**；
+                //   本处 `Task.OrderId` 按锚点需求记（实测多份额同 Task 约 131/106,224 = 0.12%，属已知近似）。
+                //   **份额归属**不得用本字段，必须走 `AllocationSequence`（见 `QuantityReconciliation`）。
                 // 【与 AllocationTaskShare 的关系】份额表 `RootOrderId` 已是真值（`ExtractOrderIdFromDemandKey` 从 DemandKey 反解），
                 //   仍是"权威数量归属"；本列是**主展示/统计入口**，两者不冲突，覆盖率 100% vs 30.7%
                 //   （顶层独立需求按 07 §4.4 不虚构 Allocation，故没有份额行）。
@@ -3931,6 +4028,14 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                         .Where(k => !string.IsNullOrEmpty(k))
                         .ToHashSet(StringComparer.Ordinal);
 
+                    // 1号位 未排程回执的逐需求未排量：`TimingOnlyQty` 按**真实数量**扣减它
+                    //   （0号位 2026-12-02 v1.2 §3.1 三桶互斥；同键多条求和，不取首条）。
+                    var unscheduledQtyByDemandKey =
+                        (solveResult.UnscheduledTasks ?? Array.Empty<UnscheduledTaskResult>())
+                            .Where(u => !string.IsNullOrEmpty(u.DraftId))
+                            .GroupBy(u => u.DraftId, StringComparer.Ordinal)
+                            .ToDictionary(g => g.Key, g => g.Sum(x => x.UnscheduledQty), StringComparer.Ordinal);
+
                     // OrderCanonicalId 不在需求上（在 [Order] 侧）⇒ 按 OrderId 批量富化；
                     //   分块查询复用 `QueryChunkedInAsync`（无裸 `IN @` 超参风险）。
                     var orderIds = voucher.LogicalProductionDemands
@@ -3991,7 +4096,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                         createdAt: now,
                         orderCanonicalById: canonicalById,
                         chainByDemandKey: chainByDemandKey,
-                        bindingsByDemandKey: bindingsByDemandKey);
+                        bindingsByDemandKey: bindingsByDemandKey,
+                        unscheduledQtyByDemandKey: unscheduledQtyByDemandKey,
+                        consumerLpdsByBinding: bindingEdgeMeta?.ConsumerLpdsByBinding,
+                        edgeQtyByBinding: bindingEdgeMeta?.EdgeQtyByBinding);
 
                     await conn.ExecuteAsync(
                         "DELETE FROM [dbo].[APS_DemandStageTimingResult] " +
@@ -4012,12 +4120,14 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
                     _logger.LogInformation(
                         "[PeggingPersist] A34 时间结果落库：{Rows} 行（TASK_WITH_TIMING={WithTask}／TIMING_ONLY={Only}；"
-                        + "时间不可信={Uncertain}／未标注={Unannotated}；无时间事实需求={NoFact}；重复事实键={Dup}）"
+                        + "时间不可信={Uncertain}／未标注={Unannotated}；无时间事实需求={NoFact}；重复事实键={Dup}；"
+                        + "无Task且未排已吃满净量·不产行={TimingZero}）"
                         + "（Run={RunId} PV={Pv}，先删后插、同事务）",
                         timingProjection.Rows.Count, timingProjection.TaskWithTimingCount,
                         timingProjection.TimingOnlyCount, timingProjection.UncertainCount,
                         timingProjection.UnannotatedCount, timingProjection.DemandsWithoutFact,
-                        timingProjection.DuplicateFactKeys, scheduleRunId, planVersionId);
+                        timingProjection.DuplicateFactKeys, timingProjection.TimingOnlyZeroQtyDemands,
+                        scheduleRunId, planVersionId);
                 }
                 catch (Exception timingEx)
                 {
@@ -4311,9 +4421,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
                     // 【2026-10-29 性能整改】原 `conn.ExecuteAsync(sql, supplyRows)` 是逐项执行
                     //   ⇒ 414,111 次往返（实测 1,385 行/s ⇒ 约 299 s）。改 SqlBulkCopy 流式推送。
-                    //   目标表其余可空列（BatchNo／DemandStageCode／WorksetId／SupplyMode 等）本段不写；
-                    //   未映射列由服务器落 DEFAULT/NULL。2026-12-01 起 SupplyWarehouseCode／SupplyDocumentType
-                    //   已纳入本段写入，不再属于“从不写”列。
+                    //   目标表其余可空列本段不写：`BatchNo`／`WorksetId`／`SupplyMode`（未映射 ⇒ 服务器落 DEFAULT/NULL）。
+                    //   已写列（勿再按旧注释误判为"从不写"）：2026-12-01 起 `SupplyWarehouseCode`／`SupplyDocumentType`；
+                    //   更早即已写 `DemandStageCode`（取自 `FillStartStageCodes` 回填值）。
+                    //   ⚠ 实测 PV999692：`WorksetId` **0/767,999**、`BatchNo` **0/767,999** 全 NULL；
+                    //   `AllocationSequence` 767,999/767,999、`RootOrderId` 767,999/767,999；`CurrentOrderId` 39,201；`DemandStageCode` 1,235。
                     var supplySw = Stopwatch.StartNew();
                     await _connectionManager.BulkInsertToTransactionAsync(
                         supplyRows, "PeggingSupplyAllocation", conn, tx,
@@ -4385,20 +4497,32 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 //     (2) `OverlapDetected` 恒 false ⇒ 「部分已排却报未排程」这个信号永不触发；
                 //     (3) B10 拿 `ORDER_…` 键去比 `LogicalDemandKey` ⇒ **每条已排需求都被误报为「缺失」**、
                 //         `ScheduledDemandCount` 无意义、Severity 恒 ERROR（对账行沦为噪声）。
-                //   修法：走 1号位 自己的任务↔需求链接 `FinalTaskDraft.FinalDraftId → SourceDraftId`
-                //   （`SourceDraftId` 即 `LogicalDemandKey`，含 `/WO:…`、`/FREE` 分片后缀，见 `BucketContinuityShares` / `ContinuityKeyOf`），
-                //   与 `UnscheduledTaskResult.DraftId` **同命名空间**，且**天然覆盖分片**。
+                //   修法（**2026-12-03 再次更正**）：归集键 = `AllocationTaskShare.AllocationSequence`
+                //   → `LogicalProductionDemand.LogicalDemandKey`（与 `UnscheduledTaskResult.DraftId` 同命名空间）。
+                //   ⚠ 不能再用 `FinalTaskDraft.SourceDraftId`：合批/共享批时它只是**锚点/代表需求**，
+                //   一个 Task 可承载多个不同 seq 的需求份额；按锚点归集会令非锚点需求 S=0、U=Q
+                //   （2026-12-03 实测 PV999692 的 1,171 条假未排全部由此产生）。
                 //   计算核已抽为纯函数 `QuantityReconciliation`（可单测，见 `QuantityReconciliationTests`）。
                 // 只用**真正落库**的 FinalTask：被部门 Fail-Closed 隔离的那部分不构成「已排」，
                 //   否则未排净量会少算、恒等式 Δ 被隔离量抵消（J14-06 要求「未落库量真实反映为未排」）。
+                // 2026-12-03（1号位 回执 §2.3）：**归集键改为 `AllocationSequence` → LPD**。
+                //   原实现走 `FinalDraftId → SourceDraftId`，在合批/共享批上把份额记到**锚点需求**，
+                //   非锚点需求 `S=0` ⇒ 假未排（PV999692 实测 1,171 条 / 47,318 量）。
                 var scheduledAgg = QuantityReconciliation.AggregateScheduledByDemandKey(
-                    executableTasks, solveResult.AllocationShares);
+                    voucher.LogicalProductionDemands, executableTasks, solveResult.AllocationShares);
                 var scheduledQtyByDemandKey = scheduledAgg.ScheduledQtyByDemandKey;
-                if (scheduledAgg.UnmappedShareCount > 0)
+                if (scheduledAgg.UnmappedShareCount > 0
+                    || scheduledAgg.IsolatedShareCount > 0
+                    || scheduledAgg.SeqNotFoundShareCount > 0
+                    || scheduledAgg.AmbiguousShareCount > 0)
                 {
                     _logger.LogWarning(
-                        "[PeggingPersist] {Count} 条 AllocationShare 的 FinalDraftId 无法经 FinalTask→SourceDraftId 归到需求键"
-                        + "（未计入已排净量，恒等式 Δ 会显性报出）", scheduledAgg.UnmappedShareCount);
+                        "[PeggingPersist] AllocationShare 归集异常：未映射={Unmapped}（seq 与旧路径都归不到）、"
+                        + "隔离任务={Isolated}（未落库，不计已排）、seq未在LPD={SeqMissing}（退回旧路径命中）、"
+                        + "多LPD消歧失败={Ambiguous}（未计入已排，恒等式 Δ 会显性报出）。样本：{Samples}",
+                        scheduledAgg.UnmappedShareCount, scheduledAgg.IsolatedShareCount,
+                        scheduledAgg.SeqNotFoundShareCount, scheduledAgg.AmbiguousShareCount,
+                        scheduledAgg.AmbiguousShareSamples is { Count: > 0 } s ? string.Join(" | ", s) : "(无)");
                 }
 
                 // 需求净量索引（B8 反查 NetOutputQty ＋ B10 对账 **共用**）
@@ -4514,11 +4638,18 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     //   导致中文自由文本/非标码进了码列。此处改为：域内写码、域外写空串并把原值原样搬到
                     //   `EvidenceJson.UpstreamReasonCode`（证据不丢、按值计数可查），
                     //   放开条件见 `ScheduleReasonCodeDomain` 类注释（0号位 增码 / 冻结码表回写）。
+                    // 2026-12-03：同一 DraftId 可能两条（Phase2/4＋Phase5）⇒ 本诊断按**需求**计数，
+                    //   否则日志会出现「2/1 条」这类行数大于需求数的假象。
                     var outOfDomainReasons = solveResult.UnscheduledTasks
                         .Where(u => !string.IsNullOrWhiteSpace(u.Reason)
                                     && !ScheduleReasonCodeDomain.IsAuthoritative(u.Reason))
                         .GroupBy(u => u.Reason.Trim(), StringComparer.Ordinal)
-                        .OrderByDescending(g => g.Count())
+                        .Select(g => new
+                        {
+                            Key = g.Key,
+                            Count = g.Select(u => u.DraftId).Distinct(StringComparer.Ordinal).Count()
+                        })
+                        .OrderByDescending(g => g.Count)
                         .ToList();
 
                     // 重叠检出：既被部分排、又被列为未排程的 DraftId —— 显性化，不静默按整单记账。
@@ -4534,25 +4665,46 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                                 .OverlapDetected;
                         })
                         .Select(u => u.DraftId)
+                        .Distinct(StringComparer.Ordinal)
                         .ToList();
 
+                    // 2026-12-03（1号位 回执 §二#5）：同一 DraftId 一次 Solve **最多两条**
+                    //   （Phase2/4 出口一条；Phase5 剔除 Task 时追加 `PHASE5_MATERIAL_INSUFFICIENT`）。
+                    //   ⇒ 必须按 DraftId 分组求和，不能逐行写 SEF（否则同一需求写两行，行级身份错）。
+                    //   我方 U 本就按「净量 − 已排份额」需求级重算，分组后数值不变；这里主要合并 Reason。
                     var unscheduledRows = solveResult.UnscheduledTasks
-                        .Select(u =>
+                        .GroupBy(u => u.DraftId, StringComparer.Ordinal)
+                        .Select(g =>
                         {
-                            demandByKey.TryGetValue(u.DraftId, out var demand);
+                            var draftId = g.Key;
+                            demandByKey.TryGetValue(draftId, out var demand);
                             var netOutputQty = demand?.NetOutputQty ?? 0m;
                             // 已排份额（同 LogicalDemandKey）⇒ **未排净量 = 需求净量 − 已排份额**（不得为负）
-                            scheduledQtyByDemandKey.TryGetValue(u.DraftId, out var scheduledShareQty);
+                            scheduledQtyByDemandKey.TryGetValue(draftId, out var scheduledShareQty);
                             var (unscheduledQty, overlapDetected) =
                                 QuantityReconciliation.PerDemandRemaining(netOutputQty, scheduledShareQty);
-                            var hasReason = !string.IsNullOrWhiteSpace(u.Reason);
-                            // 只有「1号位 给了原因**且该原因在冻结 15 码值域内**」才允许进码列；
-                            // 域外值不丢弃、不猜测映射，转入 EvidenceJson 诊断位。
-                            var reasonCode = ScheduleReasonCodeDomain.Normalize(u.Reason);
-                            var outOfDomain = hasReason && reasonCode.Length == 0;
+
+                            // 原因去重合并：一条需求可能带两类原因（Phase2/4 + Phase5 物料不足）。
+                            var reasons = g.Select(x => x.Reason)
+                                           .Where(r => !string.IsNullOrWhiteSpace(r))
+                                           .Select(r => r.Trim())
+                                           .Distinct(StringComparer.Ordinal)
+                                           .ToList();
+                            var normalized = reasons
+                                .Select(ScheduleReasonCodeDomain.Normalize)
+                                .Where(c => c.Length > 0)
+                                .Distinct(StringComparer.Ordinal)
+                                .ToList();
+                            var outOfDomainValues = reasons
+                                .Where(r => ScheduleReasonCodeDomain.Normalize(r).Length == 0)
+                                .ToList();
+                            var hasReason = reasons.Count > 0;
+                            var reasonCode = normalized.FirstOrDefault() ?? string.Empty;
+                            var outOfDomain = outOfDomainValues.Count > 0;
+
                             var evidence = System.Text.Json.JsonSerializer.Serialize(new
                             {
-                                LogicalDemandKey   = u.DraftId,
+                                LogicalDemandKey   = draftId,
                                 MaterialId         = demand?.MaterialId,
                                 DomainKey          = voucher.DomainKey,
                                 AllocationSequence = demand?.AllocationSequence,
@@ -4569,13 +4721,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                                 // 且只在**确有未排净量**时成立：U=0 的行已被排满，没有可归因的未排量。
                                 ReasonCodeGap      = !hasReason && unscheduledQty > 0m,
                                 // 原值留痕：**不是**改码、**不是**映射，只在码列留空后把原值搬到诊断位。
-                                //   · 越域值（非冻结 15 码）：使「非标值单列整改」可逐值计数（0号位 2026-10-12 §六.3）；
-                                //   · U=0（已排满）的行：1号位 虽报了未排程、但按真实份额算已无未排量，
-                                //     其原因对「已排满」不成立 ⇒ 码列留空（U-004「不得错误贴业务原因」），
-                                //     原值搬到此位，保证不丢上游回执原文。
-                                UpstreamReasonCode = (outOfDomain || (hasReason && unscheduledQty <= 0m))
-                                    ? u.Reason.Trim()
-                                    : null,
+                                //   多条原因时用 " | " 连接，并另存完整数组 `UpstreamReasonCodes`。
+                                UpstreamReasonCode = outOfDomainValues.Count > 0
+                                    ? string.Join(" | ", outOfDomainValues)
+                                    : (hasReason && unscheduledQty <= 0m ? string.Join(" | ", reasons) : null),
+                                UpstreamReasonCodes = reasons.Count > 1 ? reasons : null,
                                 // 来源标记（1号位 2026-10-17 §十一.2 要的「可取区分的过滤条件」）：
                                 // 同一事务、同一 `CreatedAt` 下 `ObjectType='ORDER'` 有三族行，只按 ObjectType 取会混入
                                 // 1号位 延期诊断行与跨版本连续性异常行 ⇒ 逐行标来源，两族统一用本键区分：
@@ -4636,7 +4786,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     var timingOnlyKeys = (solveResult.DemandCompletions ?? Array.Empty<DemandCompletionFact>())
                         .Where(c => !string.IsNullOrEmpty(c.LogicalDemandKey)
                                     && !taskDemandKeySet.Contains(c.LogicalDemandKey)
-                                    && c.StageTimings is { Count: > 0 })   // 无段 ⇒ A34 不产行 ⇒ 不算仅计时
+                                    && c.StageTimings is { Count: > 0 }   // 无段 ⇒ A34 不产行 ⇒ 不算仅计时
+                                    // 2026-12-03（1号位 回执 §四 指出，S-008 同口径）：**时间必须可信**。
+                                    //   有段但 `CompletionTimeCertain=false/null`（缺 LT／缺合法 WORK 窗）⇒ 不得当已排：
+                                    //   1号位 I-06 对这类需求按 `UnscheduledQty = NetOutputQty` 出口（真未排、可追溯）。
+                                    //   只核段数会把「有段时间但不可信」静默算成已排，两边再次对不上。
+                                    && c.CompletionTimeCertain == true)
                         .Select(c => c.LogicalDemandKey)
                         .ToHashSet(StringComparer.Ordinal);
 
@@ -4806,8 +4961,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     {
                         Console.WriteLine(
                             $"[PersistDomainAndPeggingInTransactionAsync] ⚠ ReasonCode 值域外原因（已留空并转 EvidenceJson.UpstreamReasonCode）" +
-                            $"{outOfDomainReasons.Sum(g => g.Count())}/{unscheduledRows.Count} 条、{outOfDomainReasons.Count} 个不同取值：" +
-                            string.Join("；", outOfDomainReasons.Select(g => $"「{g.Key}」×{g.Count()}")));
+                            $"{outOfDomainReasons.Sum(g => g.Count)}/{unscheduledRows.Count} 条、{outOfDomainReasons.Count} 个不同取值：" +
+                            string.Join("；", outOfDomainReasons.Select(g => $"「{g.Key}」×{g.Count}")));
                     }
 
                     // 重叠（已排份额 ＋ 同时被列为未排程）**显性化**——不静默、不按整单记账。
@@ -7160,6 +7315,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // 2026-09-30 新增：工单级路线/部门（同一工单所有行同值）
         public string? RouteCode { get; set; }
         public int? ProductionDepartmentId { get; set; }
+
+        /// <summary>2026-12-03：工单工序码串（仅加工有值；组装 NULL）。</summary>
+        public string? TechProcessNum { get; set; }
     }
 
     /// <summary>Stage 顺序行（APS_BOM_STAGE_PATH_RAW，ChildMaterialCode+StageCode → StageSeq）</summary>
@@ -9795,10 +9953,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         var swD5 = System.Diagnostics.Stopwatch.StartNew();
         var workOrderFactsByPi = await LoadWorkOrderSnapshotFactsAsync(scheduleRunId, driverRows, ct);
         var d5aMs = swD5.ElapsedMilliseconds;
-        var operationProgressByPi = await LoadOperationProgressFactsAsync(scheduleRunId, driverRows, ct);
-        var d5bMs = swD5.ElapsedMilliseconds - d5aMs;
-        var (routingOpsByPi, routingDepsByPi) = await LoadRoutingFactsAsync(driverRows, ct);
-        var d5cMs = swD5.ElapsedMilliseconds - d5aMs - d5bMs;
+        // 2026-12-04：Routing 先装（多返回一份**物料级完整路由**，供工序进度行反推 `ResolvedPathId`），
+        //   再装工序进度；两条查询彼此独立，仅调换顺序，计时拆分标签不变。
+        var (routingOpsByPi, routingDepsByPi, fullRoutingByMaterial) = await LoadRoutingFactsAsync(driverRows, ct);
+        var d5cMs = swD5.ElapsedMilliseconds - d5aMs;
+        var operationProgressByPi = await LoadOperationProgressFactsAsync(scheduleRunId, driverRows, fullRoutingByMaterial, ct);
+        var d5bMs = swD5.ElapsedMilliseconds - d5aMs - d5cMs;
         MarkPos("1d-5 工单快照/工序进度/Routing 装载");
         _logger.LogInformation(
             "[Pegging][1d-5 拆分] 工单快照={A}ms / 工序进度={B}ms / Routing={C}ms（合计 {T}ms；PI={Pi} 个，工单={Wo} 行，工序进度={Op} 行）",
@@ -10464,13 +10624,62 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         public string? MaterialCode { get; set; }
     }
 
+    /// <summary>
+    /// 2026-12-03：按工单号取 `TechProcessNum`（加工工序码串），供 A/B 路径前缀反推。
+    /// 只查本 Run 连续份额涉及的工单（通常少量），不扫全表。
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, OperationProgressFact>> LoadTechProcessFactsByWorkOrderAsync(
+        int scheduleRunId,
+        IReadOnlyList<string> workOrderNos,
+        CancellationToken ct)
+    {
+        if (scheduleRunId <= 0 || workOrderNos.Count == 0)
+            return new Dictionary<string, OperationProgressFact>(StringComparer.Ordinal);
+
+        var rows = await QueryJsonInAsync(workOrderNos, json =>
+            _connectionManager.QueryAsync<OperationProgressRow>(
+                @"SELECT op.MESWorkOrderNo, op.StageCode, op.RouteCode, op.TechProcessNum
+                  FROM OperationProgressSnapshot op
+                  INNER HASH JOIN OPENJSON(@Json) j ON j.value = op.MESWorkOrderNo
+                  WHERE op.ScheduleRunId = @ScheduleRunId
+                    AND op.TechProcessNum IS NOT NULL",
+                new { ScheduleRunId = scheduleRunId, Json = json },
+                db: DatabaseId.APS),
+            chunkSize: JsonInSinglePassChunkSize,
+            tag: $"1d-5c 加工工序码(WO={workOrderNos.Count})");
+
+        return rows
+            .Where(r => !string.IsNullOrWhiteSpace(r.TechProcessNum))
+            .GroupBy(r => r.MESWorkOrderNo, StringComparer.Ordinal)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var r = g.First();
+                    return new OperationProgressFact
+                    {
+                        MESWorkOrderNo = r.MESWorkOrderNo,
+                        StageCode = r.StageCode,
+                        RouteCode = r.RouteCode ?? string.Empty,
+                        TechProcessNum = r.TechProcessNum!.Trim()
+                    };
+                },
+                StringComparer.Ordinal);
+    }
+
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<OperationProgressFact>>> LoadOperationProgressFactsAsync(
         int scheduleRunId,
         IReadOnlyList<WipStageLoadRow> wipStageRows,
+        IReadOnlyDictionary<int, IReadOnlyList<RoutingOperation>> fullRoutingByMaterial,
         CancellationToken ct)
     {
         if (scheduleRunId <= 0)
             return new Dictionary<string, IReadOnlyList<OperationProgressFact>>();
+
+        // PI → 物料：同一 PI 号在司机行里只有一个物料；多值时取首条并保持既有行为（行级反推只用物料级路由）。
+        var materialIdByPi = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var r in wipStageRows)
+            materialIdByPi.TryAdd(r.ProductionInstructionNo, r.MaterialId);
 
         var piNos = wipStageRows.Select(r => r.ProductionInstructionNo).Distinct().ToList();
         // 2026-10-26 性能整改：同 1d-5a —— 48 批各扫一遍全表（实测 48 × 约 326ms = 15,657ms），
@@ -10486,7 +10695,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                          --   ISNULL 兜住 PlannedQty 为 NULL 时的 NULL（原式同样得 0）。
                          ISNULL(op.RemainingQty, 0) AS RemainingQty,
                          LastReportTime, SourceUpdatedAt, LastReportResourceCode,
-                         RouteCode, ProductionDepartmentId
+                         RouteCode, ProductionDepartmentId, TechProcessNum
                   FROM OperationProgressSnapshot op
                   INNER HASH JOIN OPENJSON(@Json) j ON j.value = op.ProductionInstructionNo
                   WHERE op.ScheduleRunId = @ScheduleRunId",
@@ -10507,6 +10716,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     // 2026-09-30：MES 工单完整计划工序清单 + 工单创建部门，供 5号位 做路线定位
                     RouteCode = r.RouteCode ?? string.Empty,
                     ProductionDepartmentId = r.ProductionDepartmentId,
+                    TechProcessNum = string.IsNullOrWhiteSpace(r.TechProcessNum) ? null : r.TechProcessNum.Trim(),
+                    // 2026-12-04（5号位 A1-a）：行级加工路径身份，供计算器按 PathId 过滤路由。
+                    //   只看码前缀；存在性按**该物料完整路由**判（不是部门过滤后的列表）——
+                    //   「路径在、部门不在」交给消费方按无匹配 Fail Closed，不先抹成 null 退回歧义。
+                    ResolvedPathId = ResolveOperationProgressPathId(
+                        r.TechProcessNum, r.ProductionInstructionNo, materialIdByPi, fullRoutingByMaterial),
                     MESWorkOrderNo = r.MESWorkOrderNo,
                     PlannedQty = r.PlannedQty,
                     GoodQty = r.GoodQty,
@@ -10524,6 +10739,24 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     }
 
     /// <summary>
+    /// **行级** `ResolvedPathId` 填值（2026-12-04，5号位 A1-a）：
+    /// 工单 `TechProcessNum` 码前缀 → 唯一 PathId；无键/无该物料/无同族路径行 ⇒ null（不猜）。
+    /// 存在性用**物料级完整路由**，与计算器侧的部门过滤解耦：过滤后无行由消费方按无匹配处理。
+    /// </summary>
+    internal static int? ResolveOperationProgressPathId(
+        string? techProcessNum,
+        string productionInstructionNo,
+        IReadOnlyDictionary<string, int> materialIdByPi,
+        IReadOnlyDictionary<int, IReadOnlyList<RoutingOperation>> fullRoutingByMaterial)
+    {
+        if (string.IsNullOrWhiteSpace(techProcessNum)) return null;
+        if (!materialIdByPi.TryGetValue(productionInstructionNo, out var materialId)) return null;
+        if (!fullRoutingByMaterial.TryGetValue(materialId, out var routingRows) || routingRows.Count == 0) return null;
+
+        return MachiningPathResolver.ResolvePathId(techProcessNum.Trim(), routingRows);
+    }
+
+    /// <summary>
     /// Routing 节点/边事实装载（按物料+部门过滤后的 PI 子集）——5号位 DAG 拓扑前沿算法的输入事实源。
     /// 部门维度复用 MaterialStageDeptContext((MaterialId, StageCode) → DefaultProductionDepartmentId)，
     /// 与 1号位 部门锁定同源（5号位 落码执行说明 2026-09-16 §4.3）。
@@ -10531,14 +10764,16 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// V1 简化：按 (MaterialId, ProductionDepartmentId) 过滤；跨部门拼接口径待 2↔5 另行对齐，不阻塞。
     /// </summary>
     private async Task<(IReadOnlyDictionary<string, IReadOnlyList<RoutingOperationFact>> OpsByPi,
-                        IReadOnlyDictionary<string, IReadOnlyList<RoutingDependencyFact>> DepsByPi)>
+                        IReadOnlyDictionary<string, IReadOnlyList<RoutingDependencyFact>> DepsByPi,
+                        IReadOnlyDictionary<int, IReadOnlyList<RoutingOperation>> FullOpsByMaterial)>
         LoadRoutingFactsAsync(IReadOnlyList<WipStageLoadRow> wipStageRows, CancellationToken ct)
     {
         var emptyOps = new Dictionary<string, IReadOnlyList<RoutingOperationFact>>(StringComparer.Ordinal);
         var emptyDeps = new Dictionary<string, IReadOnlyList<RoutingDependencyFact>>(StringComparer.Ordinal);
+        var emptyFull = new Dictionary<int, IReadOnlyList<RoutingOperation>>();
 
         if (wipStageRows.Count == 0)
-            return (emptyOps, emptyDeps);
+            return (emptyOps, emptyDeps, emptyFull);
 
         var materialIds = wipStageRows.Select(r => r.MaterialId).Distinct().ToList();
 
@@ -10570,6 +10805,13 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 db: DatabaseId.APS),
             chunkSize: JsonInSinglePassChunkSize,
             tag: $"1d-5c Routing节点(物料={materialIds.Count})");
+        // 2026-12-04（5号位 A1-a）：留一份**物料级完整路由**（未按部门过滤），
+        //   供工序进度行反推 `ResolvedPathId` 时判「路径/码族是否存在」——
+        //   用它判存在性，避免把「路径在、部门不在」误判成路径缺失。
+        var fullOpsByMaterial = operations
+            .GroupBy(o => o.MaterialId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<RoutingOperation>)g.ToList());
+
         var routingOpsMs = swRouting.ElapsedMilliseconds - routingDeptMs;
 
         var dependencies = await QueryJsonInAsync(materialIds, json =>
@@ -10666,7 +10908,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             wipStageRows.Select(r => r.ProductionInstructionNo).Distinct(StringComparer.Ordinal).Count(),
             swRouting.ElapsedMilliseconds);
 
-        return (opsByPi, depsByPi);
+        return (opsByPi, depsByPi, fullOpsByMaterial);
     }
 
     /// <summary>
@@ -10836,7 +11078,15 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     PositionType = slice.PositionType.ToString(),
                     Quantity = slice.Quantity,
                     CurrentStageCode = slice.StageCode,
-                    NextStageCode = null,
+                    // 2026-12-04：按冻结 07:4222「下一需执行阶段｜交给2号位形成逻辑生产需求起点」填值。
+                    //   ⚠ 语义**按 PositionType 分**，不能一刀切（5号位 计算器里各类型的 StageCode 含义不同）：
+                    //     · STAGE_WAITING  数量 = 本段完工 − 下段完工 ⇒ **本段已做完** ⇒ 下一段；
+                    //     · FIRST_STAGE_PENDING 首段尚未开工 ⇒ 下一需执行阶段**就是本段**；
+                    //     · XC / INTERPLANT_TRANSIT / UNLOCATED 的 StageCode 语义未定（XC 是本段线边仓、
+                    //       在途关联的是 FromStage）⇒ **留 NULL，不猜**；这三类在出站闸里本来靠 CurrentStageCode 命中。
+                    //   ⚠ 该列有两个真实消费点（`MesDispatchDrainService` 出站闸、5号位 `PiPositionQueryRepository`
+                    //      的 Stage 过滤），填值后两者都会**真正生效**（此前第二半条件恒不命中）。
+                    NextStageCode = ResolveNextStageCode(input.StagePath, slice.StageCode, slice.PositionType.ToString(), input.CrossFactoryEdges),
                     AvailableTime = slice.AvailableTime,
                     SourceType = null,
                     SourceKey = slice.SourceKey,
@@ -10847,6 +11097,90 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         }
 
         return (rows, issues);
+    }
+
+    /// <summary>
+    /// **`NextStageCode` 填值**（2026-12-04，冻结 07:4222）。**按 PositionType 分语义**：
+    /// <list type="bullet">
+    /// <item><c>STAGE_WAITING</c>：数量＝本段完工−下段完工 ⇒ 料已做完本段 ⇒ 取**链上下一段**；</item>
+    /// <item><c>FIRST_STAGE_PENDING</c>：首段尚未开工 ⇒ 下一需执行阶段**就是本段**（当前段原样返回）；</item>
+    /// <item><c>XC</c>：货在本段线边仓、等本段处理 ⇒ 下一需执行阶段**就是本段**（5号位 12-04 定案）；</item>
+    /// <item><c>INTERPLANT_TRANSIT</c>：取 <c>CrossFactoryEdges</c> 中 <c>FromStageCode=本段</c> 的**唯一** <c>ToStageCode</c>；无边/多边 ⇒ null，不填 FromStage；</item>
+    /// <item><c>UNLOCATED</c>／未知：**null，不猜**。</item>
+    /// </list>
+    /// 取下一段时的不猜规则：Path 空 ⇒ null；当前段不在链上 ⇒ null；同码多序号（多 Workset 并集）⇒ null；
+    /// 已是末段 ⇒ null；下一序号上有多个不同 StageCode ⇒ null。
+    /// </summary>
+    internal static string? ResolveNextStageCode(
+        IReadOnlyList<StagePathFact>? path,
+        string? currentStageCode,
+        string? positionType,
+        IReadOnlyList<CrossFactoryEdgeFact>? crossFactoryEdges = null)
+    {
+        if (string.IsNullOrWhiteSpace(currentStageCode))
+            return null;
+
+        // FIRST_STAGE_PENDING：首段尚未开工，下一件要做的事就是本段。
+        if (string.Equals(positionType, "FIRST_STAGE_PENDING", StringComparison.OrdinalIgnoreCase))
+            return currentStageCode;
+
+        // XC：线边仓的货就在本段、等本段处理 ⇒ 下一需执行阶段＝本段（5号位 12-04 定案）。
+        if (string.Equals(positionType, "XC", StringComparison.OrdinalIgnoreCase))
+            return currentStageCode;
+
+        // INTERPLANT_TRANSIT：货已发运，下一需执行阶段＝目标厂 ToStageCode；无边/多边 ⇒ null，不填 FromStage。
+        if (string.Equals(positionType, "INTERPLANT_TRANSIT", StringComparison.OrdinalIgnoreCase))
+            return ResolveTransitTargetStage(crossFactoryEdges, currentStageCode);
+
+        // UNLOCATED/其它：不猜。
+        if (!string.Equals(positionType, "STAGE_WAITING", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (path is null || path.Count == 0)
+            return null;
+
+        // 去重（StagePath 原始行有重复，见 `bom-stage-path-raw-duplicate-rows`）并保持序号序。
+        var ordered = path
+            .GroupBy(p => (p.StageSequence, StageCode: p.StageCode ?? string.Empty))
+            .Select(g => (g.Key.StageSequence, g.Key.StageCode))
+            .OrderBy(x => x.StageSequence)
+            .ToList();
+
+        var currentSeqs = ordered
+            .Where(x => string.Equals(x.StageCode, currentStageCode, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.StageSequence)
+            .Distinct()
+            .ToList();
+        if (currentSeqs.Count != 1) return null;   // 不在链上，或同码多序号 ⇒ 不猜
+
+        var curSeq = currentSeqs[0];
+        var after = ordered.Where(x => x.StageSequence > curSeq).OrderBy(x => x.StageSequence).ToList();
+        if (after.Count == 0) return null;   // 末段
+
+        var sameSeq = after
+            .Where(x => x.StageSequence == after[0].StageSequence)
+            .Select(x => x.StageCode)
+            .Where(x => !string.IsNullOrEmpty(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return sameSeq.Count == 1 ? sameSeq[0] : null;
+    }
+
+    /// <summary>
+    /// 在途位置的下一执行段：`CrossFactoryEdges` 中 `FromStageCode == 发货段` 的**唯一** `ToStageCode`；
+    /// 无边、无匹配、或多条不同目标 ⇒ null（不填 FromStage，避免把已发运的货按发货段当"待执行"）。
+    /// </summary>
+    internal static string? ResolveTransitTargetStage(
+        IReadOnlyList<CrossFactoryEdgeFact>? edges, string fromStageCode)
+    {
+        if (edges is null || edges.Count == 0) return null;
+        var targets = edges
+            .Where(e => string.Equals(e.FromStageCode, fromStageCode, StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.ToStageCode)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return targets.Count == 1 ? targets[0] : null;
     }
 
     /// <summary>
@@ -12966,6 +13300,15 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             deptCodeByMaterialStage.TryAdd((c.MaterialId, c.StageCode), dc);
         }
 
+        // 2026-12-07：**该 (物料,Stage) 有没有真实工序** —— time-only 的判据不再只看 StageCategory。
+        //   0号位 2026-09-29 §9.1：无 Routing Stage 允许形成 StageTimingNode（只占时间、不产 Task）；
+        //   §9.2 禁止伪造 Operation/Task。r14030 当时只把 FINAL/OUTS（无部门类）标 time-only，
+        //   漏掉了「有部门但无工序」的 EXTRU/CAST/MACH 等 ⇒ 这些 Stage 被当 Task 排、Phase2 失败。
+        var stagesWithOps = new HashSet<(int MaterialId, string StageCode)>(
+            (operations ?? new List<RoutingOperation>())
+                .Where(o => !string.IsNullOrWhiteSpace(o.StageCode))
+                .Select(o => (o.MaterialId, o.StageCode!.Trim())));
+
         var result = new List<StageLeadTimeFact>(gapPairs.Count);
         var missingCount = 0;
         // 与 `missingCount` 分开计：「参数行没配」与「配了值 = 0」对参数 Owner 是两件事。
@@ -12983,6 +13326,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             matById.TryGetValue(materialId, out var mat);
             var materialCode = mat?.MaterialCode;
             var familyCode = mat?.ProductFamilyId is int fid && familyCodes.TryGetValue(fid, out var fc) ? fc : null;
+            var hasRoutingOps = stagesWithOps.Contains((materialId, stageCode));
 
             // 该物料本次涉及的部门（MSC 给）→ 取首个用于 DEPT_EXACT 级命中（查表，零查询）
             var deptCode = deptCodeByMaterialStage.TryGetValue((materialId, stageCode), out var dept)
@@ -13019,7 +13363,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     StageCode      = stageCode,
                     LeadTimeHours  = MissingStageLeadTimeFallbackHours,
                     MatchLevel     = MissingStageLeadTimeFallbackLevel,
-                    IsLeadTimeOnly = leadTimeOnlyStages.Contains(stageCode)
+                    IsLeadTimeOnly = IsStageLeadTimeOnly(stageCode, hasRoutingOps, leadTimeOnlyStages)
                 });
                 continue;
             }
@@ -13052,7 +13396,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 StageCode      = stageCode,
                 LeadTimeHours  = leadTimeHours,
                 MatchLevel     = hit.MatchLevel,
-                IsLeadTimeOnly = leadTimeOnlyStages.Contains(stageCode),
+                IsLeadTimeOnly = IsStageLeadTimeOnly(stageCode, hasRoutingOps, leadTimeOnlyStages),
                 // 同一次命中带出源行 Id：1号位 原样透传到段的 `SourceLeadTimeRef`，追溯得到「哪一行参数」。
                 SourceRowId    = hit.Id
             });
@@ -13108,6 +13452,22 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         return result;
     }
+
+    /// <summary>
+    /// 该 Stage 是否 **time-only**（只占时间、不产 Task）：
+    /// ① 甲类 `StageCategory ∈ {FINAL, OUTS}`（无部门类，r14030 的既有口径）；
+    /// ② **该 (物料,Stage) 无任何 `RoutingOperation`**（2026-12-07 补齐）。
+    ///
+    /// <para>依据 0号位 2026-09-29《Stage顺序_无RoutingStage_Operation标识与TaskMES粒度》：
+    /// §9.1 无 Routing Stage 可形成 `StageTimingNode`（时长取 SLT，参与前后依赖与 Demand 完成时间）；
+    /// §9.2 **禁止**伪装成真实 Operation/Task/TaskNo/MES。r14030 当初只覆盖①（修 FINAL/OUTS 的部门缺失），
+    /// 漏了「有部门但 0 工序」的 EXTRU/CAST/MACH 等 ⇒ 这些 Stage 被当 Task 排、Phase2 失败。</para>
+    /// </summary>
+    internal static bool IsStageLeadTimeOnly(
+        string stageCode,
+        bool hasRoutingOperations,
+        IReadOnlySet<string>? leadTimeOnlyStages)
+        => (leadTimeOnlyStages?.Contains(stageCode) ?? false) || !hasRoutingOperations;
 
     /// <summary>
     /// 按命中顺序从细到粗降级解析提前期；命中即停，同层取 Priority 最小。返回 null = 全部未命中。
@@ -14080,6 +14440,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             if (unscheduledKeys.Contains(completion.LogicalDemandKey)) continue;
             if (completion.StageTimings.Count == 0) continue;
             if (completion.CompletionTime == default) continue;
+            // 2026-12-03（1号位 回执 §四；S-008）：`false`/`null` 的时间**不可作确定可用**，
+            //   有段但不可信 ≠ 合法仅计时（1号位 I-06 对缺 LT／缺窗的需求按真未排带 U 出口）。
+            //   缺此条 ⇒ 与 SEF 侧同一漏洞：把「有段但时间不可信」静默从闭合目标里剔掉。
+            if (completion.CompletionTimeCertain != true) continue;
             timingOnlyKeys.Add(completion.LogicalDemandKey);
         }
 
@@ -14275,7 +14639,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                   SELECT q.Seq, q.Q, q.U, ISNULL(s.S, 0) AS S,
                          CASE WHEN q.Seq IS NULL THEN 1 ELSE 0 END AS Unverifiable
                   FROM q FULL OUTER JOIN s ON s.Seq = q.Seq
-              )
+              ),
               -- Inv3 判据口径化（3号位 2026-11-29 §二 裁定 Q1/Q2，已会签授权）：
               --   · 「同 Stage 执行批（TaskNo）含多道工序 Task（TaskId）」是合法常态（Task.Id=工序级、
               --     TaskNo=执行批），原判据把这种合法拆分一律计数 ⇒ 382 条全部误报、真违例 0。
@@ -15123,7 +15487,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     internal static void DiagnoseContinuationRouteIdentities(
         PeggingResultVoucher voucher,
         List<RoutingOperation> operations,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        IReadOnlyDictionary<string, OperationProgressFact>? techByWorkOrder = null)
     {
         var contDemands = voucher.LogicalProductionDemands.Where(d => d.IsContinuation).ToList();
         if (contDemands.Count == 0)
@@ -15143,6 +15508,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         var noRouting = 0;
         var singleRoute = 0;
         var ambiguous = 0;
+        var resolvedByTech = 0;
         var samples = new List<string>(4);
 
         foreach (var demand in contDemands)
@@ -15164,6 +15530,32 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 if (samples.Count < 4) samples.Add($"mat={demand.MaterialId} 无路由节点");
                 continue;
             }
+
+            // 2026-12-03（加工 A/B）：PathId 缺失时，**只用**该工单 `TechProcessNum` 的码前缀定 Path。
+            //   路线名/工序名称串、Stage 都不参与判定；缺路径/前缀例外不填（Fail Closed）。
+            if (lacksPath && techByWorkOrder is not null
+                && ExtractMesWorkOrderNo(demand.LogicalDemandKey) is { Length: > 0 } woNo
+                && techByWorkOrder.TryGetValue(woNo, out var techFact)
+                && !string.IsNullOrWhiteSpace(techFact.TechProcessNum))
+            {
+                var opsForMaterial = operations
+                    .Where(o => o.MaterialId == demand.MaterialId)
+                    .ToList();
+                var resolved = MachiningPathResolver.ResolvePathId(
+                    techFact.TechProcessNum, opsForMaterial);
+                if (resolved is int techPathId)
+                {
+                    demand.PathId = techPathId;
+                    if (lacksRoute)
+                    {
+                        var rc = opsForMaterial.FirstOrDefault(o => o.PathId == techPathId)?.RouteCode;
+                        if (!string.IsNullOrEmpty(rc)) demand.RouteCode = rc;
+                    }
+                    resolvedByTech++;
+                    continue;
+                }
+            }
+
             if (routes.Count > 1)
             {
                 ambiguous++;
@@ -15186,8 +15578,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         logger?.LogInformation(
             "[Pegging][Continuity] A/B 路径身份: 片数={Total} 已带真值={AlreadyReal} 原缺身份={Missing}" +
             "（缺 RouteCode={MissingRoute}、缺 PathId={MissingPath}）；原缺身份中物料无路由={NoRouting}、" +
-            "载荷多条路径={Ambiguous}（不回填）、载荷单条路径={SingleRoute}（已按唯一路径回填）",
-            contDemands.Count, alreadyReal, missing, missingRouteCode, missingPathId, noRouting, ambiguous, singleRoute);
+            "载荷多条路径={Ambiguous}（不回填）、载荷单条路径={SingleRoute}（已按唯一路径回填）、" +
+            "加工码前缀补PathId={TechResolved}",
+            contDemands.Count, alreadyReal, missing, missingRouteCode, missingPathId, noRouting, ambiguous,
+            singleRoute, resolvedByTech);
 
         if (missing > 0)
             logger?.LogWarning(
@@ -17748,48 +18142,46 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
                 continue;
             }
 
-            // 跨厂 LT：同厂＝结构性 0；异厂必须命中合法兜底链，今天全空 ⇒ 记缺失、不建 link。
-            var targetFactoryId = alloc.FactoryId;
+            // 跨厂 LT：目标厂＝**需求厂**（consumer.FactoryId/Code），不是供给厂（alloc.FactoryId）。
+            //   2026-12-07 修正：原实现拿 `alloc.FactoryId`（供给厂）与 `[Order].SourceFactoryId`
+            //   （SH 源厂）自比；SH 的供给厂就是发货厂、与源厂同值 ⇒ 对每张 SH 恒相等 ⇒ Lag 恒 0，
+            //   跨厂规则永远不命中。需求厂在 consumer LPD 上（SH 的 FINAL_ 比较键下为消费节点所在厂）。
             var sourceFactoryId = sourceFactoryByShNo.GetValueOrDefault(shNo);
-            decimal lagMinutes;
-            if (sourceFactoryId.HasValue && sourceFactoryId.Value == targetFactoryId)
-            {
-                lagMinutes = 0m;   // 同厂：无跨厂运输（物理事实，不是「缺数据取 0」）
-            }
-            else
-            {
-                // 3号位 2026-11-16 准入：$.CrossFactoryLeadTimeRules（From→To + 可选产品族；无全局默认）。
-                // 5号位 真实物流事实优先——当前在途视图 0 行，先留接口位；无事实时走标准参数。
-                var familyId = familyIdByShNo.GetValueOrDefault(shNo);
-                var familyCode = familyId.HasValue && familyCodeById.TryGetValue(familyId.Value, out var fc)
-                    ? fc
-                    : null;
-                if (!TryResolveCrossFactoryLagMinutes(
-                        frozenSnapshot.CrossFactoryLeadTimeRules,
-                        alloc.SourceFactoryCode,
-                        alloc.FactoryCode,
-                        familyCode,
-                        out lagMinutes))
-                {
-                    ltMissing++;
-                    // 🔴 2026-11-19（1号位 来件 §四）：原实现在这里写一条未闭合行，但
-                    //   `RequiredQty = LegallyAllocatedQty = AllocatedQuantity`、**`UnresolvedQty = 0m` 写死**
-                    //   ⇒ 无条件违反 `CK_UCFS_Qty` 的 `UnresolvedQty > 0`（本趟没炸只因该分支 ltMissing=0）。
-                    //   业务上这也是「**时间**未闭合」，不是「**数量**净缺口」——本表的合同是净缺口
-                    //   （`Required = Legal + Unresolved` 且三者 >0），装不下「量已够、时间未知」。
-                    //   ⇒ 该行**不再写本表**，只留 ERROR 日志（计数 ltMissing 照旧上报）；
-                    //   若后续确认需要持久化时间未闭合，应另立载体/列，不能挤进净缺口表（已提请 0号位）。
-                    _logger.LogError(
-                        "[Pegging][CF-007] 跨厂 LT 缺失：SH={ShNo} 源厂={Source}→{SourceCode} 目标厂={Target}→{TargetCode} " +
-                        "⇒ 规则未命中，不建时间硬依赖、不得按 0 默认（0号位 2026-11-13 §1；3号位 2026-11-16 准入）；" +
-                        "**本行不写 APS_UnresolvedCrossFactorySupplyResult**（该表是数量净缺口，"
-                        + "UnresolvedQty 必须>0；此处是时间未闭合、量已合法承接）。",
-                        shNo,
-                        sourceFactoryId?.ToString() ?? "(未知)", alloc.SourceFactoryCode ?? "(空)",
-                        targetFactoryId, alloc.FactoryCode ?? "(空)");
-                    continue;
-                }
+            var familyId = familyIdByShNo.GetValueOrDefault(shNo);
+            var familyCode = familyId.HasValue && familyCodeById.TryGetValue(familyId.Value, out var fc)
+                ? fc
+                : null;
+            var isCrossFactory = sourceFactoryId.HasValue && sourceFactoryId.Value != consumer.FactoryId;
 
+            if (!TryResolveShLagMinutes(
+                    alloc,
+                    consumer,
+                    sourceFactoryId,
+                    frozenSnapshot.CrossFactoryLeadTimeRules,
+                    familyCode,
+                    out var lagMinutes))
+            {
+                ltMissing++;
+                // 🔴 2026-11-19（1号位 来件 §四）：原实现在这里写一条未闭合行，但
+                //   `RequiredQty = LegallyAllocatedQty = AllocatedQuantity`、**`UnresolvedQty = 0m` 写死**
+                //   ⇒ 无条件违反 `CK_UCFS_Qty` 的 `UnresolvedQty > 0`（本趟没炸只因该分支 ltMissing=0）。
+                //   业务上这也是「**时间**未闭合」，不是「**数量**净缺口」——本表的合同是净缺口
+                //   （`Required = Legal + Unresolved` 且三者 >0），装不下「量已够、时间未知」。
+                //   ⇒ 该行**不再写本表**，只留 ERROR 日志（计数 ltMissing 照旧上报）；
+                //   若后续确认需要持久化时间未闭合，应另立载体/列，不能挤进净缺口表（已提请 0号位）。
+                _logger.LogError(
+                    "[Pegging][CF-007] 跨厂 LT 缺失：SH={ShNo} 源厂={Source}→{SourceCode} 目标厂={Target}→{TargetCode} " +
+                    "⇒ 规则未命中，不建时间硬依赖、不得按 0 默认（0号位 2026-11-13 §1；3号位 2026-11-16 准入）；" +
+                    "**本行不写 APS_UnresolvedCrossFactorySupplyResult**（该表是数量净缺口，"
+                    + "UnresolvedQty 必须>0；此处是时间未闭合、量已合法承接）。",
+                    shNo,
+                    sourceFactoryId?.ToString() ?? "(未知)", alloc.SourceFactoryCode ?? "(空)",
+                    consumer.FactoryId, consumer.FactoryCode ?? "(空)");
+                continue;
+            }
+
+            if (isCrossFactory)
+            {
                 ltMatched++;
                 if (lagMinutes == 0m) ltLegalZero++;
             }
@@ -17809,6 +18201,47 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
                 LagMinutes                 = lagMinutes
             });
             linked++;
+        }
+
+        // ── 2026-12-08：补「BFS 建出的父需求→SH 源厂 LPD」link 的跨厂 Lag ────────────
+        //   上一轮只读探针（PV999725 / 订单 15791796）实测：该 SH 的消费需求被 SH 完全满足、
+        //   **没有 LPD**，SH 专边按设计不建；实际存在的 `999725_1 → 999725_27`（Qty 1162）
+        //   是 BFS（`BuildLogicalProductionDemand`）建的，`LagMinutes` 默认 0。
+        //   若只修 SH 专边，这类边会一直 0 ⇒ 父件在 SH 到货前开排。
+        //   ⇒ 后处理：**按 producer LPD 键**（SH 源厂需求）把 Lag 对齐为
+        //      「SH 源厂 → 消费 LPD 所在厂」的规则值；专边已带正确值的不会被改动。
+        var lpdByKey = voucher.LogicalProductionDemands
+            .GroupBy(d => d.LogicalDemandKey, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var factoryCodeById = (await _connectionManager.QueryAsync<FactoryCodeRow>(
+            "SELECT Id, Code FROM Factory", db: DatabaseId.APS))
+            .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First().Code);
+
+        var lagPatched = 0;
+        var lagPatchNoRule = 0;
+        foreach (var kv in producerByShNo)
+        {
+            var shNo = kv.Key;
+            var producer = kv.Value;
+            var srcFactoryId = sourceFactoryByShNo.GetValueOrDefault(shNo);
+            var srcFactoryCode = srcFactoryId.HasValue && factoryCodeById.TryGetValue(srcFactoryId.Value, out var code)
+                ? code : null;
+            var familyId = familyIdByShNo.GetValueOrDefault(shNo);
+            var familyCode = familyId.HasValue && familyCodeById.TryGetValue(familyId.Value, out var fc) ? fc : null;
+
+            lagPatched += ApplyLagToShProducerLinks(
+                voucher.MaterialRequirementLinks, lpdByKey,
+                producer.LogicalDemandKey, srcFactoryId, srcFactoryCode,
+                frozenSnapshot.CrossFactoryLeadTimeRules, familyCode,
+                out var noRule);
+            lagPatchNoRule += noRule;
+        }
+
+        if (lagPatched > 0 || lagPatchNoRule > 0)
+        {
+            _logger.LogInformation(
+                "[Pegging][CF-007] SH 源厂 link 跨厂 Lag 后处理：对齐 {Patched} 条｜规则未命中 {NoRule} 条（保持原值）",
+                lagPatched, lagPatchNoRule);
         }
 
         if (linked > 0 || skippedNoConsumer > 0 || ltMissing > 0 || ltMatched > 0)
@@ -17866,6 +18299,185 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
 
         lagMinutes = rule.CrossFactoryLeadTimeHours * 60m;
         return true;
+    }
+
+    /// <summary>
+    /// 按 **SH 源 LPD 键**给 link 补跨厂 Lag（2026-12-08）。
+    ///
+    /// <para>为什么在 `LinkSharedPiProductionSource` **之后**：该步才把原本为 null 的
+    /// `ProducerLogicalDemandKey` 回填成 SH 源厂整单需求 LPD；BFS 建边时没有 SH 源厂上下文，
+    /// `LagMinutes` 留默认 0。实测样本：PV999725 订单 15791796，link `999725_1 → 999725_27`
+    /// （Qty 1162）Lag 0，消费 LPD 在 CN、SH 源厂 BJ，应为 1440。</para>
+    ///
+    /// <para>端点：`From` = SH 源厂码（取该 SH 分配行的 `SourceFactoryCode`），
+    /// `To` = 消费 LPD 的 `FactoryCode`。同厂 ⇒ 0（结构性无运输）；异厂无规则 ⇒ 保持原值并计数。</para>
+    /// </summary>
+    internal static (int Patched, int NoRule, int SameFactory) ApplyShLagToLinksBySourceLpd(
+        List<MaterialRequirementLink>? links,
+        IReadOnlyList<LogicalProductionDemand>? demands,
+        IReadOnlyDictionary<string, string>? shNoToSourceLpd,
+        IReadOnlyList<SupplyAllocationItem>? allocations,
+        IReadOnlyList<CrossFactoryLeadTimeRule>? rules)
+    {
+        if (links is null || links.Count == 0 || shNoToSourceLpd is null || shNoToSourceLpd.Count == 0)
+            return (0, 0, 0);
+
+        var lpdByKey = (demands ?? Array.Empty<LogicalProductionDemand>())
+            .GroupBy(d => d.LogicalDemandKey, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+        // SH 号 → (源厂 Id, 源厂码)：同号多笔分配取首个非空
+        var sourceByShNo = new Dictionary<string, (int? Id, string? Code)>(StringComparer.Ordinal);
+        foreach (var a in allocations ?? Array.Empty<SupplyAllocationItem>())
+        {
+            if (a.SourceType != Core.Enum.SupplySourceType.INTER_FACTORY_ORDER) continue;
+            var shNo = (a.ShippingInstructionNo ?? string.Empty).Trim();
+            if (shNo.Length == 0) continue;
+            if (!sourceByShNo.TryGetValue(shNo, out var cur) || cur.Code is null)
+                sourceByShNo[shNo] = (a.SourceFactoryId, a.SourceFactoryCode);
+        }
+
+        var patched = 0; var noRule = 0; var sameFactory = 0;
+        foreach (var kv in shNoToSourceLpd)
+        {
+            var producerLpd = kv.Value;
+            if (string.IsNullOrEmpty(producerLpd)) continue;
+            sourceByShNo.TryGetValue(kv.Key, out var src);
+
+            for (var i = 0; i < links.Count; i++)
+            {
+                var l = links[i];
+                if (!string.Equals(l.ProducerLogicalDemandKey, producerLpd, StringComparison.Ordinal)) continue;
+                if (string.IsNullOrEmpty(l.ConsumerLogicalDemandKey)
+                    || !lpdByKey.TryGetValue(l.ConsumerLogicalDemandKey, out var consumer))
+                    continue;
+
+                decimal lag;
+                if (src.Id.HasValue && src.Id.Value == consumer.FactoryId)
+                {
+                    lag = 0m;
+                    if (l.LagMinutes != 0m) sameFactory++;
+                }
+                else if (!TryResolveCrossFactoryLagMinutes(rules, src.Code, consumer.FactoryCode, null, out lag))
+                {
+                    noRule++;
+                    continue;
+                }
+
+                if (l.LagMinutes == lag) continue;
+
+                links[i] = new Core.Dto.MaterialRequirementLink
+                {
+                    ConsumerLogicalDemandKey   = l.ConsumerLogicalDemandKey,
+                    ProducerLogicalDemandKey   = l.ProducerLogicalDemandKey,
+                    ChildDemandKey             = l.ChildDemandKey,
+                    ConsumerMaterialId         = l.ConsumerMaterialId,
+                    ProducerMaterialId         = l.ProducerMaterialId,
+                    RequiredQty                = l.RequiredQty,
+                    ProducerAllocationSequence = l.ProducerAllocationSequence,
+                    LagMinutes                 = lag
+                };
+                patched++;
+            }
+        }
+        return (patched, noRule, sameFactory);
+    }
+
+    /// <summary>
+    /// 把「producer = SH 源厂需求 LPD」的既有 link 的 `LagMinutes` 对齐为
+    /// **SH 源厂 → 消费 LPD 所在厂**的规则值（2026-12-08）。
+    ///
+    /// <para><b>为什么需要</b>：`r14800` 只修了 `BuildShMaterialRequirementLinksAsync` 自己建的 SH 专边；
+    /// 当消费需求被 SH 完全满足、**没有 LPD** 时专边不建，但 BFS（`BuildLogicalProductionDemand`）
+    /// 早已建了「父需求 → SH 源厂 LPD」的 link，其 `LagMinutes` 默认 0 ⇒ 父件会在 SH 到货前开排。
+    /// 实测样本：PV999725 / 订单 15791796，link `999725_1 → 999725_27`（Qty 1162）Lag 0。</para>
+    ///
+    /// <para>按 **producer LPD 键**匹配（不是子需求键：BFS 边的 `ChildDemandKey` 是 WIP 需求，
+    /// SH 分配行的是同一键但消费需求可能无 LPD）。同厂 ⇒ 0（结构性无运输）；
+    /// 异厂 ⇒ 必须命中规则，否则**保持原值并计数**，不默认 0。</para>
+    /// </summary>
+    internal static int ApplyLagToShProducerLinks(
+        List<MaterialRequirementLink>? links,
+        IReadOnlyDictionary<string, LogicalProductionDemand> lpdByKey,
+        string producerLogicalDemandKey,
+        int? sourceFactoryId,
+        string? sourceFactoryCode,
+        IReadOnlyList<CrossFactoryLeadTimeRule>? rules,
+        string? productFamilyCode,
+        out int noRuleCount)
+    {
+        noRuleCount = 0;
+        if (links is null || links.Count == 0) return 0;
+
+        var patched = 0;
+        for (var i = 0; i < links.Count; i++)
+        {
+            var l = links[i];
+            if (!string.Equals(l.ProducerLogicalDemandKey, producerLogicalDemandKey, StringComparison.Ordinal))
+                continue;
+            if (string.IsNullOrEmpty(l.ConsumerLogicalDemandKey)
+                || !lpdByKey.TryGetValue(l.ConsumerLogicalDemandKey, out var consumer))
+                continue;
+
+            decimal lag;
+            if (sourceFactoryId.HasValue && sourceFactoryId.Value == consumer.FactoryId)
+            {
+                lag = 0m;
+            }
+            else if (!TryResolveCrossFactoryLagMinutes(rules, sourceFactoryCode, consumer.FactoryCode, productFamilyCode, out lag))
+            {
+                noRuleCount++;
+                continue;
+            }
+
+            if (l.LagMinutes == lag) continue;
+
+            links[i] = new Core.Dto.MaterialRequirementLink
+            {
+                ConsumerLogicalDemandKey   = l.ConsumerLogicalDemandKey,
+                ProducerLogicalDemandKey   = l.ProducerLogicalDemandKey,
+                ChildDemandKey             = l.ChildDemandKey,
+                ConsumerMaterialId         = l.ConsumerMaterialId,
+                ProducerMaterialId         = l.ProducerMaterialId,
+                RequiredQty                = l.RequiredQty,
+                ProducerAllocationSequence = l.ProducerAllocationSequence,
+                LagMinutes                 = lag
+            };
+            patched++;
+        }
+        return patched;
+    }
+
+    /// <summary>
+    /// SH 硬边的跨厂 LT 端点判定（2026-12-07 修正）。
+    ///
+    /// <para><b>端点是「需求厂 → SH 源厂」</b>：目标厂取 <paramref name="consumer"/> 的
+    /// `FactoryId/FactoryCode`（消费该 SH 的那条需求所在厂），**不是** `alloc.FactoryId`
+    /// （供给厂）。SH 的供给厂就是发货厂、与 `[Order].SourceFactoryId` 同值；拿供给厂与源厂
+    /// 自比会对每张 SH 恒相等，`LagMinutes` 永远 0，跨厂规则永远不命中。</para>
+    ///
+    /// <para>同厂（源厂＝需求厂）⇒ 结构性 0；异厂 ⇒ 必须命中
+    /// `$.CrossFactoryLeadTimeRules`（From=SH 源厂码，To=需求厂码），否则返回 false，
+    /// 由调用方按 LT 缺失处理、不默认 0。</para>
+    /// </summary>
+    internal static bool TryResolveShLagMinutes(
+        SupplyAllocationItem alloc,
+        LogicalProductionDemand consumer,
+        int? sourceFactoryId,
+        IReadOnlyList<CrossFactoryLeadTimeRule>? rules,
+        string? productFamilyCode,
+        out decimal lagMinutes)
+    {
+        lagMinutes = 0m;
+        if (sourceFactoryId.HasValue && sourceFactoryId.Value == consumer.FactoryId)
+            return true;
+
+        return TryResolveCrossFactoryLagMinutes(
+            rules,
+            alloc.SourceFactoryCode,
+            consumer.FactoryCode,
+            productFamilyCode,
+            out lagMinutes);
     }
 
     /// <summary>
@@ -20145,6 +20757,189 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             map[kv.Key] = kv.Value.Count == 1 ? kv.Value[0] : null;
 
         return map;
+    }
+
+    /// <summary>
+    /// **逐真实边的父需求 LPD ＋真实父边必要需求量**（2026-12-04 PM 联合裁决 §55.4／§55.5）。
+    /// 两个字典都以 `逻辑需求键 + "\\u0001" + BindingKey` 为键（同一边在不同子需求下必须分开）。
+    /// 只在**真实、唯一、语义一致**时给值；多消费 LPD／多位置／不可判定一律 `null`，不取首条。
+    /// </summary>
+    internal sealed record BindingEdgeMeta(
+        // 每个绑定（真实边）→ **全部真实消费 LPD**（分桶后父需求被切片时会有多条；保持确定性顺序）
+        IReadOnlyDictionary<string, IReadOnlyList<string>> ConsumerLpdsByBinding,
+        // 每个绑定 → 真实父边必要量（源级量，只出现一次；多来源无法逐边归属时为 null）
+        IReadOnlyDictionary<string, decimal?> EdgeQtyByBinding)
+    {
+        internal static readonly BindingEdgeMeta Empty = new(
+            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal),
+            new Dictionary<string, decimal?>(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// **重写前**的逐边需求快照：`(ConsumerLogicalDemandKey, ChildDemandKey) → 父边必要量`。
+    /// 必须在 `LinkSharedPiProductionSource` **之前**调用——该步会把 `RequiredQty` 重写为生产来源承接份额。
+    /// 同一键出现不同数量 ⇒ 记 `null`（冲突不猜）。
+    /// </summary>
+    internal static IReadOnlyDictionary<(string ConsumerLpd, string ChildDemandKey), decimal?> SnapshotEdgeRequirements(
+        IReadOnlyList<MaterialRequirementLink>? links)
+    {
+        var map = new Dictionary<(string, string), decimal?>();
+        foreach (var l in links ?? Array.Empty<MaterialRequirementLink>())
+        {
+            if (string.IsNullOrEmpty(l.ConsumerLogicalDemandKey) || string.IsNullOrEmpty(l.ChildDemandKey))
+                continue;
+            var key = (l.ConsumerLogicalDemandKey, l.ChildDemandKey);
+            if (!map.TryGetValue(key, out var existing))
+            {
+                map[key] = l.RequiredQty;
+                continue;
+            }
+            if (existing.HasValue && existing.Value != l.RequiredQty)
+                map[key] = null;   // 同边同消费方出现不同值 ⇒ 冲突，不猜
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// 切片键 → **源需求键**：去掉分桶后缀 `/WO:…`、`#S{n}`、`/FREE`。
+    /// 依据 `BucketContinuityShares`：连续片 = 源键 + `/WO:{工单}`（多片再加 `#S{n}`），自由片 = 源键 + `/FREE`。
+    /// </summary>
+    internal static string SourceDemandKeyOf(string? logicalDemandKey)
+    {
+        if (string.IsNullOrEmpty(logicalDemandKey)) return string.Empty;
+        var idx = logicalDemandKey.IndexOf("/WO:", StringComparison.Ordinal);
+        if (idx > 0) return logicalDemandKey[..idx];
+        const string free = "/FREE";
+        if (logicalDemandKey.EndsWith(free, StringComparison.Ordinal))
+            return logicalDemandKey[..^free.Length];
+        return logicalDemandKey;
+    }
+
+    /// <summary>
+    /// **源需求键 → 当前全部真实键**（纯函数，可单测）。
+    /// 分桶后源键本身不再存在，只剩切片键；`MaterialRequirementLink` 里带的仍是源键 ⇒ 这里把它展开。
+    /// 未分桶的需求，源键＝自身，天然映射到一条。
+    /// </summary>
+    internal static IReadOnlyDictionary<string, IReadOnlyList<string>> BuildCurrentKeysBySource(
+        IReadOnlyList<LogicalProductionDemand>? demands)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var d in demands ?? Array.Empty<LogicalProductionDemand>())
+        {
+            if (string.IsNullOrEmpty(d.LogicalDemandKey)) continue;
+            var src = SourceDemandKeyOf(d.LogicalDemandKey);
+            if (src.Length == 0) continue;
+            if (!map.TryGetValue(src, out var list)) map[src] = list = new List<string>(2);
+            if (!list.Contains(d.LogicalDemandKey, StringComparer.Ordinal)) list.Add(d.LogicalDemandKey);
+        }
+        return map.ToDictionary(
+            kv => kv.Key,
+            kv => (IReadOnlyList<string>)kv.Value.OrderBy(x => x, StringComparer.Ordinal).ToList(),
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// 逐绑定算出「边级父 LPD（可多条）＋真实父边必要量」。
+    ///
+    /// <para><b>键对齐</b>：`MaterialRequirementLink` 的 `ConsumerLogicalDemandKey` 是**分桶前**的源键，
+    ///   而 `DemandStageChainBinding.LogicalDemandKey` 是**分桶后**的切片键。
+    ///   故用 `(父件物料码, 子需求 DemandKey)` 定位链接，再把源键经 <see cref="BuildCurrentKeysBySource"/>
+    ///   展开为当前真实存在的切片键 —— 多个切片即「多个合法消费 LPD」，**全部保留**（裁决 §55.4）。</para>
+    ///
+    /// <para><b>Qty</b>：只在该（父件码, 子需求键）**仅有一条来源链接**时给出（源级父边必要量）；
+    ///   多条链接无法逐边归属 ⇒ 全部 null（不可判定不猜）；同键切片只由第一条关联携带，避免重复累计。</para>
+    /// </summary>
+    internal static BindingEdgeMeta BuildBindingEdgeMeta(
+        IReadOnlyList<DemandStageChainBinding>? bindings,
+        IReadOnlyList<MaterialRequirementLink>? links,
+        IReadOnlyDictionary<(string ConsumerLpd, string ChildDemandKey), decimal?> edgeRequirements,
+        IReadOnlyDictionary<int, string> materialCodeById,
+        IReadOnlyDictionary<string, string> demandKeyByLpd,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> currentKeysBySource)
+    {
+        if (bindings is null || bindings.Count == 0)
+            return BindingEdgeMeta.Empty;
+
+        const int MaxAssociationsPerBinding = 8;
+
+        // (父件物料码, 子需求键) → 来源（源 LPD 键）列表（去重、保序）
+        var sourcesByParentChild = new Dictionary<(string ParentCode, string ChildDemandKey), List<string>>();
+        // (父 LPD 键, 子需求键) → 真实消费 LPD 列表。**优先用 binding 的真实父 LPD 键匹配**：
+        //   结构父件物料码可能与订单/父 LPD 的实际物料码不同（同一 WIP 子件挂在多个 FINAL_ 父码下），
+        //   只按物料码会漏配；binding 已带 ParentDemandKey 时它才是真实消费 LPD（多父时为空，走物料码回退）。
+        var sourcesByParentLpdChild = new Dictionary<(string ParentLpd, string ChildDemandKey), List<string>>();
+        foreach (var l in links ?? Array.Empty<MaterialRequirementLink>())
+        {
+            if (string.IsNullOrEmpty(l.ConsumerLogicalDemandKey) || string.IsNullOrEmpty(l.ChildDemandKey))
+                continue;
+
+            var k2 = (l.ConsumerLogicalDemandKey, l.ChildDemandKey);
+            if (!sourcesByParentLpdChild.TryGetValue(k2, out var list2))
+                sourcesByParentLpdChild[k2] = list2 = new List<string>(1);
+            if (!list2.Contains(l.ConsumerLogicalDemandKey, StringComparer.Ordinal))
+                list2.Add(l.ConsumerLogicalDemandKey);
+
+            if (!materialCodeById.TryGetValue(l.ConsumerMaterialId, out var parentCode)
+                || string.IsNullOrWhiteSpace(parentCode))
+                continue;
+            var k = (parentCode.Trim(), l.ChildDemandKey);
+            if (!sourcesByParentChild.TryGetValue(k, out var list))
+                sourcesByParentChild[k] = list = new List<string>(2);
+            if (!list.Contains(l.ConsumerLogicalDemandKey, StringComparer.Ordinal))
+                list.Add(l.ConsumerLogicalDemandKey);
+        }
+
+        var lpdsByBinding = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var qtyByBinding = new Dictionary<string, decimal?>(StringComparer.Ordinal);
+
+        foreach (var b in bindings)
+        {
+            var metaKey = DemandStageTimingProjector.BindingMetaKey(b.LogicalDemandKey, b.BindingKey);
+            var resolved = new SortedSet<string>(StringComparer.Ordinal);
+            decimal? qty = null;
+
+            if (demandKeyByLpd.TryGetValue(b.LogicalDemandKey, out var childDemandKey)
+                && !string.IsNullOrEmpty(childDemandKey))
+            {
+                List<string>? sources = null;
+
+                // ① 真实父 LPD 键优先（binding.ParentDemandKey 与 link.ConsumerLogicalDemandKey 同键）
+                if (!string.IsNullOrWhiteSpace(b.ParentDemandKey)
+                    && sourcesByParentLpdChild.TryGetValue((b.ParentDemandKey!.Trim(), childDemandKey), out var byLpd)
+                    && byLpd.Count > 0)
+                {
+                    sources = byLpd;
+                }
+                // ② 回退：父件物料码 + 子需求键（多父/父键为空时的既有口径）
+                else if (!string.IsNullOrWhiteSpace(b.ParentMaterialCode)
+                    && sourcesByParentChild.TryGetValue((b.ParentMaterialCode!.Trim(), childDemandKey), out var byCode)
+                    && byCode.Count > 0)
+                {
+                    sources = byCode;
+                }
+
+                if (sources is not null)
+                {
+                    foreach (var src in sources)
+                    {
+                        if (currentKeysBySource.TryGetValue(src, out var current) && current.Count > 0)
+                            foreach (var k in current) resolved.Add(k);
+                        else
+                            resolved.Add(src);   // 未分桶的真值：保留链接原始键
+                    }
+
+                    // 仅一条来源链接时给 Qty（源级父边必要量）；多条无法逐边归属 ⇒ null
+                    if (sources.Count == 1
+                        && edgeRequirements.TryGetValue((sources[0], childDemandKey), out var q))
+                        qty = q;
+                }
+            }
+
+            lpdsByBinding[metaKey] = resolved.Take(MaxAssociationsPerBinding).ToList();
+            qtyByBinding[metaKey] = qty;
+        }
+
+        return new BindingEdgeMeta(lpdsByBinding, qtyByBinding);
     }
 
     /// <summary>`DemandStageChainBinding` 是 init-only ⇒ 只能重建（不丢任何既有字段）。</summary>

@@ -1,0 +1,58 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="582e6fad-82cb-491a-a4fb-8ff18e81c673" name="C02525@CN1000-7050D4HV 2026-12-07 15:23:18" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-07T15:23:18.1083202+08:00" queuing="2026-12-07T15:23:18.1083206+08:00" start="2026-12-07T15:23:17.2015576+08:00" finish="2026-12-07T15:23:18.1136435+08:00" />
+  <TestSettings name="default" id="3f15b2fd-dea6-42a5-b9d5-6e615b11c739">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-07_15_23_18" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="500f07f9-1d15-4e32-b1f7-818a42f8ef47" testId="b718a67a-a64d-f54d-b935-255b02da694a" testName="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 100)" computerName="CN1000-7050D4HV" duration="00:00:00.0321839" startTime="2026-12-07T15:23:17.8988873+08:00" endTime="2026-12-07T15:23:17.8988986+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="500f07f9-1d15-4e32-b1f7-818a42f8ef47">
+      <Output>
+        <StdOut>sources=100 parents=10 elapsed=16ms allocated=147,608B readyKeys=10</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="46b31cc9-5638-4b1f-9ccd-e01f0c0bfe97" testId="957258b9-cc8f-f0af-0b8f-515482e9b14c" testName="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 1000)" computerName="CN1000-7050D4HV" duration="00:00:00.0094611" startTime="2026-12-07T15:23:18.0326015+08:00" endTime="2026-12-07T15:23:18.0326016+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="46b31cc9-5638-4b1f-9ccd-e01f0c0bfe97">
+      <Output>
+        <StdOut>sources=1,000 parents=10 elapsed=2ms allocated=1,367,560B readyKeys=10</StdOut>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="11177973-d904-4a26-9990-3f3ad8fea76b" testId="21510b8a-062d-e3e1-85fe-8e6f91f1d706" testName="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 10000)" computerName="CN1000-7050D4HV" duration="00:00:00.1247321" startTime="2026-12-07T15:23:18.0231273+08:00" endTime="2026-12-07T15:23:18.0231275+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="11177973-d904-4a26-9990-3f3ad8fea76b">
+      <Output>
+        <StdOut>sources=10,000 parents=10 elapsed=32ms allocated=14,113,456B readyKeys=10</StdOut>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 1000)" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="957258b9-cc8f-f0af-0b8f-515482e9b14c">
+      <Execution id="46b31cc9-5638-4b1f-9ccd-e01f0c0bfe97" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests" name="索引路径与朴素扫描结果一致_规模递增且不爆炸" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 10000)" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="21510b8a-062d-e3e1-85fe-8e6f91f1d706">
+      <Execution id="11177973-d904-4a26-9990-3f3ad8fea76b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests" name="索引路径与朴素扫描结果一致_规模递增且不爆炸" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests.索引路径与朴素扫描结果一致_规模递增且不爆炸(sourceCount: 100)" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b718a67a-a64d-f54d-b935-255b02da694a">
+      <Execution id="500f07f9-1d15-4e32-b1f7-818a42f8ef47" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LedgerIndexScaleTests" name="索引路径与朴素扫描结果一致_规模递增且不爆炸" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="b718a67a-a64d-f54d-b935-255b02da694a" executionId="500f07f9-1d15-4e32-b1f7-818a42f8ef47" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="957258b9-cc8f-f0af-0b8f-515482e9b14c" executionId="46b31cc9-5638-4b1f-9ccd-e01f0c0bfe97" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="21510b8a-062d-e3e1-85fe-8e6f91f1d706" executionId="11177973-d904-4a26-9990-3f3ad8fea76b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="3" executed="3" passed="3" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.12]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.32]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.51]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

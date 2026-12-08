@@ -56,6 +56,8 @@ public class CompletionTimeCertainWiringTests
         Assert.Equal(TerminalEnd, fact.CompletionTime);             // 时间本身仍是 Task.End
         Assert.Equal(new[] { ("D1", "CN_FINAL") }, missing.ToArray());
         Assert.Equal<bool?>(false, fact.CompletionTimeCertain);      // ← 本用例唯一主张
+        // v2.20 §5：无 LT 段 ⇒ 结果性质是有限产能结果，不得默认/误标为 Stage LT 兜底。
+        Assert.Equal(ResultNatureValues.FiniteCapacity, fact.ResultNature);
     }
 
     // ── ② 判据二：无真实 Task（时间退化为 PlanningStart）⇒ false ──────
@@ -76,6 +78,8 @@ public class CompletionTimeCertainWiringTests
         Assert.Equal(Start, fact.CompletionTime);
         Assert.Null(fact.TerminalFinalDraftId);
         Assert.Equal<bool?>(false, fact.CompletionTimeCertain);
+        // v2.21 §6：无 Task 且无 LT 段 ⇒ 没有可判定的结果性质，不得冒充有限产能。
+        Assert.Equal(string.Empty, fact.ResultNature);
     }
 
     // ── ③ 判据三：路径未唯一确定 ⇒ false ───────────────────────────────
@@ -112,6 +116,8 @@ public class CompletionTimeCertainWiringTests
         //   ⚠ 有 Routing 但未排下（`HasRoutingInScope == true`）**仍为 false**，判据未放宽。
         Assert.Empty(pathUndetermined.ToArray());
         Assert.Equal<bool?>(true, fact.CompletionTimeCertain);
+        // v2.21 §6：合法 LT-only（有段、无 Task）⇒ STAGE_LT_FALLBACK。
+        Assert.Equal(ResultNatureValues.StageLtFallback, fact.ResultNature);
     }
 
     // ── ④ 判据四：链上无位置的无 Routing Stage ⇒ false ─────────────────
@@ -141,6 +147,9 @@ public class CompletionTimeCertainWiringTests
         Assert.Equal("F2", fact.TerminalFinalDraftId);   // 有真实末端 Task
         Assert.Empty(fact.StageTimings);                  // 链上无位置 ⇒ 不产段
         Assert.Equal<bool?>(false, fact.CompletionTimeCertain);
+        // v2.21 §6：有真实 Task（时间来自 Task.End）⇒ 性质为有限产能；但 Certain=false 表明
+        // 缺必要 LT/链上位置，不得当作完整确定性交期。
+        Assert.Equal(ResultNatureValues.FiniteCapacity, fact.ResultNature);
     }
 
     // ── ⑤ 判据全不命中 ⇒ true（R09-② 2026-10-29 落码）────────────────
@@ -171,6 +180,8 @@ public class CompletionTimeCertainWiringTests
         Assert.Equal(TerminalEnd.AddHours(4), fact.CompletionTime);   // Task.End + 已证 WORK 4h
         Assert.Single(fact.StageTimings);
         Assert.Equal<bool?>(true, fact.CompletionTimeCertain);
+        // v2.20 §5：有合法 Stage LT 段 ⇒ 结果性质必须是 STAGE_LT_FALLBACK，不得冒充有限产能。
+        Assert.Equal(ResultNatureValues.StageLtFallback, fact.ResultNature);
     }
 
     // ── ⑥ 读闸生效 ────────────────────────────────────────────────────
@@ -342,7 +353,16 @@ public class CompletionTimeCertainWiringTests
         => new()
         {
             MaterialId = materialId,
-            Stages = steps.Select(s => new StageSequenceStep { StageCode = s.Stage, StageSeq = s.Seq }).ToList()
+            // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
+            Stages = steps
+                .Select(s => new StageSequenceStep
+                {
+                    StageCode = s.Stage,
+                    StageSeq = s.Seq,
+                    StageFactoryCode = "F0",
+                    StageFactoryId = FixtureFactoryId
+                })
+                .ToList()
         };
 
     private static StageLeadTimeFact Fact(int materialId, string stageCode, decimal hours, string level)

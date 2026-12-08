@@ -36,6 +36,14 @@ internal static class ProcessEstimateResolver
         public required bool HasAverageSource { get; init; }
         public string? RouteCode { get; init; }
         public int? PathId { get; init; }
+
+        // ── 2026-12-03（v1.31 I-08「多 Slice / 互斥 Path 不能任取或累加」）──
+        //   保留行的真实身份，调用方按**同一身份**消费；不同 Slice/Path 是**并列候选**，
+        //   不是可求和的分段。
+        public long AllocationSequence { get; init; }
+        public string? SliceKey { get; init; }
+        public string? ProductionInstructionNo { get; init; }
+        public string? MESWorkOrderNo { get; init; }
     }
 
     /// <summary>一条**不可用**行的原因（供诊断出口；调用方据此走 Stage LT）。</summary>
@@ -44,6 +52,134 @@ internal static class ProcessEstimateResolver
         public required string LogicalDemandKey { get; init; }
         public required string StageCode { get; init; }
         public required string Reason { get; init; }
+    }
+
+    /// <summary>
+    /// **某需求的可追溯估时结果**（0号位 v2.23 §5：只给时长，不给日期）。
+    ///
+    /// <para>0号位 原文：「先在既有本方计算入口消费可信剩余 OP 数量×工时秒、按合法 Route/Path/Slice
+    /// 选择、一次换算，输出计算时长、真实身份、缺参/冲突、估时性质的内部结果；起点未知则只有时长，
+    /// 没有日期。」</para>
+    ///
+    /// <para><b>不产生任何时间点</b>：<see cref="Minutes"/> 是**剩余工时**，不得据此推
+    /// `PlanningStart + 时长` 编造完工日期，也不得当作确定的下游硬供给。</para>
+    ///
+    /// <para><b>并列身份不求和</b>：不同 Slice/Path/AllocationSequence 是**并列候选**（v1.31 I-08），
+    /// 此时 <see cref="HasAmbiguousIdentity"/> = true、<see cref="Minutes"/> = 0，
+    /// 由调用方按真实身份各自消费，本层不择一也不累加。</para>
+    /// </summary>
+    internal readonly struct DemandEstimate
+    {
+        public required string LogicalDemandKey { get; init; }
+
+        /// <summary>是否给出了可用的时长结论（唯一身份且无同 Stage 重复行）。</summary>
+        public required bool HasDuration { get; init; }
+
+        /// <summary>剩余工时（分钟）。仅当 <see cref="HasDuration"/> 时有意义。</summary>
+        public required decimal Minutes { get; init; }
+
+        /// <summary>覆盖的 Stage 行数（唯一身份下各 Stage 相加）。</summary>
+        public required int StageCount { get; init; }
+
+        /// <summary>存在多组并列身份（不同 Slice/Path/AllocationSequence 或同 Stage 多行）⇒ 不合计。</summary>
+        public required bool HasAmbiguousIdentity { get; init; }
+
+        /// <summary>真实身份（唯一身份时有效；并列身份时为 null）。</summary>
+        public string? RouteCode { get; init; }
+        public int? PathId { get; init; }
+        public long? AllocationSequence { get; init; }
+        public string? SliceKey { get; init; }
+
+        /// <summary>
+        /// 估时性质：<c>FINITE_DURATION</c>（剩余量×工时秒算出的时长）、
+        /// <c>AMBIGUOUS_IDENTITY</c>（并列身份，不合计）、<c>UNRESOLVED</c>（缺参/冲突/无正剩余）。
+        /// 不新增持久枚举，只在内部结果与诊断里出现。
+        /// </summary>
+        public required string Nature { get; init; }
+
+        /// <summary>缺参/冲突原因（逐 Stage，去重后转文本，供诊断出口）。</summary>
+        public required IReadOnlyList<string> Issues { get; init; }
+    }
+
+    /// <summary>
+    /// 0号位 v2.23 §5：把某需求的估时行收敛成**一份内部可追溯结果**。
+    ///
+    /// <para>规则：① 唯一身份（同一 Route/Path/Slice/AllocationSequence）⇒ 各 Stage 时长相加；
+    /// ② 出现多组身份（含同 Stage 多行不同路径）⇒ 并列候选，**不求和、不择一**；
+    /// ③ 任一行缺参/冲突 ⇒ 记入 <see cref="DemandEstimate.Issues"/>，不猜。</para>
+    /// </summary>
+    internal static DemandEstimate BuildForDemand(DomainSolveRequest? request, string? logicalDemandKey)
+    {
+        var rejections = new List<Rejection>();
+        var rows = ResolveForDemand(request, logicalDemandKey, rejections);
+
+        var issues = new List<string>();
+        foreach (var r in rejections)
+        {
+            issues.Add(r.StageCode + ":" + r.Reason);
+        }
+
+        if (rows.Count == 0)
+        {
+            return new DemandEstimate
+            {
+                LogicalDemandKey = logicalDemandKey ?? string.Empty,
+                HasDuration = false,
+                Minutes = 0m,
+                StageCount = 0,
+                HasAmbiguousIdentity = false,
+                Nature = "UNRESOLVED",
+                Issues = issues
+            };
+        }
+
+        var identities = new HashSet<(string Route, int Path, long Alloc, string Slice)>();
+        var stageKeys = new HashSet<string>(StringComparer.Ordinal);
+        decimal total = 0m;
+        foreach (var e in rows)
+        {
+            identities.Add((
+                e.RouteCode ?? string.Empty,
+                e.PathId ?? 0,
+                e.AllocationSequence,
+                e.SliceKey ?? string.Empty));
+            // 同 Stage 多行 = 并列候选（不同路径/Slice），不是可相加的分段。
+            if (!stageKeys.Add(e.StageCode))
+            {
+                identities.Add(("|dup|" + e.StageCode, 0, 0L, string.Empty));
+            }
+            total += e.Minutes;
+        }
+
+        if (identities.Count > 1)
+        {
+            return new DemandEstimate
+            {
+                LogicalDemandKey = logicalDemandKey ?? string.Empty,
+                HasDuration = false,
+                Minutes = 0m,
+                StageCount = rows.Count,
+                HasAmbiguousIdentity = true,
+                Nature = "AMBIGUOUS_IDENTITY",
+                Issues = issues
+            };
+        }
+
+        var first = rows[0];
+        return new DemandEstimate
+        {
+            LogicalDemandKey = logicalDemandKey ?? string.Empty,
+            HasDuration = total > 0m,
+            Minutes = total,
+            StageCount = rows.Count,
+            HasAmbiguousIdentity = false,
+            RouteCode = first.RouteCode,
+            PathId = first.PathId,
+            AllocationSequence = first.AllocationSequence,
+            SliceKey = first.SliceKey,
+            Nature = total > 0m ? "FINITE_DURATION" : "UNRESOLVED",
+            Issues = issues
+        };
     }
 
     /// <summary>
@@ -67,6 +203,12 @@ internal static class ProcessEstimateResolver
             return result;
         }
 
+        // 2026-12-03（v1.31 I-08）：**同一身份行**不得出现两次——
+        //   去重键 = (Stage, AllocationSequence, SliceKey, RouteCode, PathId)。
+        //   重复 ⇒ **不可判定**（既不能取首行、也不能把两行相加），登记原因后整行不用。
+        var seenIdentity = new HashSet<(string Stage, long Alloc, string Slice, string Route, int Path)>();
+        const string DuplicateRowReason = "DUPLICATE_ESTIMATE_ROW";
+
         foreach (var row in rows)
         {
             if (row is null || !string.Equals(row.LogicalDemandKey, logicalDemandKey, StringComparison.Ordinal))
@@ -85,6 +227,33 @@ internal static class ProcessEstimateResolver
                     LogicalDemandKey = logicalDemandKey,
                     StageCode = stage,
                     Reason = "OPS_EMPTY"
+                });
+                continue;
+            }
+
+            // 行的真实路径：同一行内应一致，取首个非空（跨行不合并）。
+            string? route = null;
+            int? path = null;
+            foreach (var op in ops)
+            {
+                if (op is null) continue;
+                route ??= op.RouteCode;
+                path ??= op.PathId;
+            }
+
+            var identity = (
+                Stage: stage,
+                Alloc: row.AllocationSequence,
+                Slice: row.SliceKey ?? string.Empty,
+                Route: route ?? string.Empty,
+                Path: path ?? 0);
+            if (!seenIdentity.Add(identity))
+            {
+                rejections?.Add(new Rejection
+                {
+                    LogicalDemandKey = logicalDemandKey,
+                    StageCode = stage,
+                    Reason = DuplicateRowReason
                 });
                 continue;
             }
@@ -157,16 +326,6 @@ internal static class ProcessEstimateResolver
                 continue;
             }
 
-            // ⑤ Route/Path 取本行首个非空（同一行内应一致；跨行不合并，由调用方按 Stage 序消费）。
-            string? route = null;
-            int? path = null;
-            foreach (var op in ops)
-            {
-                if (op is null) continue;
-                route ??= op.RouteCode;
-                path ??= op.PathId;
-            }
-
             result.Add(new Estimate
             {
                 LogicalDemandKey = logicalDemandKey,
@@ -175,7 +334,11 @@ internal static class ProcessEstimateResolver
                 OpCount = counted,
                 HasAverageSource = hasAverage,
                 RouteCode = route,
-                PathId = path
+                PathId = path,
+                AllocationSequence = row.AllocationSequence,
+                SliceKey = row.SliceKey,
+                ProductionInstructionNo = row.ProductionInstructionNo,
+                MESWorkOrderNo = row.MESWorkOrderNo
             });
         }
 

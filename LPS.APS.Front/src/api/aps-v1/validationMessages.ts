@@ -27,6 +27,19 @@
  *     **不写「保存失败」**。
  *   - 「键删不掉」是**既定契约形态**（该函 §二 裁甲维持现状、§二.3 乙不采）
  *     ⇒ 本层**不得**新增「删除这一块 / 清空该块」类译文或提示。
+ *
+ * 2026-12-02：新增 `INVALID_LOCK_ORDERTYPES`（需求保护触发门槛 `Lock.Trigger.ProtectedOrderTypes` 非空强制）
+ *   —— 依据 3号位《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR · 页面口径说明 v1.0_20261202》；
+ *   后端 `GovernanceVersionService.cs:1609-1617`。
+ *   ⚠️ 同一纪律：**只在「校验 / 发布」期出现**（保存期后端透传不拦）⇒ 文案写「怎么改」、
+ *     **不写「保存失败」**。
+ *
+ * 2026-12-03：新增 `INVALID_LOCK_TRIGGER` 的中文翻译
+ *   —— 依据 dev 实测（2026-12-03，参数集 JUANZI1025 草稿 JUANZI1025-V1）：
+ *   后端 `GovernanceVersionService.cs:1595-1604` 在 `UseRemainingTimeThreshold == true`
+ *   且 `RemainingTimeThresholdHours <= 0`（**键缺 = 0**）时报此码，原文带裸键名
+ *   （`LockJson` / `RemainingTimeThresholdHours`）⇒ 翻成页面上的控件名。
+ *   ⚠️ 同一纪律：只在「校验 / 发布」期出现 ⇒ 文案写「怎么改」，**不写「保存失败」**。
  */
 
 import { lookupParameterEnum } from './parameterSetEnums'
@@ -100,6 +113,31 @@ const CURRENT_VALUE_RE = /（当前值：(-?\d+)）/
 const CROSS_FACTORY_LT_EMPTY_CODE = 'CROSS_FACTORY_LT_BLOCK_EMPTY'
 const CROSS_FACTORY_LT_INVALID_CODE = 'INVALID_CROSS_FACTORY_LT'
 
+/**
+ * 需求保护触发门槛为空（`Lock.Trigger.ProtectedOrderTypes` 非空强制）
+ *
+ * 后端 `GovernanceVersionService.cs:1609-1617`（校验期 / 发布期同一套）：
+ * 触发模型升级后，订单类型是**必须前置门槛**（AND），其余触发（剩余时间 / 延期 / VIP / 成熟度）
+ * 是 OR ⇒ 门槛为空 = 没有任何订单类型能被保护 ⇒ fail-closed 拦下。
+ *
+ * ⚠️ 与跨厂LT 两个码同一纪律：**只在「校验 / 发布」期出现**（保存期后端透传不拦）
+ *   ⇒ 文案写「怎么改」，不写「保存失败」。
+ */
+const LOCK_ORDERTYPES_CODE = 'INVALID_LOCK_ORDERTYPES'
+
+/**
+ * 需求保护：开了「按剩余时间触发保护」但阈值非正
+ *
+ * 后端 `GovernanceVersionService.cs:1595-1604`：`UseRemainingTimeThreshold == true`
+ * 且 `RemainingTimeThresholdHours <= 0`（**键缺 = 0**）⇒ 报此码。
+ *
+ * ⚠️ 同纪律：**只在「校验 / 发布」期出现**（保存期后端透传不拦）⇒ 文案写「怎么改」，
+ *   **不写「保存失败」**。
+ * ⚠️ 后端原文带裸键名（`LockJson` / `RemainingTimeThresholdHours`）⇒ 这里翻成
+ *   页面上真实存在的控件名（「锁定策略」块 /「剩余时间阈值（小时）」），别让用户去猜键名。
+ */
+const LOCK_TRIGGER_CODE = 'INVALID_LOCK_TRIGGER'
+
 /** 后端原文：`CrossFactoryLeadTimeRules[FROM→TO]: ...` */
 const LT_RULE_HEAD_RE = /CrossFactoryLeadTimeRules\[([^\]]*)\]/
 /** 后端原文：`CrossFactoryLeadTimeRules 重复键：... (From=A, To=B, ProductFamily=(全族))` */
@@ -157,6 +195,16 @@ export function translateValidationError(code?: string | null, message?: string 
   // 跨厂LT 标准参数：逐条校验不过 ⇒ 把字段名翻成中文
   if (code === CROSS_FACTORY_LT_INVALID_CODE) {
     return translateCrossFactoryLtMessage(raw)
+  }
+
+  // 需求保护触发门槛为空 ⇒ 说清「怎么改」（保护 ⇔ 订单类型命中门槛 AND 其余触发任一）
+  if (code === LOCK_ORDERTYPES_CODE) {
+    return '需求保护的「指定订单类型」必须至少选一项 —— 它是保护的前置门槛（订单类型命中门槛，且剩余时间 / 延期 / VIP / 成熟度里任意一项命中，才会保护）。到「锁定策略」块里选好订单类型再发布。'
+  }
+
+  // 开了「按剩余时间触发保护」但阈值没填 / 填了 0 ⇒ 说清「怎么改」
+  if (code === LOCK_TRIGGER_CODE) {
+    return '开启了「按剩余时间触发保护」，但「剩余时间阈值（小时）」没填或填了 0 —— 阈值必须大于 0。到「锁定策略」块里补上这一项（没有这一项就点「新增字段」加上）；如果本来不打算按剩余时间触发，把那个开关关掉即可。'
   }
 
   if (!ENUM_ERROR_CODES.includes(code)) return raw

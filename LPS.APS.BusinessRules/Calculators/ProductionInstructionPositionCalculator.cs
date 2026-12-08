@@ -1317,11 +1317,63 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             return contexts;
         }
 
-        // 优先：DAG 拓扑前沿（Routing 数据可用时，39-0 §二/§五）
-        if (input.RoutingDependencies.Count > 0)
+        // ── 2026-12-04 A1-a：行级 ResolvedPathId 消费过滤（2号位 r14695 装载填值；本方法只在内存
+        //    收窄"跑前沿用的那一份路由视图"，**不缩 input**——C 桶 01:1282「保留全部候选」不受影响）──
+        //   单值 ⇒ 节点/边按 PathId 收窄后再跑 前沿/形态②/直接后继，消除「同文本多 Path 同名工序」AMBIGUOUS；
+        //   全 null（组装行 / 旧 Run 无 TechProcessNum）⇒ 路由原样，代码路径与现状逐字一致；
+        //   多值（同 Stage 多工单解析出不同 Path）⇒ 记 Issue 后**原样跑、不抹平**（2号位 12-04《A1-a 接受》§二.3）；
+        //   有值但该 Path 在本 Stage 无行 ⇒ Fail Closed：记 Issue、Stage 级起点 null，
+        //   **不退回「含全部 Path 再按名字猜」旧路径**（2号位 12-04《A1-a 接受》§二末行）。
+        IReadOnlyList<RoutingOperationFact> routingOps = input.RoutingOperations;
+        IReadOnlyList<RoutingDependencyFact> routingDeps = input.RoutingDependencies;
+        var resolvedPaths = operations
+            .Select(op => op.ResolvedPathId)
+            .Where(p => p.HasValue)
+            .Select(p => p!.Value)
+            .Distinct()
+            .ToList();
+        if (resolvedPaths.Count > 1)
+        {
+            issues.Add(new PositionIssue
+            {
+                IssueType = "RESOLVED_PATHID_MULTI",
+                Level = PositionIssueLevel.WARN,
+                Description = $"Stage {stageCode}: 本 Stage 报工行解析出 {resolvedPaths.Count} 个不同 PathId（{string.Join("/", resolvedPaths)}）——多工单各自解析合法（2号位 §二.3），切片级不抹平，按现状路径运行",
+                ProductionInstructionNo = input.ProductionInstructionNo,
+                StageCode = stageCode,
+                AffectedQuantity = position.Quantity
+            });
+        }
+        else if (resolvedPaths.Count == 1)
+        {
+            var onlyPathId = resolvedPaths[0];
+            routingOps = input.RoutingOperations.Where(o => o.PathId == onlyPathId).ToList();
+            routingDeps = input.RoutingDependencies.Where(d => d.PathId == onlyPathId).ToList();
+            if (!routingOps.Any(o => o.StageCode == stageCode))
+            {
+                // 「路径在（物料级存在性已由 2号位 用完整路由判过）、部门过滤后无行」等无匹配形态 ⇒ Fail Closed
+                issues.Add(new PositionIssue
+                {
+                    IssueType = "RESOLVED_PATHID_NO_MATCH",
+                    Level = PositionIssueLevel.WARN,
+                    Description = $"Stage {stageCode}: ResolvedPathId={onlyPathId} 在部门过滤后的输入路由中没有该 Stage 的行；按无匹配 Fail Closed，起点=Stage 级 null，不猜码",
+                    ProductionInstructionNo = input.ProductionInstructionNo,
+                    StageCode = stageCode,
+                    AffectedQuantity = position.Quantity
+                });
+                contexts.Add(CreateNextOperationContext(
+                    input, position, stageCode, null, false, position.Quantity,
+                    "RESOLVED_PATHID_NO_MATCH",
+                    $"Stage {stageCode}: PathId={onlyPathId} 无匹配路由行，起点按 Stage 级保留"));
+                return contexts;
+            }
+        }
+
+        // 优先：DAG 拓扑前沿（Routing 数据可用时，39-0 §二/§五；2026-12-04 A1-a：用收窄后的路由）
+        if (routingDeps.Count > 0)
         {
             var frontier = FindTopologicalFrontierList(
-                input.RoutingOperations, input.RoutingDependencies, operations, stageCode);
+                routingOps, routingDeps, operations, stageCode);
 
             if (frontier.Count == 1)
             {
@@ -1345,7 +1397,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 if (residual > 0.0001m)
                 {
                     var (nextCode, nextName, succAmbiguous) =
-                        ResolveImmediateSuccessorFromRouting(input, stageCode, f.OpCode, operations);
+                        ResolveImmediateSuccessorFromRouting(routingOps, routingDeps, stageCode, f.OpCode, operations);
                     if (!succAmbiguous && nextName != null)
                     {
                         contexts.Add(CreateNextOperationContext(
@@ -1411,7 +1463,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
 
             // 前沿为空 ⇒ 形态②：后道工序在 MES 无行时从 Routing 推「前驱全完工、自身未完工/无行」的工序
             // （与既存执行上下文同口径；2026-11-26 修正：此前形态② 只装在既存执行上下文，NextContext 直接给 null）
-            var (form2Code, form2Name, form2Ambiguous) = ResolveNextOperationFromRouting(input, stageCode, operations);
+            var (form2Code, form2Name, form2Ambiguous) = ResolveNextOperationFromRouting(routingOps, routingDeps, stageCode, operations);
             if (form2Ambiguous)
             {
                 issues.Add(new PositionIssue
@@ -1678,17 +1730,19 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     /// - 多候选（并行分支）→ `Ambiguous=true`，调用方**不得静默取首条**；
     /// - 零候选（所有工序已完工 = 末工序真空）/ 无路由节点 → (null, null, false)。
     ///
-    /// ⚠️ 仅应在有 Routing（`input.RoutingDependencies.Count > 0`）时调用；无 Routing 保持原样（不推）。
+    /// ⚠️ 仅应在有 Routing（`routingDeps.Count > 0`）时调用；无 Routing 保持原样（不推）。
+    /// 2026-12-04 A1-a：形参改为路由列表（调用方传入按 ResolvedPathId 收窄后的视图，本方法本身不感知 PathId）。
     /// </summary>
     private static (string? OpCode, string? OpName, bool Ambiguous) ResolveNextOperationFromRouting(
-        ProductionInstructionPositionInput input,
+        IReadOnlyList<RoutingOperationFact> routingOps,
+        IReadOnlyList<RoutingDependencyFact> routingDeps,
         string? stageCode,
         IReadOnlyList<OperationProgressFact> stageRows)
     {
         if (string.IsNullOrEmpty(stageCode))
             return (null, null, false);
 
-        var stageOps = input.RoutingOperations.Where(op => op.StageCode == stageCode).ToList();
+        var stageOps = routingOps.Where(op => op.StageCode == stageCode).ToList();
         if (stageOps.Count == 0)
             return (null, null, false);
 
@@ -1696,7 +1750,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         var predecessors = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var op in stageOps)
             predecessors[op.OperationCode] = new List<string>();
-        foreach (var dep in input.RoutingDependencies)
+        foreach (var dep in routingDeps)
             if (opCodes.Contains(dep.FromOperationCode) && opCodes.Contains(dep.ToOperationCode))
                 predecessors[dep.ToOperationCode].Add(dep.FromOperationCode);
 
@@ -1734,12 +1788,13 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     /// 本方法只认 **fromOpCode 的直接出边**，避免跨工序跳跃改变归属。
     /// </summary>
     private static (string? OpCode, string? OpName, bool Ambiguous) ResolveImmediateSuccessorFromRouting(
-        ProductionInstructionPositionInput input,
+        IReadOnlyList<RoutingOperationFact> routingOps,
+        IReadOnlyList<RoutingDependencyFact> routingDeps,
         string stageCode,
         string fromOpCode,
         IReadOnlyList<OperationProgressFact> stageRows)
     {
-        var stageOps = input.RoutingOperations.Where(op => op.StageCode == stageCode).ToList();
+        var stageOps = routingOps.Where(op => op.StageCode == stageCode).ToList();
         if (stageOps.Count == 0 || string.IsNullOrEmpty(fromOpCode))
             return (null, null, false);
 
@@ -1755,7 +1810,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 completed.Add(matched.OperationCode);
         }
 
-        var successors = input.RoutingDependencies
+        var successors = routingDeps
             .Where(d => string.Equals(d.FromOperationCode, fromOpCode, StringComparison.Ordinal)
                         && opCodes.Contains(d.ToOperationCode)
                         && !string.Equals(d.ToOperationCode, fromOpCode, StringComparison.Ordinal)
@@ -1899,7 +1954,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                             if (residualR > 0.0001m)
                             {
                                 var (cR, nR, ambR) =
-                                    ResolveImmediateSuccessorFromRouting(input, startStageCode, frontier[0].OpCode, operations);
+                                    ResolveImmediateSuccessorFromRouting(input.RoutingOperations, input.RoutingDependencies, startStageCode, frontier[0].OpCode, operations);
                                 slices.Add(new ExistingExecutionSliceDto
                                 {
                                     StartStageCode = startStageCode,
@@ -1942,7 +1997,9 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 string? nextOpCode = null, nextOpName = null;
                 if (input.RoutingDependencies.Count > 0)
                 {
-                    var (c, n, _) = ResolveNextOperationFromRouting(input, startStageCode, Array.Empty<OperationProgressFact>());
+                    // 2026-12-04 A1-a 注：既存执行上下文（Continuation 片消费链）本轮**不按 ResolvedPathId 过滤**，
+                    //   逐字保持现状（Owner 最小改动 + 1号位/2号位消费未会签）；A1-a 只落 NextContext。
+                    var (c, n, _) = ResolveNextOperationFromRouting(input.RoutingOperations, input.RoutingDependencies, startStageCode, Array.Empty<OperationProgressFact>());
                     nextOpCode = c;
                     nextOpName = n;
                 }
@@ -2086,7 +2143,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             string? nextOpCode = null, nextOpName = null, fallbackIssue = null;
             if (input.RoutingDependencies.Count > 0)
             {
-                var (c, n, ambiguous) = ResolveNextOperationFromRouting(input, startStageCode, operations);
+                var (c, n, ambiguous) = ResolveNextOperationFromRouting(input.RoutingOperations, input.RoutingDependencies, startStageCode, operations);
                 if (ambiguous)
                 {
                     hasIssue = true;

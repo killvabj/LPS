@@ -5,6 +5,7 @@ using LPS.APS.Core.Dto;
 using LPS.APS.Scheduling.Solvers;
 using LPS.APS.Shared.Models;
 using Xunit;
+using RoutingOperation = LPS.APS.Core.Entities.APS.RoutingOperation;
 
 namespace LPS.APS.Tests.Unit;
 
@@ -23,6 +24,7 @@ public class CrossMaterialInversionRepairTests
 {
     private static readonly DateTime Work0 = new(2026, 12, 1, 8, 0, 0);     // 当日 WORK 起点
     private static readonly DateTime Work1 = new(2026, 12, 1, 17, 0, 0);    // 当日 WORK 终点
+    private const int Dept = 100;
 
     private static FinalTaskDraft Task(
         string id, string demand, int materialId, int resourceId,
@@ -122,6 +124,212 @@ public class CrossMaterialInversionRepairTests
         Assert.True(p.PlannedStartTime >= childEnd);
         Assert.False(p.PlannedStartTime >= Work1 && p.PlannedStartTime < Work1.AddHours(15),
             $"父件开工 {p.PlannedStartTime:O} 落在 OFF 时段");
+    }
+
+    // ───────── 2b) 两父同资源同新下界：后落位父件必须看见前一个的新占用，不得重叠 ─────────
+    [Fact]
+    public void 两父同资源同下界_先后落位不得重叠()
+    {
+        var childEnd = Work0.AddHours(2);    // 10:00
+        var tasks = new List<FinalTaskDraft>
+        {
+            // 两个父件旧槽不同、都在子件完工前；同资源 900、各 30 分钟。
+            Task("P1", "parent1", 172051, 900, Work0, Work0.AddMinutes(30)),
+            Task("P2", "parent2", 172052, 900, Work0.AddMinutes(30), Work0.AddHours(1)),
+            Task("C1", "child", 824097, 901, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var ctx = Ctx("parent1", "child", calendars: Cal(900, 901));
+        ctx.CrossMaterialParentToChildren["parent2"] = new List<string> { "child" };
+
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, Req(), ctx);
+
+        var p1 = tasks.Single(t => t.FinalDraftId == "P1");
+        var p2 = tasks.Single(t => t.FinalDraftId == "P2");
+        Assert.True(p1.PlannedStartTime >= childEnd, $"P1 {p1.PlannedStartTime:O}");
+        Assert.True(p2.PlannedStartTime >= childEnd, $"P2 {p2.PlannedStartTime:O}");
+
+        var overlap = p1.PlannedStartTime < p2.PlannedEndTime
+                      && p2.PlannedStartTime < p1.PlannedEndTime;
+        Assert.False(overlap,
+            $"父件重叠：P1=[{p1.PlannedStartTime:O},{p1.PlannedEndTime:O}] "
+            + $"P2=[{p2.PlannedStartTime:O},{p2.PlannedEndTime:O}]");
+    }
+
+    // ───────── 2c) 子件无 Task 但有可信 LT ⇒ 父件仍须后移到其预计完成之后 ─────────
+    [Fact]
+    public void 子件仅LT且有可信StageTiming_父件仍须后移()
+    {
+        const int childMaterial = 824097;
+        var childLtHours = 4m;
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent", 172051, 900, Work0, Work0.AddMinutes(30)),
+        };
+
+        var request = new DomainSolveRequest
+        {
+            PlanningStart = Work0,
+            PlanningEnd = new DateTime(2027, 1, 1),
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new()
+                {
+                    LogicalDemandKey = "parent", MaterialId = 172051, FactoryId = 0,
+                    NetOutputQty = 1m, PlannedProcessQty = 1m, AllocationSequence = 1
+                },
+                new()
+                {
+                    LogicalDemandKey = "child", MaterialId = childMaterial, FactoryId = 0,
+                    NetOutputQty = 1m, PlannedProcessQty = 1m, AllocationSequence = 2
+                }
+            },
+            StageLeadTimes = new List<StageLeadTimeFact>
+            {
+                new()
+                {
+                    MaterialId = childMaterial, StageCode = "CS1",
+                    LeadTimeHours = childLtHours, MatchLevel = "DEPT_EXACT"
+                }
+            },
+            StageSequenceChains = new List<StageSequenceChain>
+            {
+                new()
+                {
+                    MaterialId = childMaterial,
+                    Stages = new List<StageSequenceStep>
+                    {
+                        new()
+                        {
+                            StageCode = "CS1", StageSeq = 1,
+                            StageFactoryCode = "F0", StageFactoryId = 0
+                        }
+                    }
+                }
+            },
+            MaterialStageDepartmentContexts = new List<MaterialStageDepartmentContextDto>
+            {
+                new() { MaterialId = childMaterial, StageCode = "CS1", ProductionDepartmentId = Dept }
+            },
+            Resources = new List<ResourceDefinition>
+            {
+                new() { ResourceId = 900, ResourceCode = "R900", FactoryCode = "F1", Capacity = 1m }
+            },
+            DepartmentWorkWindows = new[]
+            {
+                new DepartmentWorkWindow
+                {
+                    FactoryId = 0, DepartmentId = Dept,
+                    Start = Work0, End = Work0.AddDays(30)
+                }
+            }
+        };
+
+        // 用真实 Phase1 建上下文（`EffectiveStages` 等由 builder 填）；
+        // 手工 ConstraintContext 的 EffectiveStages 为空，StageTiming 不会出事实。
+        var ctx = new PhaseOneConstraintBuilder().BuildConstraints(request);
+        ctx.CrossMaterialParentToChildren["parent"] = new List<string> { "child" };
+        foreach (var kv in Cal(900))
+        {
+            ctx.ResourceCalendars[kv.Key] = kv.Value.Select(w => new TimeWindow(w.Item1, w.Item2)).ToList();
+        }
+        ctx.Request = request;
+
+        var facts = StageTimingNodeBuilder.Build(request, ctx, tasks);
+        Assert.True(facts.Any(f => f.LogicalDemandKey == "child"),
+            "无 child 的 StageTiming 事实；实际=" + string.Join(",", facts.Select(f => f.LogicalDemandKey)));
+        var childFact = facts.First(f => f.LogicalDemandKey == "child");
+        Assert.True(childFact.CompletionTimeCertain == true,
+            $"child 时间不可信：certain={childFact.CompletionTimeCertain}, terminal={childFact.TerminalFinalDraftId}, t={childFact.CompletionTime:O}");
+
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, request, ctx);
+
+        var p = tasks.Single(t => t.FinalDraftId == "P1");
+        var expected = Work0.AddHours((double)childLtHours);
+        Assert.True(p.PlannedStartTime >= expected,
+            $"父开工 {p.PlannedStartTime:O} 应 >= 子件 LT 预计完成 {expected:O}");
+    }
+
+    // ───────── 2d) 同一需求两条独立工序（DAG 无路径）：不得机械串行，可同刻并行 ─────────
+    [Fact]
+    public void 同需求独立工序_按DAG并行不被单cursor串行()
+    {
+        var childEnd = Work0.AddHours(2);
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent", 172051, 900, Work0, Work0.AddMinutes(30), op: "OP1"),
+            Task("P2", "parent", 172051, 901, Work0, Work0.AddMinutes(30), op: "OP2"),
+            Task("C1", "child", 824097, 902, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var request = new DomainSolveRequest
+        {
+            PlanningStart = Work0,
+            PlanningEnd = new DateTime(2027, 1, 1),
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new()
+                {
+                    LogicalDemandKey = "parent", MaterialId = 172051, FactoryId = 0,
+                    NetOutputQty = 1m, PlannedProcessQty = 1m, AllocationSequence = 1,
+                    RouteCode = "R", PathId = 1
+                },
+                new()
+                {
+                    LogicalDemandKey = "child", MaterialId = 824097, FactoryId = 0,
+                    NetOutputQty = 1m, PlannedProcessQty = 1m, AllocationSequence = 2
+                }
+            },
+            // OP1/OP2 之间**无** RoutingDependency ⇒ 独立可并行。
+            RoutingOperations = new List<RoutingOperation>
+            {
+                new()
+                {
+                    MaterialId = 172051, RouteCode = "R", PathId = 1,
+                    OperationCode = "OP1", StageCode = "CN_ASSY", StandardDuration = 1800m
+                },
+                new()
+                {
+                    MaterialId = 172051, RouteCode = "R", PathId = 1,
+                    OperationCode = "OP2", StageCode = "CN_ASSY", StandardDuration = 1800m
+                }
+            }
+        };
+
+        var ctx = Ctx("parent", "child", calendars: Cal(900, 901, 902));
+        ctx.Request = request;
+
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, request, ctx);
+
+        var p1 = tasks.Single(t => t.FinalDraftId == "P1");
+        var p2 = tasks.Single(t => t.FinalDraftId == "P2");
+        Assert.Equal(childEnd, p1.PlannedStartTime);
+        Assert.Equal(childEnd, p2.PlannedStartTime);   // 旧单 cursor 会串到 10:30
+    }
+
+    // ───────── 2e) 重排后产品时间线同步：后继/前产品的邻接必须按新位置读 ─────────
+    [Fact]
+    public void 重排后产品时间线同步_按新位置取前产品()
+    {
+        var childEnd = Work0.AddHours(2);   // 10:00
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent", 172051, 900, Work0, Work0.AddMinutes(30)),
+            // 同资源既有一条第三方 Task：旧时间线在 10:30 时读到的前产品是它（555）。
+            Task("X1", "other", 555, 900, Work0.AddHours(1), Work0.AddHours(1.5)),
+            Task("C1", "child", 824097, 901, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var ctx = Ctx("parent", "child", calendars: Cal(900, 901));
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, Req(), ctx);
+
+        var p = tasks.Single(t => t.FinalDraftId == "P1");
+        Assert.True(p.PlannedStartTime >= childEnd, $"P1 {p.PlannedStartTime:O}");
+
+        // 重排后 P1 在 10:00–10:30；时间线必须已重建，10:30 的前产品 = P1 的物料 172051，
+        // 而不是旧时间线里的第三方 555。
+        var prev = ctx.ProductTimeline.GetPrevMaterial(900, Work0.AddHours(2.5));
+        Assert.Equal(172051, prev);
     }
 
     // ───────── 3) 无可用日历 ⇒ 一处不改（诚实失败，交原硬校验） ─────────
@@ -350,7 +558,7 @@ public class CrossMaterialInversionRepairTests
     /// 生产上只有 Phase4 对「出来 0 个 Task」的批临时置 true）。
     /// 统一找槽/插空/跨窗属 K07，未获批前不改核心机制 ⇒ 本组保持未通过门禁。</para>
     /// </summary>
-    [Fact(Skip = "BLOCKED(K07)：跨窗找槽统一机制未获批；Repair 侧 AllowCrossWindowSlot 恒 false")]
+    [Fact]
     public void 跨窗任务_合法跨窗修复()
     {
         var childEnd = Work0.AddHours(2);
@@ -365,6 +573,9 @@ public class CrossMaterialInversionRepairTests
             [900] = new() { (Work0, Work1), (nextDay, nextDay.AddHours(9)) },
             [901] = new() { (Work0, Work1) },
         });
+        // K07 限定开发（v1.31 §5「跨窗统一机制…立即补受控生产入口反例」）：
+        //   受控开启跨窗，由既有 `FindForwardSlot → CrossWindowSlotLocator` 在真实日历上落槽。
+        ctx.AllowCrossWindowSlot = true;
 
         PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, Req(), ctx);
 
@@ -551,10 +762,10 @@ public class CrossMaterialInversionRepairTests
     /// <summary>
     /// §3「共享第三方与同需求并行」：同一需求的两个合法并行 Task（不同资源、同时开工）
     /// 不得被校正机械串行化。
-    /// <para><b>BLOCKED</b>：当前 `TryReplanDemandAfter` 用单一 <c>cursor</c> 顺序累加，
-    /// 会把同需求的多个 Task 一律串成工序链；要按真实工序依赖/并行结构重排属 K06/K07 状态与找槽统一机制。</para>
+    /// <para>2026-12-03（r14681）：`TryReplanDemandAfter` 已按真实 Routing DAG 分层、取消单 cursor
+    /// ⇒ 本用例解除 BLOCKED，按原断言执行。</para>
     /// </summary>
-    [Fact(Skip = "BLOCKED(K06/K07)：Repair 侧单 cursor 串排，合法并行工序被拉长")]
+    [Fact]
     public void 同需求并行工序_不被机械串行()
     {
         var childEnd = Work0.AddHours(2);
@@ -574,15 +785,90 @@ public class CrossMaterialInversionRepairTests
         Assert.Equal(childEnd, b.PlannedStartTime);   // 原为并行 ⇒ 修复后仍应并行
     }
 
+    // ── 组合反例：锁定父件 + 可移动父件 + 共享第三方同轮 ──
+    //   锁定父件必须原样不动；可移动父件后移时必须避让第三方占用；留痕为 PARTIAL。
+    [Fact]
+    public void 锁定与可移动父件同轮_只修可移动且避让第三方()
+    {
+        var childEnd = Work0.AddHours(2);   // 10:00
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent1", 172051, 900, Work0, Work0.AddMinutes(30)),
+            Task("P2", "parent2", 172052, 900, Work0.AddMinutes(30), Work0.AddHours(1)),
+            // 共享第三方占用 10:00–10:30 ⇒ 可移动父件必须避让到 10:30 之后。
+            Task("X1", "other", 555, 900, childEnd, childEnd.AddMinutes(30)),
+            Task("C1", "child", 824097, 901, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var request = new DomainSolveRequest
+        {
+            PlanningEnd = new DateTime(2027, 1, 1),
+            ExecutionConstraints = new[]
+            {
+                new ExecutionConstraint
+                {
+                    DraftId = "parent2", ResourceId = 900,
+                    LockedStart = Work0.AddMinutes(30), LockedEnd = Work0.AddHours(1)
+                }
+            }
+        };
+
+        var ctx = Ctx("parent1", "child", calendars: Cal(900, 901));
+        ctx.CrossMaterialParentToChildren["parent2"] = new List<string> { "child" };
+
+        var lockedBefore = (tasks[1].PlannedStartTime, tasks[1].PlannedEndTime);
+        var thirdBefore = (tasks[2].PlannedStartTime, tasks[2].PlannedEndTime);
+
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, request, ctx);
+
+        var p1 = tasks.Single(t => t.FinalDraftId == "P1");
+        Assert.True(p1.PlannedStartTime >= childEnd.AddMinutes(30),
+            $"可移动父件 {p1.PlannedStartTime:O} 应避让第三方 10:00–10:30");
+
+        var p2 = tasks.Single(t => t.FinalDraftId == "P2");
+        Assert.Equal(lockedBefore, (p2.PlannedStartTime, p2.PlannedEndTime));   // 锁定父件不动
+
+        var third = tasks.Single(t => t.FinalDraftId == "X1");
+        Assert.Equal(thirdBefore, (third.PlannedStartTime, third.PlannedEndTime)); // 第三方不被覆盖
+
+        var note = Assert.Single(ctx.TraceNotes.Where(
+            n => n.ReasonCode == "P5_CROSS_MATERIAL_REPAIR_PARTIAL"));
+        Assert.Contains("后移 1 个父件", note.Message);
+        Assert.Contains("1 个父件无法安全落位", note.Message);
+    }
+
     /// <summary>
-    /// §3「预算/取消退出」：`MaxCrossMaterialRepairs=2000` 只是技术停止，
-    /// 必须留 CAPPED 痕迹且不伪造 Success。
-    /// <para><b>BLOCKED</b>：上限是 `private const`，无法在不改生产代码的前提下注入小预算；
-    /// 可注入技术预算属 K06 的「传播队列/收敛与停止」报批范围。</para>
+    /// §3「预算/取消退出」：`MaxCrossMaterialRepairs` 只是技术停止，
+    /// 必须留 CAPPED 痕迹、Level=Error，且不伪造「全部修好」。
+    /// <para>2026-12-03：上限改为可注入（测试钩子显式传 1），解除 BLOCKED。</para>
     /// </summary>
-    [Fact(Skip = "BLOCKED(K06)：技术预算不可注入，无法在夹具内验证 CAPPED 语义")]
+    [Fact]
     public void 技术预算退出_留痕且不伪造成功()
     {
-        Assert.True(true, "见 K06 设计：预算耗尽必须留 P5_CROSS_MATERIAL_REPAIR_CAPPED，不得判 Success。");
+        var childEnd = Work0.AddHours(2);
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent1", 172051, 900, Work0, Work0.AddMinutes(30)),
+            Task("P2", "parent2", 172052, 902, Work0, Work0.AddMinutes(30)),
+            Task("C1", "child", 824097, 901, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var ctx = Ctx("parent1", "child", calendars: Cal(900, 901, 902));
+        ctx.CrossMaterialParentToChildren["parent2"] = new List<string> { "child" };
+
+        // 两个父件都需后移，但技术上限只允许修 1 个 ⇒ 必须 CAPPED 留痕。
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(
+            tasks, Req(), ctx, maxRepairs: 1);
+
+        var note = Assert.Single(ctx.TraceNotes.Where(
+            n => n.ReasonCode == "P5_CROSS_MATERIAL_REPAIR_CAPPED"));
+        Assert.Equal("Error", note.Level);
+        Assert.Contains("已触及技术上限 1", note.Message);
+        Assert.Contains("剩余违例未处理", note.Message);
+
+        // 只修了 1 个：另一个必须保持原样（不伪造全部成功）。
+        var moved = tasks.Count(t =>
+            t.FinalDraftId is "P1" or "P2" && t.PlannedStartTime >= childEnd);
+        Assert.Equal(1, moved);
     }
 }

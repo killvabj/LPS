@@ -1,0 +1,98 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="b233452f-0fff-499a-8083-cb620a1e7ec5" name="C02525@CN1000-7050D4HV 2026-12-05 13:18:29" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-05T13:18:29.8257727+08:00" queuing="2026-12-05T13:18:29.8257731+08:00" start="2026-12-05T13:18:28.8493619+08:00" finish="2026-12-05T13:18:29.8336331+08:00" />
+  <TestSettings name="default" id="8ea9e006-cf90-4e88-a3a7-77e70c627961">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-05_13_18_29" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="88b65611-ce02-4efd-aa2d-d56bd332acc6" testId="bc79f02f-5d72-5d6f-e600-a47eb4581e79" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.B先提交40_A后修复_供给60_总提交不得超过60" computerName="CN1000-7050D4HV" duration="00:00:00.0735208" startTime="2026-12-05T13:18:29.7547827+08:00" endTime="2026-12-05T13:18:29.7547828+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="88b65611-ce02-4efd-aa2d-d56bd332acc6" />
+    <UnitTestResult executionId="f0bfa612-54d4-4971-89f5-738244ab9e4a" testId="eca8dbd5-aabb-1ef7-e1df-a0f859741905" testName="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" computerName="CN1000-7050D4HV" duration="00:00:00.0161812" startTime="2026-12-05T13:18:29.6668341+08:00" endTime="2026-12-05T13:18:29.6668343+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f0bfa612-54d4-4971-89f5-738244ab9e4a">
+      <Output>
+        <ErrorInfo>
+          <Message>System.InvalidOperationException : Sequence contains no elements</Message>
+          <StackTrace>   at System.Linq.ThrowHelper.ThrowNoElementsException()&#xD;
+   at System.Linq.Enumerable.Max[TSource,TResult](IEnumerable`1 source, Func`2 selector)&#xD;
+   at LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06SameEdgeMultiSourceTests.cs:line 61&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="25a88992-8ccb-4864-a8ed-3aa758b897ca" testId="4e535d7a-f175-2bee-65db-1d8eed93c8c4" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" computerName="CN1000-7050D4HV" duration="00:00:00.0122028" startTime="2026-12-05T13:18:29.6811996+08:00" endTime="2026-12-05T13:18:29.6812000+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="25a88992-8ccb-4864-a8ed-3aa758b897ca" />
+    <UnitTestResult executionId="bec608e7-ef31-4724-9ba6-340599eda4fd" testId="fc8958d1-e7e4-3e46-eecb-df782eb6836d" testName="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20" computerName="CN1000-7050D4HV" duration="00:00:00.1311568" startTime="2026-12-05T13:18:29.6691307+08:00" endTime="2026-12-05T13:18:29.6691308+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bec608e7-ef31-4724-9ba6-340599eda4fd">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Single() Failure: The collection was empty</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LaterCommitConservationTests.cs:line 122&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="471d2ffa-a460-4343-ace5-541338f12b6f" testId="096b3467-f653-e465-7b37-88f333bd30a4" testName="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边第二来源只有19_总49_不得放行整批50" computerName="CN1000-7050D4HV" duration="00:00:00.1070980" startTime="2026-12-05T13:18:29.6451267+08:00" endTime="2026-12-05T13:18:29.6451388+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="471d2ffa-a460-4343-ace5-541338f12b6f" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边第二来源只有19_总49_不得放行整批50" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="096b3467-f653-e465-7b37-88f333bd30a4">
+      <Execution id="471d2ffa-a460-4343-ace5-541338f12b6f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests" name="同一边第二来源只有19_总49_不得放行整批50" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="eca8dbd5-aabb-1ef7-e1df-a0f859741905">
+      <Execution id="f0bfa612-54d4-4971-89f5-738244ab9e4a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests" name="同一边两来源20和30_父落50_逐来源20和30_不早于第二来源" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="4e535d7a-f175-2bee-65db-1d8eed93c8c4">
+      <Execution id="25a88992-8ccb-4864-a8ed-3aa758b897ca" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="同一事务前后账_B已提交40_A修复被拦_A消费0_剩余20" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.B先提交40_A后修复_供给60_总提交不得超过60" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="bc79f02f-5d72-5d6f-e600-a47eb4581e79">
+      <Execution id="88b65611-ce02-4efd-aa2d-d56bd332acc6" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="B先提交40_A后修复_供给60_总提交不得超过60" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fc8958d1-e7e4-3e46-eecb-df782eb6836d">
+      <Execution id="bec608e7-ef31-4724-9ba6-340599eda4fd" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LaterCommitConservationTests" name="A允拆20_后序B占40_供给60_只落合法20_U20" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="bc79f02f-5d72-5d6f-e600-a47eb4581e79" executionId="88b65611-ce02-4efd-aa2d-d56bd332acc6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="eca8dbd5-aabb-1ef7-e1df-a0f859741905" executionId="f0bfa612-54d4-4971-89f5-738244ab9e4a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="4e535d7a-f175-2bee-65db-1d8eed93c8c4" executionId="25a88992-8ccb-4864-a8ed-3aa758b897ca" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fc8958d1-e7e4-3e46-eecb-df782eb6836d" executionId="bec608e7-ef31-4724-9ba6-340599eda4fd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="096b3467-f653-e465-7b37-88f333bd30a4" executionId="471d2ffa-a460-4343-ace5-541338f12b6f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="5" executed="5" passed="3" failed="2" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.44]       System.InvalidOperationException : Sequence contains no elements&#xD;
+[xUnit.net 00:00:00.44]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.44]            at System.Linq.ThrowHelper.ThrowNoElementsException()&#xD;
+[xUnit.net 00:00:00.44]            at System.Linq.Enumerable.Max[TSource,TResult](IEnumerable`1 source, Func`2 selector)&#xD;
+[xUnit.net 00:00:00.44]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06SameEdgeMultiSourceTests.cs(61,0): at LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源()&#xD;
+[xUnit.net 00:00:00.44]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.44]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.45]       Assert.Single() Failure: The collection was empty&#xD;
+[xUnit.net 00:00:00.45]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.45]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LaterCommitConservationTests.cs(122,0): at LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20()&#xD;
+[xUnit.net 00:00:00.45]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.45]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.53]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-05T13:18:29.6662355+08:00">
+        <Text>[xUnit.net 00:00:00.44]     LPS.APS.Tests.Unit.K06SameEdgeMultiSourceTests.同一边两来源20和30_父落50_逐来源20和30_不早于第二来源 [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-05T13:18:29.6692537+08:00">
+        <Text>[xUnit.net 00:00:00.45]     LPS.APS.Tests.Unit.K06LaterCommitConservationTests.A允拆20_后序B占40_供给60_只落合法20_U20 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

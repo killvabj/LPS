@@ -19,6 +19,21 @@
  *    失败的候选版本（Status=FAILED）**不进列表** ⇒ 列表拿不到失败原因；
  *  - 故原因取自 3号位 Run 列表端点（`errorMessage` 随 Run 可读），并**只取本人发起的候选类运行**
  *    （后端把 `ScheduleRun.TriggeredBy` 写当前登录人工号 ⇒ 不会显示他人的失败）。
+ *
+ * 2026-12-03：BL5 前端接入（3号位 11-29 回执；**前端接入归属 4号位**）
+ *  （依据《APS_V1_3号位致4号位_BL4销案收执_BL5裁甲重申已裁未落_BL6升级认可立项维持_回执_v1.0_20261129.md》
+ *    §二 BL5 落码规格，及 3号位 致5号位 同日《BL5核证收执》§二 前端归属更正）
+ *  - 后端 BL5 已落码：列表谓词 `IN ('CANDIDATE','FAILED')`、`CandidateBriefDto.ErrorMessage`
+ *    ＝`ScheduleRun.errorMessage`、`PendingCount` 仅计 CANDIDATE、`CanActivate` 加 `Status='CANDIDATE'` 前置。
+ *  - 本次改动五处：
+ *    ① `CandidateListItem.errorMessage` 随行映射（缺键＝没给原因 ⇒ null）；
+ *    ② **FAILED 行不发 compare-with**（无基准版本、无可比任务）⇒ 走 `currentFailure` 只给原因；
+ *    ③ 列表**分流**：候选类行（`candidateRows`）进主区，夜批全量/仿真的失败行进 `otherRunRows` 另块
+ *       （沿用 11-27 BL2 口径「夜批全量与仿真不是本次候选」，但**不隐藏**，页面照实可见）；
+ *    ④ 状态文案一律走 `planVersionStatusLabel`（裸码 `FAILED` 不给用户看）；
+ *    ⑤ `canConfirm` / `canActivate` 仍以后端 `canActivate` + 状态为准（前端不自行推断）。
+ *  - ⚠️ 11-27 的 `loadLatestFailure`（Run 列表取因）**保留**：失败若**根本没落 PlanVersion 行**
+ *    （候选未生成），列表里没有对应行 ⇒ 仍靠它给「本次候选未生成，原因：…」。
  */
 
 import { defineStore } from 'pinia'
@@ -27,6 +42,7 @@ import {
   candidateApi,
   runApi,
   ApiError,
+  planVersionStatusLabel,
   type CandidateActionAck,
   type CandidateActivateInput,
   type CandidateBriefDto,
@@ -57,6 +73,11 @@ export interface CandidateListItem {
   baseVersionCode: string | null
   /** 后端 §12.3 激活红线前置校验结果 */
   canActivate: boolean
+  /**
+   * 失败原因原文（`ScheduleRun.errorMessage`；2026-12-03 登记，3号位 BL5 落码）
+   * ⚠️ **缺键 = 后端没给原因** ⇒ 页面显「未返回失败原因」，**不造原因**。
+   */
+  errorMessage: string | null
   /* ── ScopeJson 投影（13 §五）：null = 无载荷，计数不得按 0 兜底 ── */
   businessTriggerType: string | null
   priorityMode: string | null
@@ -79,6 +100,8 @@ function toListItem(b: CandidateBriefDto): CandidateListItem {
     basePlanVersionId: b.basePlanVersionId ?? null,
     baseVersionCode: b.baseVersionCode ?? null,
     canActivate: b.canActivate,
+    // ⚠️ 缺键（WhenWritingNull 省略）＝「后端没给原因」⇒ 归一为 null，页面显「未返回失败原因」
+    errorMessage: b.errorMessage ?? null,
     // ⚠️ `?? null` 只归一 undefined→null；**不得**改成 `?? 0`
     //    「没有 ScopeJson 载荷」与「载荷里目标为 0 个」是两种事实
     businessTriggerType: b.businessTriggerType ?? null,
@@ -106,6 +129,34 @@ export interface CandidateFailureBrief {
  */
 const NON_CANDIDATE_RUN_TYPES = new Set(['FULL_SCHEDULE', 'SIMULATION'])
 
+/**
+ * 一行是否属「候选类」（2026-12-03；BL5 接入）
+ *
+ *  - 状态 `CANDIDATE` ⇒ 候选类（算完待确认）
+ *  - 失败行（Status=FAILED）按**运行类型**分：局部重排 / 手工重排 / 插单试算 ＝ 候选类；
+ *    夜批全量（FULL_SCHEDULE）/ 仿真（SIMULATION）＝ **不是候选版本**
+ *    ⇒ 沿用 11-27 BL2 的口径（「夜批全量与仿真不是本次候选」），但**不隐藏**：
+ *    这类失败行另块展示（见 `otherRunRows`），页面照实可见。
+ */
+function isCandidateTypeRow(c: { status: string; runType: string | null }): boolean {
+  return c.status === 'CANDIDATE' || !NON_CANDIDATE_RUN_TYPES.has(c.runType ?? '')
+}
+
+/**
+ * 失败候选行（选中 FAILED 候选版本时展示；**不参与对比**）
+ *
+ * ✅ 2026-12-03（3号位 BL5）：后端列表已含 FAILED 候选版本，原因随行可读。
+ */
+export interface CandidateFailureRow {
+  candidatePlanVersionId: number
+  candidateVersionCode: string
+  /** 失败原因原文；空串 ＝ 后端没给原因（页面显「未返回失败原因」） */
+  errorMessage: string
+  createdAt: string
+  runType: string | null
+  domainKey: string | null
+}
+
 export const useCandidateStore = defineStore('aps.candidate', () => {
   // ===== state =====
   const list = ref<CandidateListItem[]>([])
@@ -125,13 +176,34 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
   /** 本人最近一次失败的候选运行（BL2 显式空态的可读原因；取不到时为 null） */
   const latestFailure = ref<CandidateFailureBrief | null>(null)
   const failureLoading = ref(false)
+  /**
+   * 当前选中的**失败候选行**（2026-12-03；BL5）
+   *
+   * ⚠️ FAILED 行**没有基准版本、也没有可比任务** ⇒ 不发 compare-with 请求，
+   *   页面只展示失败原因（不弹「无法对比」错条）。
+   */
+  const currentFailure = ref<CandidateFailureRow | null>(null)
 
   // ===== getters =====
   const currentCandidateId = computed(
-    () => currentComparison.value?.header.candidatePlanVersionId ?? null
+    () =>
+      currentComparison.value?.header.candidatePlanVersionId ??
+      currentFailure.value?.candidatePlanVersionId ??
+      null
   )
   /** 当前选中的 Header（用于确认按钮处展示） */
   const currentHeader = computed(() => currentComparison.value?.header ?? null)
+
+  /**
+   * 候选类行（候选版本主区）：待确认候选 + 候选类运行失败（2026-12-03；BL5）
+   */
+  const candidateRows = computed(() => list.value.filter(isCandidateTypeRow))
+  /**
+   * 非候选类运行（夜批全量 / 仿真）的失败行 ⇒ **另块展示**，不混进候选版本主区
+   *
+   * ⚠️ 只分流**位置**，不隐藏数据：后端给了的失败行，页面照实可见（带原因）。
+   */
+  const otherRunRows = computed(() => list.value.filter((c) => !isCandidateTypeRow(c)))
 
   const apsAuth = useApsAuthStore()
   const roleAllowedToConfirm = computed(() => apsAuth.has('aps.candidate.confirm'))
@@ -164,7 +236,10 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
     if (!h) return null
     const hasRole = kind === 'confirm' ? roleAllowedToConfirm.value : roleAllowedToActivate.value
     if (!hasRole) return '当前账号没有该操作权限'
-    if (h.status !== 'CANDIDATE') return `当前状态为「${h.status}」，只有待确认的候选版本可以操作`
+    if (h.status !== 'CANDIDATE') {
+      // ⚠️ 状态一律翻中文（裸码 FAILED 不能给用户看）
+      return `当前状态为「${planVersionStatusLabel(h.status)}」，只有待确认的候选版本可以操作`
+    }
     if (!h.canActivate) {
       return isWhatif.value
         ? '插单试算产生的候选版本只能查看，不能采用'
@@ -207,6 +282,9 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
   /**
    * 取「本人最近一次失败的候选运行」——BL2 显式空态的**可读原因**来源（2026-11-27）
    *
+   *  - ⚠️ 2026-12-03（BL5 后端落码后）：候选列表端点**已含 FAILED 行**且随行带原因 ⇒
+   *    本函数**不再是唯一的取因途径**，保留是为了覆盖「失败**没落候选版本行**」的场景
+   *    （候选未生成 ⇒ 列表里没有该行，仍靠这里给「本次候选未生成，原因：…」）。
    *  - 数据源：3号位 Run 列表（分页端点优先，取不到降级数组端点）
    *  - 三重过滤：① 候选类运行（排除夜批全量/仿真）② `status === 'FAILED'`
    *    ③ `TriggeredBy` = 当前登录人工号（后端写入的是**登录人工号**，不是请求体 ⇒ 可作身份依据）
@@ -271,6 +349,21 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
       const baseId = basePlanVersionId ?? brief?.basePlanVersionId
       if (!brief) {
         throw new Error('该候选版本已不在待确认列表中，请刷新后重试')
+      }
+      // ✅ 2026-12-03（3号位 BL5）：FAILED 候选版本**进列表**了，且随行带 `errorMessage`。
+      //   FAILED 行**没有基准版本、也没有可比任务** ⇒ 不发 compare-with
+      //   （否则后端 404/空对比 ⇒ 页面弹「无法对比」红条），直接给失败原因。
+      if (brief.status === 'FAILED') {
+        currentComparison.value = null
+        currentFailure.value = {
+          candidatePlanVersionId: brief.candidatePlanVersionId,
+          candidateVersionCode: brief.candidateVersionCode,
+          errorMessage: brief.errorMessage ?? '',
+          createdAt: brief.createdAt,
+          runType: brief.runType,
+          domainKey: brief.domainKey
+        }
+        return
       }
       if (!baseId) {
         throw new Error('该候选版本没有关联的基准计划版本，暂时无法对比')
@@ -405,6 +498,7 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
 
   function reset(): void {
     currentComparison.value = null
+    currentFailure.value = null
     lastAck.value = null
     error.value = null
     scope.value = null
@@ -426,6 +520,9 @@ export const useCandidateStore = defineStore('aps.candidate', () => {
     scopeError,
     latestFailure,
     failureLoading,
+    currentFailure,
+    candidateRows,
+    otherRunRows,
     currentCandidateId,
     currentHeader,
     canConfirm,

@@ -90,9 +90,15 @@ public class WorkHandoffWaitTests
             (monday.AddHours(8), monday.AddHours(16))
         });
 
+        // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 直调时显式给映射。
         var ok = StageTimingNodeBuilder.TryAdvanceByWorkHours(
             request, request.LogicalProductionDemands[0], "CS1",
-            friday.AddHours(14), 6m, out var end, out var reason);
+            friday.AddHours(14), 6m, out var end, out var reason,
+            isLeadTimeOnly: false,
+            stageFactoryIdByDemandStage: new Dictionary<string, Dictionary<string, int>>
+            {
+                ["D1"] = new Dictionary<string, int> { ["CS1"] = 1 }
+            });
 
         Assert.True(ok, reason);
         // 周五 14:00–16:00 取 2h，剩 4h 落到周一 08:00–12:00 ⇒ 周一 12:00
@@ -112,7 +118,12 @@ public class WorkHandoffWaitTests
 
         var ok = StageTimingNodeBuilder.TryAdvanceByWorkHours(
             request, request.LogicalProductionDemands[0], "CS1",
-            d.AddHours(11), 3m, out var end, out var reason);
+            d.AddHours(11), 3m, out var end, out var reason,
+            isLeadTimeOnly: false,
+            stageFactoryIdByDemandStage: new Dictionary<string, Dictionary<string, int>>
+            {
+                ["D1"] = new Dictionary<string, int> { ["CS1"] = 1 }
+            });
 
         Assert.True(ok, reason);
         // 11:00–12:00 取 1h，跳过午休，13:00–15:00 取 2h ⇒ 15:00
@@ -140,7 +151,8 @@ public class WorkHandoffWaitTests
     // 2026-11-25（0号位 v1.5 ① / v1.3 §4.2）：**取窗厂 = 当前 Stage 的权威执行厂**
     //   ① 正向 `TryAdvanceByWorkHours` 与反向 `TryRetreatByWorkHours` **同源同一口径**；
     //   ② 链已给出该需求 ⇒ 链是唯一权威，链里缺该 Stage 的厂 = 未知，**不回落需求厂**；
-    //   ③ 该需求完全没有链 ⇒ 不存在 Stage 厂事实，需求厂是唯一事实（不是回落）。
+    //   ③ 2026-12-02（0号位 v2.11 §2 I-03）：该需求没有带厂链 ⇒ **未知即失败**；
+    //      部门唯一所属厂不得再补厂，需求厂同样不得回落。
     // ────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -180,6 +192,26 @@ public class WorkHandoffWaitTests
     }
 
     [Fact]
+    public void 严格取厂_反向_链给的厂与需求厂不同_同样按链厂取窗()
+    {
+        // 与正向镜像：需求厂 1：08:00–20:00；链厂 2：10:00–12:00。
+        // 从 13:00 回退 2h：按**链厂 2** ⇒ 12:00 往前 2h 落在 10:00–12:00 内 ⇒ 10:00；
+        // 若错按需求厂 1 ⇒ 11:00。证明倒排与正排同一取厂口径。
+        var request = StrictWindowRequest();
+        var map = new Dictionary<string, Dictionary<string, int>>
+        {
+            ["D1"] = new Dictionary<string, int> { ["CS1"] = 2 }
+        };
+
+        var ok = StageTimingNodeBuilder.TryRetreatByWorkHours(
+            request, request.LogicalProductionDemands[0], "CS1", Day.AddHours(13), 2m, out var start, out var reason,
+            isLeadTimeOnly: false, stageFactoryIdByDemandStage: map);
+
+        Assert.True(ok, reason);
+        Assert.Equal(Day.AddHours(10), start);
+    }
+
+    [Fact]
     public void 严格取厂_链给的厂与需求厂不同_按链厂取窗()
     {
         // 需求厂 1：08:00–20:00；链厂 2：10:00–12:00。
@@ -199,11 +231,11 @@ public class WorkHandoffWaitTests
     }
 
     [Fact]
-    public void 无链需求_按部门唯一所属厂取窗_不回落需求厂()
+    public void 无链需求_部门唯一所属厂不再补厂_按failClosed判厂未知()
     {
-        // 2026-11-26（0号位 v1.7 §2：「无链又回落Demand厂为自划规则，不批准」）：
-        //   需求厂 = 2，但 CS1 的部门只属于厂 1 ⇒ **必须用厂 1** 的窗。
-        //   若回落需求厂 2（其窗 10:00–12:00）会得到 12:00；按部门厂 1（08:00–20:00）则是 11:00。
+        // 2026-12-02（0号位 v2.11 §2 I-03）：`DepartmentFactoryMap` 由日历反推，属「用日历证明日历」，
+        //   已从窗口取厂路径删除。需求厂 = 2、CS1 部门只属于厂 1，也不得据以补厂；
+        //   该需求没有任何权威链 ⇒ 判厂未知、游标不动（**不回落需求厂**，也不再按部门厂取窗）。
         var request = DeptOwnedByFactory1Request();
         var map = new Dictionary<string, Dictionary<string, int>>();   // 该需求没有任何链
 
@@ -211,8 +243,9 @@ public class WorkHandoffWaitTests
             request, request.LogicalProductionDemands[0], "CS1", Day.AddHours(9), 2m, out var end, out var reason,
             isLeadTimeOnly: false, stageFactoryIdByDemandStage: map);
 
-        Assert.True(ok, reason);
-        Assert.Equal(Day.AddHours(11), end);
+        Assert.False(ok);
+        Assert.Equal("STAGE_FACTORY_UNKNOWN", reason);
+        Assert.Equal(Day.AddHours(9), end);   // 游标不动
     }
 
     [Fact]

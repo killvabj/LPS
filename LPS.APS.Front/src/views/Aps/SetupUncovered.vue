@@ -12,7 +12,7 @@
    - 评估换型规则覆盖率
 
   输入：排产批次（必填）+ 部门/工序/设备/产品（可选筛选）
-  输出：部门/大工艺/工序/设备/产品/出现次数
+  输出：部门/阶段/工序/设备/产品/出现次数
   出口：去补默认换型规则 / 导出 CSV
   统计口径：走后端聚合端点，不在前端二次聚合
 
@@ -20,7 +20,7 @@
    - 筛参只有 runId / departmentId / operationCode / resourceId / materialId，
      且 departmentId/resourceId/materialId 都是**内部主键 Id**（不是 Code）——
      发 Code 后端绑不上，筛选会静默失效。
-   - 大工艺（stageCode）只在输出行上回带，后端**没有**对应筛参 ⇒ 本页不提供大工艺筛选。
+   - 阶段（stageCode）只在输出行上回带，后端**没有**对应筛参 ⇒ 本页不提供阶段筛选。
    - 输出行没有「前产品 / 后产品 / 最近出现」三列（后端 DTO 12 字段里没有）。
    - 出口降级：EXACT 规则入参必须同时给前/后产品主键（SetupRuleExactInput），
      而本统计给不出前产品 ⇒ 只能跳「默认换型规则」页。
@@ -293,6 +293,8 @@ async function loadStats() {
  * 2026-11-09 用户实测反馈：原来只清结果、不清条件，清完页面停在空表并显示
  * 「所有转换均已命中…」⇒ 用户会误以为这批换型规则全配好了。现在清完直接重查，
  * 屏幕上的数字永远对应当前可见的筛选条件。
+ * 2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步；
+ *   ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
  */
 function handleReset(): void {
   page.value = 1
@@ -558,7 +560,7 @@ async function handleExportCsv(): Promise<void> {
       >
         <ElTableColumn type="index" label="#" width="50" :index="rowIndex" />
         <ElTableColumn prop="departmentCode" label="部门" width="120" />
-        <ElTableColumn prop="stageCode" label="大工艺" width="120">
+        <ElTableColumn prop="stageCode" label="阶段" width="120">
           <template #default="{ row }">
             {{ row.stageCode || '—' }}
           </template>

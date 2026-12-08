@@ -314,7 +314,8 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
             var succeededCount = 0;
             // ── E-02（0号位 2026-11-29 §八）：Run 级同一切面 ─────────────────────────────
             //   日历两级 + 资源资格各**装载一次**，各 Domain 只读复用，不再逐域查库。
-            //   装载失败不阻断跑批：置 null ⇒ 下游回落逐域自查（与改造前逐字一致）。
+            //   **装载失败不回落**：正式 Run 直接 throw（Fail-Closed，见下方 catch），
+            //   不存在"runFacts=null ⇒ 逐域自查"；逐域自查只出现在手工/联调入口（见 LoadSchedulingContextAsync）。
             RunSharedFacts? runFacts = null;
             try
             {
@@ -1973,26 +1974,31 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         }, isolation, DatabaseId.APS);
 
         RunSharedFacts facts;
+        var isolationUsed = IsolationLevel.Snapshot;
         try
         {
             facts = await LoadOnceAsync(IsolationLevel.Snapshot);
         }
         catch (Exception ex) when (IsSnapshotIsolationUnavailable(ex))
         {
+            // 2026-12-04（0号位 v1.5 §2.10 分支②）：REPEATABLE READ **不等于** SNAPSHOT（仍允许幻读）。
+            //   仅在 SNAPSHOT 不可用时降级，且**必须在日志里如实标注**，不得把降级跑说成"同快照"。
+            isolationUsed = IsolationLevel.RepeatableRead;
             _logger.LogWarning(ex,
-                "[{RunId}][E-02] SNAPSHOT 隔离不可用 ⇒ 退回 REPEATABLE READ（同事务一致读，非版本快照）", scheduleRunId);
+                "[{RunId}][E-02] SNAPSHOT 隔离不可用 ⇒ 退回 REPEATABLE READ（同事务一致读，**非版本快照、仍允许幻读**）；" +
+                "本批\"同一时点\"仅在所有源表都被批号/Cutoff 严格固定时才成立", scheduleRunId);
             facts = await LoadOnceAsync(IsolationLevel.RepeatableRead);
         }
 
         _logger.LogInformation(
-            "[{RunId}][E-02] Run 级五类事实**同快照**装载完成｜批号={Batch}｜上级日历={Cal}｜资源={Res}" +
+            "[{RunId}][E-02] Run 级五类事实装载完成｜批号={Batch}｜上级日历={Cal}｜资源={Res}" +
             "｜部门映射={Dept}｜人工槽={Slot}｜设备日历={Rcs}｜人工槽日历={Mcsc}" +
-            "｜资格物料={Mat}（订单={Ord}／子件={Child}）、行={Elig}｜读批={Batches}｜时刻={At:O}｜隔离=SNAPSHOT",
+            "｜资格物料={Mat}（订单={Ord}／子件={Child}）、行={Elig}｜读批={Batches}｜时刻={At:O}｜隔离={Iso}",
             scheduleRunId, facts.BatchId, facts.UpperCalendar.Count, facts.Resources.Count,
             facts.DepartmentFactoryRows.Count, facts.ManualSlots.Count,
             facts.ResourceCalendarRows.Count, facts.ManualSlotCalendarRows.Count,
             facts.EligibilityScope.Count, facts.OrderMaterialCount, facts.DescendantMaterialCount,
-            facts.Eligibility.Count, facts.ReadBatchCount, facts.LoadedAt);
+            facts.Eligibility.Count, facts.ReadBatchCount, facts.LoadedAt, isolationUsed);
 
         return facts;
     }
@@ -2049,6 +2055,18 @@ public class SchedulingOrchestrator : ISchedulingOrchestrator
         };
 
         // 1.4 资源 + 日历
+        // 2026-12-04（0号位 v1.5 §2.10 分支①）：`runFacts = null` 只可能来自**手工/联调入口**
+        //   （`RunSchedulingAsync(planVersionId[, strategy])`，其 `scheduleRunId = 0`）。
+        //   正式 Run（夜间 `ExecuteRunAsync`、候选 `RunSchedulingAndFinalizeAsync`）在装载失败时直接 throw，
+        //   走不到这里 ⇒ 本分支的逐域实时自查**不构成"同一 Run 同一切面"证据**，必须显式标注。
+        if (runFacts is null)
+        {
+            _logger.LogWarning(
+                "[{PlanVersionId}][E-02] 无 Run 级共享事实（ScheduleRunId={RunId}）⇒ 本域按逐域实时自查装载，" +
+                "**不得当作同 Run 同一数据切面**；仅手工/联调入口会到此分支",
+                planVersion.Id, scheduleRunId);
+        }
+
         await LoadResourcesAndCalendarAsync(context, cancellationToken, runFacts);
         _logger.LogInformation("[{PlanVersionId}] 1.4 资源加载: {Count}", planVersion.Id, context.Resources.Count);
 

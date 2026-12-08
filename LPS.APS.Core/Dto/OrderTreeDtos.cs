@@ -226,6 +226,17 @@ public sealed class OrderBomStructureResultDto
     /// <summary>同批次/同请求详情下的**多父/多路径**计数（供页面显性呈现正反例，不做顺序近似）</summary>
     public int MultiParentChildCount { get; init; }
     public int MultiPathChildCount { get; init; }
+
+    // ── P02/P03 联合裁决（0号位 12-04 v1.0）三条固定注记（随层① qtyBasis 同法，页面原样展示） ──
+
+    /// <summary>固定注记：节点定位键构成与"WorksetId 不参与定位"约束（裁决 §4.3）。</summary>
+    public string NodeKeyBasis { get; init; } = "BatchNo|RequestDetailId|Path（结构行定位键，非需求身份；不含 WorksetId——易失号）";
+    /// <summary>固定注记：合并需求关联键构成；null＝不可可靠关联（不造键、不反查）。</summary>
+    public string MergedDemandKeyBasis { get; init; } = "ORDER_{orderId}_{物料码}_{需求厂Id}；**厂位=承接侧 PSA 需求厂优先**（basis=HANDOVER_PSA；PSA 无行时退归属链＝EDGE/ANCESTOR/ORDER 推定，多厂=HANDOVER_MULTI 且键 null）——与 A34 DemandKey/PSA 三列同构且同值（12-07 R1 修正）";
+    /// <summary>固定注记（裁决 §二层3）：供给账挂**合并节点**共享——同键只计一次；无严格绑定不劈分逐父。</summary>
+    public string SupplyLedgerBasis { get; init; } = "合并节点级共享供给（根订单+物料+需求厂）；同键只计一次；无严格绑定不得按比例/均值拆逐父";
+    /// <summary>固定注记（层②，裁决 §五）：父边必要量取 A34 BindingRefs 重写前原值——null=未提供（禁倍率/净量补位）。</summary>
+    public string ParentEdgeQtyBasis { get; init; } = "A34 BindingRefs 重写前真实父边必要量；null=未提供（禁结构倍率/需求净量补位、禁按边分摊）";
 }
 
 /// <summary>绑定行原样（OrderBomRequestLink）。</summary>
@@ -259,6 +270,52 @@ public sealed class OrderBomNodeDto
     public string? ChildProcRefCode { get; init; }
     public string? ChildRequiredStageCode { get; init; }
     public string? ChildRequiredFactory { get; init; }
+
+    // ── P02/P03 联合裁决（0号位 12-04 v1.0）§七职责⑤：定位键/关联键全由后端给出 ──
+
+    /// <summary>**节点定位键**＝`BatchNo|RequestDetailId|Path`（12-01 实测三件套子树内唯一）。
+    /// **不含 WorksetId**——易失号、夜批重排（裁决 §4.3）。空串＝非 OK 态下绑定四键不全，页面按"不可定位"处理，
+    /// 不得改用物料码/名称导航。</summary>
+    public string NodeKey { get; init; } = string.Empty;
+    /// <summary>本节点**需求厂**（12-07 R1 口径：**承接侧 PSA 需求厂优先**，不可观测时=归属侧推定链；
+    /// 判定见 `DemandFactoryBasis`；≠供给厂、≠边值账面归属厂——后者恒在 `childRequiredFactory`）。
+    /// null＝不可判定（禁造键）。</summary>
+    public string? DemandFactoryCode { get; init; }
+    /// <summary>需求厂 `Factory.Id`（主档反查；null＝主档无该码，合并键随之 null，不猜）。</summary>
+    public int? DemandFactoryId { get; init; }
+    /// <summary>需求厂判定来源：`HANDOVER_PSA`（**承接侧可观测＝权威**，12-07 R1）／`HANDOVER_MULTI`
+    /// （PSA 同物料多需求厂，实测全集=0，键=null 不择一）／`EDGE`（边自值=账面归属厂，**推定**）／
+    /// `ANCESTOR_INHERITED`（页内最近可解析祖先继承，推定）／`ORDER_FALLBACK`（无祖先退订单厂，推定）／
+    /// `UNKNOWN_EDGE_VALUE`（边有值但主档无码，值退祖先/订单、原始码进 `DemandFactoryEdgeRaw`）／`NONE`（不可判定）。
+    /// 归属侧事实原值恒在 `childRequiredFactory` 键（07:872 账面归属厂，与承接厂两事分开）。</summary>
+    public string? DemandFactoryBasis { get; init; }
+    /// <summary>仅 `UNKNOWN_EDGE_VALUE` 态回显的边原始厂码（**不是**判定值，勿当厂用）；其余态 null。</summary>
+    public string? DemandFactoryEdgeRaw { get; init; }
+    /// <summary>**合并需求关联键**＝`ORDER_{orderId}_{物料码}_{需求厂Id}`，与 A34 `DemandKey`/PSA 三列拼键**同构且同值**
+    /// （12-07 R1 修正：厂位取**承接侧**＝PSA `DemandFactoryCode`（basis=HANDOVER_PSA；实测每 (订单,物料) 唯一厂、
+    /// 多厂全集=0）；PSA 无行时退归属链=EDGE/ANCESTOR/ORDER **推定**——此时若与承接账并查须按 basis 判别）。
+    /// **A-X/B-X 等多父边指向同一键 ⇒ 共享供给账只计一次**（裁决 §二层3）；
+    /// null＝无法可靠关联（含 HANDOVER_MULTI），显示"未提供"，禁按物料码反查（§4.3 甲禁用）。</summary>
+    public string? MergedDemandKey { get; init; }
+
+    // ── 层②父边必要量（2026-12-05，裁决 §七职责②；A34 EvidenceJson.BindingRefs 回填） ──
+
+    /// <summary>**父边真实必要需求量**（取自 A34 BindingRefs 的 `Qty`＝重写前原值；非 `RequiredQty` 承接份额、
+    /// 非需求净量、非结构倍率——裁决 §五）。null＝"未提供"（见 `ParentEdgeBasis`），禁用倍率/净量补位、禁按边分摊。</summary>
+    public decimal? ParentEdgeDemandQty { get; init; }
+    /// <summary>该父边**真实消费需求实例键**（A34 `ConsumerLogicalDemandKey`；仅唯一才给——多合法消费/不可判定＝null，
+    /// **不取首条**，裁决 §4.2）。</summary>
+    public string? ParentEdgeConsumerLpd { get; init; }
+    /// <summary>**R2（12-07 4号位件）**：该节点需求的**承接来源仓码**（该 (订单,物料) 在 PSA 的
+    /// `SupplyWarehouseCode` 去重升序）。空数组＝无仓或未落值（≠未提供键，键恒在）；**不从订单仓/物料仓推断**。</summary>
+    public List<string> SupplyWarehouseCodes { get; set; } = new();
+    /// <summary>上述仓码的**仓名**（`ext_MES_ProcessCode_View.processname` 同一字典只读解析、与承接表/追溯页同口径；
+    /// 未命中的码不入列）。</summary>
+    public List<string> SupplyWarehouseNames { get; set; } = new();
+    /// <summary>父边量取数状态：`EDGE_REQUIRED`（可用）／`EDGE_NOT_PROVIDED`（A34 有行、该边 Qty 缺）／
+    /// `EDGE_MULTI_QTY`（同边多元素数量冲突）／`NO_MATCH`（行有、无该父边元素）／`A34_NO_ROW`（该需求无 A34 行，
+    /// 纯供给/无计时）／`INVALID_JSON`（证据 JSON 非法）；**null＝未回填**（该 PV 无 A34 行或查询降级）。</summary>
+    public string? ParentEdgeBasis { get; init; }
 }
 
 /// <summary>R8（11-30 4号位件）：树分组三件套。「已加载 N / 共 M / 还有下一页」=loaded/total/hasMore。

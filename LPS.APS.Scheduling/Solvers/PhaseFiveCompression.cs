@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using LPS.APS.Core.Dto;
+using LPS.APS.Core.Entities.APS;
 using LPS.APS.Scheduling.Algorithms;
 using LPS.APS.Shared.Models;
 
@@ -1658,8 +1659,9 @@ internal class PhaseFiveCompression
     /// （生产里紧跟 Phase4 结果合并、先在快照之前执行）。
     /// </summary>
     internal static void RepairCrossMaterialInversionsForTest(
-        List<FinalTaskDraft> tasks, DomainSolveRequest request, ConstraintContext constraints)
-        => RepairCrossMaterialInversions(tasks, request, constraints);
+        List<FinalTaskDraft> tasks, DomainSolveRequest request, ConstraintContext constraints,
+        int? maxRepairs = null)
+        => RepairCrossMaterialInversions(tasks, request, constraints, maxRepairs ?? MaxCrossMaterialRepairs);
 
     /// <summary>
     /// 测试钩子：生成 TaskDependency —— **逐字同一个** <see cref="GenerateTaskDependencies"/> 实现，
@@ -3028,7 +3030,7 @@ internal class PhaseFiveCompression
     /// <para><b>只改 Task 时间</b>：不动数量/份额/未排判定/原因码，不增删 Task。</para>
     /// </summary>
     /// <summary>跨物料校正的父件后移次数上限（防畸形输入导致无界运行）。</summary>
-    private const int MaxCrossMaterialRepairs = 2000;
+    internal const int MaxCrossMaterialRepairs = 2000;
 
     /// <summary>证据等级 → 人可读（2026-12-02，I-07；只翻译，不改判定）。</summary>
     private static string DescribeEvidenceLevel(string level) => level switch
@@ -3047,10 +3049,219 @@ internal class PhaseFiveCompression
            + (d.BudgetExhausted ? "|预算退出" : string.Empty)
            + "]";
 
+    /// <summary>
+    /// 0号位 v2.16 §3：为每条 `(父,子)` 边算「必要量阈值达成时点 + 适用 LT」。
+    /// 同一子件的多个父件按 **DemandSequence** 顺序消费（与 P2/P4 的处理顺序同源）；
+    /// 台账不足 / 多边歧义 ⇒ 不产出该边（调用方回落 max(子件完工)+lag）。
+    /// </summary>
+    private static Dictionary<(string Parent, string Child), DateTime> ComputeLedgerReadyTimes(
+        DomainSolveRequest request,
+        List<FinalTaskDraft> tasks,
+        ConstraintContext constraints)
+    {
+        var ready = new Dictionary<(string, string), DateTime>();
+        if (constraints.CrossMaterialEdges.Count == 0) return ready;
+
+        var orderByDemand = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var d in request.LogicalProductionDemands)
+        {
+            if (d?.LogicalDemandKey is string key) orderByDemand[key] = d.DemandSequence;
+        }
+        long Order(string key) => orderByDemand.TryGetValue(key, out var v) ? v : long.MaxValue;
+
+        // 0号位 v2.23 §2.3：**一次建索引**，避免每个 child 扫全字典 / 每事件 × 每父件内循环。
+        //   台账在本方法内只读，故索引生命周期 = 本次调用。
+        var ledgerIndex = SharedSupplyLedger.SupplyLedgerIndex.Build(constraints);
+
+        foreach (var group in constraints.CrossMaterialEdges.GroupBy(kv => kv.Key.Child, StringComparer.Ordinal))
+        {
+            var childKey = group.Key;
+            var parents = group
+                .Select(kv => kv.Key.Parent)
+                .OrderBy(Order)
+                .ThenBy(p => p, StringComparer.Ordinal)
+                .ToList();
+            var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, tasks, childKey);
+
+            // ── 0号位 v2.22 §2.1：**逐父 + 逐来源余额**优先 ──
+            //   原口径把「按业务顺序累加必要量」当作消费位置，等价于假定已提交量总是**连续前缀**。
+            //   一旦释放形成来源空洞（A 让出 T1 的 40，B 仍占 T1 20 + T2 20），该假定会把 B 的两笔
+            //   重排成「B 独占 T1 40」，把 A 的空洞填掉、把本可 T1 齐套的父件推到 T2 ——
+            //   正是 0号位 明令不得再用「未扣的完整 timeline 推日期」的那类错。
+            if (TryComputeReadyTimesBySource(constraints, ledgerIndex, childKey, parents, timeline, out var bySourceReady))
+            {
+                foreach (var kv in bySourceReady) ready[kv.Key] = kv.Value;
+                continue;
+            }
+
+            decimal prefix = 0m;
+            decimal cumulative = 0m;
+            var index = 0;
+            foreach (var parentKey in parents)
+            {
+                var pair = (Parent: parentKey, Child: childKey);
+                if (constraints.CrossMaterialEdgeAmbiguous.Contains(pair)) break;
+                if (!constraints.CrossMaterialEdges.TryGetValue(pair, out var edges) || edges.Count != 1) break;
+
+                var edge = edges[0];
+                if (edge.RequiredQty <= 0m) continue;   // 无数量约束 ⇒ 不产出台账结论（沿用既有时间口径）
+                prefix += edge.RequiredQty;
+
+                while (index < timeline.Count && cumulative < prefix)
+                {
+                    cumulative += timeline[index].Qty;
+                    index++;
+                }
+                if (cumulative < prefix) break;
+
+                ready[pair] = timeline[index - 1].At.AddMinutes((double)edge.LagMinutes);
+            }
+        }
+
+        return ready;
+    }
+
+    /// <summary>
+    /// 测试钩子：直接跑 <see cref="ComputeLedgerReadyTimes"/>（**逐字同一份实现**），
+    /// 供 P5 台账口径的单测使用 —— 与 <see cref="CheckTaskDependenciesForTest"/> 同一纪律：
+    /// 判据只有一份，测试不得另抄一份公式自证。
+    /// </summary>
+    internal static Dictionary<(string Parent, string Child), DateTime> ComputeLedgerReadyTimesForTest(
+        DomainSolveRequest request,
+        List<FinalTaskDraft> tasks,
+        ConstraintContext constraints)
+        => ComputeLedgerReadyTimes(request, tasks, constraints);
+
+    /// <summary>
+    /// **逐父 + 逐来源余额**求「本父必要量最早达成时点」（0号位 v2.22 §2.1）。
+    ///
+    /// <para>口径：对每个父件，先扣掉**其它父件**在该子件各来源上的真实已提交量（自己的承接不扣，
+    /// 否则自己的份额会被当成已被别人吃掉），再按供给时点求累计首次 ≥ 本边必要量的时点，加适用 LT。</para>
+    ///
+    /// <para>启用条件（任一不满足即返回 <c>false</c>，由调用方退回原「业务顺序前缀」口径）：
+    /// ① 该子件逐父来源账非空，且与 `SharedSupplyConsumedBySource`、`SharedSupplyConsumedQty` 两个总量
+    /// 账在容差内对得上 —— 对不上说明写入点有遗漏，用它反而会算早；
+    /// ② 该子件的每条参与边都必须是唯一、非歧义边。</para>
+    /// </summary>
+    private static bool TryComputeReadyTimesBySource(
+        ConstraintContext constraints,
+        SharedSupplyLedger.SupplyLedgerIndex ledgerIndex,
+        string childKey,
+        IReadOnlyList<string> parents,
+        IReadOnlyList<SupplyEvent> timeline,
+        out Dictionary<(string Parent, string Child), DateTime> ready)
+    {
+        const decimal Tolerance = 0.0001m;
+
+        ready = new Dictionary<(string, string), DateTime>();
+        if (timeline.Count == 0) return false;
+
+        var committedTotal = constraints.SharedSupplyConsumedQty.TryGetValue(childKey, out var ct) ? ct : 0m;
+        if (committedTotal < -Tolerance) return false;
+
+        // ── 0号位 v2.23 §2.2：不能只核三个**子件级总数**，必须逐键核 ──
+        //   ① 每 (child, source)：总账 = 逐父明细合计，且不超该来源的真实事件容量、来源仍在 timeline；
+        //   ② 每 (parent, child)：逐父边提交量 = 该父的来源明细合计；
+        //   ③ 合计 = 子件总消费。任一不满足 ⇒ 整段退回前缀口径（不拿错位的账算早）。
+        //
+        //   v2.23 §2.3：逐父明细改读**索引**（按期建一次），不再每个 child 扫全字典。
+        var byParentSource = ledgerIndex.ForChild(childKey);
+        if (byParentSource.Count == 0) return false;
+
+        var bySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        var detailBySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var kv in byParentSource)
+        {
+            if (kv.Value < -Tolerance) return false;
+            detailBySource[kv.Key.Source] = detailBySource.GetValueOrDefault(kv.Key.Source) + kv.Value;
+        }
+
+        // 「来源总账」仍要读一次（它不在索引里：它是写入点的原子账，不是逐父派生）。
+        var hasSourceLedger = false;
+        foreach (var kv in constraints.SharedSupplyConsumedBySource)
+        {
+            if (!string.Equals(kv.Key.ChildKey, childKey, StringComparison.Ordinal)) continue;
+            if (kv.Value < -Tolerance) return false;
+            bySource[kv.Key.SourceId] = bySource.GetValueOrDefault(kv.Key.SourceId) + kv.Value;
+            hasSourceLedger = true;
+        }
+        if (!hasSourceLedger) return false;
+
+        var timelineCapacity = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var e in timeline)
+        {
+            timelineCapacity[e.SourceId] = timelineCapacity.GetValueOrDefault(e.SourceId) + e.Qty;
+        }
+
+        var allSources = new HashSet<string>(bySource.Keys, StringComparer.Ordinal);
+        foreach (var key in detailBySource.Keys) allSources.Add(key);
+
+        foreach (var source in allSources)
+        {
+            var sourceTotal = bySource.GetValueOrDefault(source);
+            var detailSum = detailBySource.GetValueOrDefault(source);
+
+            if (Math.Abs(sourceTotal - detailSum) > Tolerance) return false;   // 来源总账与逐父明细错位
+            if (!timelineCapacity.TryGetValue(source, out var capacity)) return false;   // 来源已不在当前 timeline
+            if (sourceTotal > capacity + Tolerance) return false;             // 超出真实事件容量
+        }
+
+        var bySourceTotal = 0m;
+        foreach (var v in bySource.Values) bySourceTotal += v;
+        if (Math.Abs(bySourceTotal - committedTotal) > Tolerance) return false;
+
+        // 逐边合法性：与旧口径同判 —— 歧义边/多边一律不注记（返回 false 让调用方整体退回）。
+        foreach (var parentKey in parents)
+        {
+            var pair = (Parent: parentKey, Child: childKey);
+            if (constraints.CrossMaterialEdgeAmbiguous.Contains(pair)) return false;
+            if (!constraints.CrossMaterialEdges.TryGetValue(pair, out var edges) || edges.Count != 1) return false;
+        }
+
+        foreach (var parentKey in parents)
+        {
+            var pair = (Parent: parentKey, Child: childKey);
+            var edge = constraints.CrossMaterialEdges[pair][0];
+            if (edge.RequiredQty <= 0m) continue;   // 与旧口径一致：0/负必要量不注记
+
+            // 0号位 v2.23 §2.2：`逐父边提交量 = 该父的来源明细合计`。
+            //   对不上 ⇒ 说明四账里有一本漏写，整段退回前缀口径，不用错位的账算时点。
+            var edgeCommitted = constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(pair);
+            var parentDetail = 0m;
+            foreach (var kv in byParentSource)
+            {
+                if (string.Equals(kv.Key.Parent, parentKey, StringComparison.Ordinal)) parentDetail += kv.Value;
+            }
+            if (Math.Abs(edgeCommitted - parentDetail) > Tolerance) return false;
+
+            // 0号位 v2.23 §2.2：按**已落批的实际必要量**检查，不能用全边需求推迟/否定合法部分。
+            //   父件本次只合法承接 20（边总 40、另一批 U20）⇒ 只要求 20 的齐套，不按 40 否决。
+            var required = edgeCommitted > 0m && edgeCommitted < edge.RequiredQty
+                ? edgeCommitted
+                : edge.RequiredQty;
+
+            // v2.23 §2.3：索引版 —— 占用方 = 「该来源全部父件合计 − 本父份额」，O(事件数)，
+            //   不再有「事件 × 父件」内循环。
+            var available = SharedSupplyLedger.AvailableAfterOthers(
+                ledgerIndex, childKey, parentKey, timeline);
+            var reachedAt = SharedSupplyLedger.EarliestReach(available, required);
+
+            // 余额凑不够 ⇒ 不注记（调用方按 max(子件完工)+lag 保守处理）。
+            //   ⚠ 仍未区分「已知不足 ⇒ 应拒绝」与「不可判 ⇒ 保守下界」，由最终硬校验兜底；
+            //     0号位 v2.23 §2.2 要求前一种必须局部拒绝/真实 U，登记为下一断点。
+            if (reachedAt is null) continue;
+
+            ready[pair] = reachedAt.Value.AddMinutes((double)edge.LagMinutes);
+        }
+
+        return true;
+    }
+
     private static void RepairCrossMaterialInversions(
         List<FinalTaskDraft> tasks,
         DomainSolveRequest request,
-        ConstraintContext constraints)
+        ConstraintContext constraints,
+        int maxRepairs = MaxCrossMaterialRepairs)
     {
         if (tasks.Count == 0 || constraints.CrossMaterialParentToChildren.Count == 0)
         {
@@ -3080,8 +3291,63 @@ internal class PhaseFiveCompression
         foreach (var kv in byDemand)
             kv.Value.Sort((a, b) => tasks[a].PlannedStartTime.CompareTo(tasks[b].PlannedStartTime));
 
+        // ── 2026-12-03（v1.31 §5）：**LT-only 子件在本补偿通道也要闭合** ──
+        //   旧实现 `continue` 跳过「无 Task 子件」⇒ 真实 LT-only 边等于没算；
+        //   现在：无 Task 时取 `StageTimingNodeBuilder` 的**可信**预计完成时间
+        //   （有阈值 Stage 用阈值时点），不可信/无事实仍跳过（不猜、不假回落）。
+        //   `Build` 会追加追溯注记 ⇒ 用 watermark 回滚，避免与后续正式那一次重复。
+        Dictionary<string, DemandCompletionFact>? leadTimeOnly = null;
+        var traceWatermarkForLt = constraints.TraceNotes.Count;
+        bool TryGetLeadTimeOnlyEnd(string key, out DateTime end)
+        {
+            if (leadTimeOnly is null)
+            {
+                leadTimeOnly = new Dictionary<string, DemandCompletionFact>(StringComparer.Ordinal);
+                List<DemandCompletionFact> facts;
+                try
+                {
+                    facts = StageTimingNodeBuilder.Build(request, constraints, tasks);
+                }
+                finally
+                {
+                    if (constraints.TraceNotes.Count > traceWatermarkForLt)
+                    {
+                        constraints.TraceNotes.RemoveRange(
+                            traceWatermarkForLt, constraints.TraceNotes.Count - traceWatermarkForLt);
+                    }
+                }
+
+                foreach (var f in facts)
+                {
+                    if (!string.IsNullOrEmpty(f.LogicalDemandKey))
+                    {
+                        leadTimeOnly[f.LogicalDemandKey] = f;
+                    }
+                }
+            }
+
+            if (leadTimeOnly.TryGetValue(key, out var fact)
+                && fact.CompletionTimeCertain == true
+                && fact.TerminalFinalDraftId is null)
+            {
+                end = !string.IsNullOrWhiteSpace(fact.RequiredStageCode)
+                      && fact.RequiredStageCompletionTime is DateTime threshold
+                    ? threshold
+                    : fact.CompletionTime;
+                return true;
+            }
+
+            end = default;
+            return false;
+        }
+
+        // ── 0号位 v2.16 §3：越序判定改用**共享供给台账**（必要量阈值达成时点 + 适用 LT）──
+        //   与 P2/P4 同一语义；台账给不出时该边仍按 max(子件完工)+lag（保守，且由硬校验兜底）。
+        var ledgerReady = ComputeLedgerReadyTimes(request, tasks, constraints);
+
         var repaired = 0;
-        var refused = 0;
+        // 拒修按**需求键去重**计数：同一父件可能在多个 pass 重复失败，不能按轮次累加成“多个父件”。
+        var refusedKeys = new HashSet<string>(StringComparer.Ordinal);
         for (var pass = 0; pass < 4; pass++)
         {
             // 每轮重建占用：上一轮已落位的 Task 必须被本轮看见，否则会二次占用同一槽。
@@ -3100,18 +3366,36 @@ internal class PhaseFiveCompression
                 {
                     if (string.IsNullOrEmpty(childKey)
                         || string.Equals(childKey, parentKey, StringComparison.Ordinal)) continue;
-                    if (!byDemand.TryGetValue(childKey, out var childIdx) || childIdx.Count == 0) continue;
 
-                    var childEnd = DateTime.MinValue;
-                    foreach (var i in childIdx)
-                        if (tasks[i].PlannedEndTime > childEnd) childEnd = tasks[i].PlannedEndTime;
-                    if (childEnd == DateTime.MinValue) continue;
+                    DateTime childEnd;
+                    if (byDemand.TryGetValue(childKey, out var childIdx) && childIdx.Count > 0)
+                    {
+                        childEnd = DateTime.MinValue;
+                        foreach (var i in childIdx)
+                            if (tasks[i].PlannedEndTime > childEnd) childEnd = tasks[i].PlannedEndTime;
+                        if (childEnd == DateTime.MinValue) continue;
+                    }
+                    else
+                    {
+                        // 无真实 Task 的合法 LT-only 子件：用可信 StageTiming 的预计完成时间；
+                        // 不可信/无事实 ⇒ 不把它当可用供给（保持原未闭合，交硬校验）。
+                        if (!TryGetLeadTimeOnlyEnd(childKey, out childEnd)) continue;
+                    }
 
-                    var lag = TimeSpan.Zero;
-                    if (constraints.CrossMaterialLagMinutes.TryGetValue((parentKey, childKey), out var lagMin))
-                        lag = TimeSpan.FromMinutes((double)lagMin);
+                    DateTime need;
+                    if (ledgerReady.TryGetValue((parentKey, childKey), out var ledgerTime))
+                    {
+                        // 台账：累计供给首次 ≥ 该边必要量的时点 + 适用 LT（可早于全量完工）。
+                        need = ledgerTime;
+                    }
+                    else
+                    {
+                        var lag = TimeSpan.Zero;
+                        if (constraints.CrossMaterialLagMinutes.TryGetValue((parentKey, childKey), out var lagMin))
+                            lag = TimeSpan.FromMinutes((double)lagMin);
+                        need = childEnd + lag;
+                    }
 
-                    var need = childEnd + lag;
                     if (need > requiredStart) requiredStart = need;
                 }
                 if (requiredStart == DateTime.MinValue) continue;
@@ -3125,33 +3409,41 @@ internal class PhaseFiveCompression
                 {
                     any = true;
                     repaired++;
-                    if (repaired >= MaxCrossMaterialRepairs) break;
+                    // ── 2026-12-03（v1.31 §5 已证缺陷）：**刚落位的父件必须立即并入占用视图** ──
+                    //   旧实现每 pass 只建一次 occupancy，同一 pass 内后续父件看不到前一个的新占用
+                    //   ⇒ 两个父件在「旧占用之外的首个空槽」上会**同时**选中同一段。
+                    //   重建次数受 `MaxCrossMaterialRepairs` 上限约束，代价有界。
+                    occupancy = PhaseFourLocalRepair.BuildResourceOccupancy(tasks, constraints);
+                    // 产品时间线同样要看见刚落位的新位置；否则后续父件的两侧 Setup
+                    // 会按**旧邻接**取前产品（v1.31 §5「ProductTimeline 未更新」）。
+                    constraints.ProductTimeline = ResourceProductTimeline.FromTasks(tasks);
+                    if (repaired >= maxRepairs) break;
                 }
                 else
                 {
                     // 不能安全落位 ⇒ 一处不改。该违例仍由原硬校验判技术失败。
-                    refused++;
+                    refusedKeys.Add(parentKey);
                 }
             }
 
-            if (!any || repaired >= MaxCrossMaterialRepairs) break;
+            if (!any || repaired >= maxRepairs) break;
             foreach (var kv in byDemand)
                 kv.Value.Sort((a, b) => tasks[a].PlannedStartTime.CompareTo(tasks[b].PlannedStartTime));
         }
 
-        if (repaired > 0 || refused > 0)
+        if (repaired > 0 || refusedKeys.Count > 0)
         {
-            var capped = repaired >= MaxCrossMaterialRepairs;
+            var capped = repaired >= maxRepairs;
             constraints.TraceNotes.Add(new SolveTraceNote
             {
                 Key = "(p5-cross-material-repair)",
                 ReasonCode = capped
                     ? "P5_CROSS_MATERIAL_REPAIR_CAPPED"
-                    : (refused > 0 ? "P5_CROSS_MATERIAL_REPAIR_PARTIAL" : "P5_CROSS_MATERIAL_REPAIR"),
-                Level = (capped || refused > 0) ? "Error" : "Warning",
+                    : (refusedKeys.Count > 0 ? "P5_CROSS_MATERIAL_REPAIR_PARTIAL" : "P5_CROSS_MATERIAL_REPAIR"),
+                Level = (capped || refusedKeys.Count > 0) ? "Error" : "Warning",
                 Message = $"Phase5 入口跨物料校正：经既有找槽安全后移 {repaired} 个父件；"
-                          + $"{refused} 个父件无法安全落位（不可移动/无合法日历槽）⇒ **保持原样**，"
-                          + (capped ? $"**已触及技术上限 {MaxCrossMaterialRepairs}，剩余违例未处理**；" : string.Empty)
+                          + $"{refusedKeys.Count} 个父件无法安全落位（不可移动/无合法日历槽）⇒ **保持原样**，"
+                          + (capped ? $"**已触及技术上限 {maxRepairs}，剩余违例未处理**；" : string.Empty)
                           + "由原硬校验按 DEPORD 判技术失败。"
                           + "本次只经既有找槽重排时间，未改数量/份额/未排判定，未放宽任何硬约束。"
             });
@@ -3172,9 +3464,78 @@ internal class PhaseFiveCompression
         DateTime requiredStart)
     {
         var proposed = new List<(int Pos, DateTime Start, DateTime End, decimal? Setup, string? SetupSource)>(demandIdx.Count);
-        var cursor = requiredStart;
 
-        foreach (var pos in demandIdx)
+        // ── 2026-12-03（v1.31 §5）：按**真实 Routing DAG** 分层，不再单 cursor 机械串行 ──
+        //   同一需求的独立工序（DAG 上无可达路径）可同刻并行；有依赖的工序仍取前驱完工。
+        //   同资源/同槽冲突由**局部占用视图**逐落位更新兜住（失败不回写调用方占用）。
+        var localOcc = occupancy.ToDictionary(
+            kv => kv.Key, kv => new List<TimeWindow>(kv.Value));
+
+        var preds = new Dictionary<int, List<int>>();
+        var indeg = new Dictionary<int, int>();
+        foreach (var pos in demandIdx) indeg[pos] = 0;
+
+        foreach (var dep in request.RoutingDependencies ?? Array.Empty<RoutingDependency>())
+        {
+            if (dep is null || !dep.IsActive) continue;
+            if (dep.MaterialId != tasks[demandIdx[0]].MaterialId) continue;
+
+            foreach (var posTo in demandIdx)
+            {
+                var to = tasks[posTo];
+                if (!string.Equals(to.OperationCode, dep.ToOperationCode, StringComparison.Ordinal)) continue;
+                if (!string.Equals(to.RouteCode, dep.RouteCode, StringComparison.Ordinal)) continue;
+                if (to.PathId != dep.PathId) continue;
+
+                foreach (var posFrom in demandIdx)
+                {
+                    var from = tasks[posFrom];
+                    if (!string.Equals(from.OperationCode, dep.FromOperationCode, StringComparison.Ordinal)) continue;
+                    if (!string.Equals(from.RouteCode, dep.RouteCode, StringComparison.Ordinal)) continue;
+                    if (from.PathId != dep.PathId) continue;
+                    if (posFrom == posTo) continue;
+
+                    if (!preds.TryGetValue(posTo, out var pl)) preds[posTo] = pl = new List<int>();
+                    if (pl.Contains(posFrom)) continue;
+                    pl.Add(posFrom);
+                    indeg[posTo]++;
+                }
+            }
+        }
+
+        // Kahn：入度 0 的按原需求内顺序出队（稳定），保证可复现。
+        var order = new List<int>(demandIdx.Count);
+        var ready = new Queue<int>(demandIdx.Where(p => indeg[p] == 0));
+        var successors = new Dictionary<int, List<int>>();
+        foreach (var kv in preds)
+        {
+            foreach (var p in kv.Value)
+            {
+                if (!successors.TryGetValue(p, out var sl)) successors[p] = sl = new List<int>();
+                sl.Add(kv.Key);
+            }
+        }
+        while (ready.Count > 0)
+        {
+            var p = ready.Dequeue();
+            order.Add(p);
+            if (!successors.TryGetValue(p, out var next)) continue;
+            foreach (var s in next)
+            {
+                if (--indeg[s] == 0) ready.Enqueue(s);
+            }
+        }
+
+        // 有环/依赖未闭合 ⇒ 不据此并行，退回原「按开始时间串行」的保守顺序。
+        if (order.Count != demandIdx.Count)
+        {
+            order = new List<int>(demandIdx);
+        }
+
+        var floors = demandIdx.ToDictionary(p => p, _ => requiredStart);
+        var hasDag = preds.Count > 0;
+
+        foreach (var pos in order)
         {
             var task = tasks[pos];
 
@@ -3184,40 +3545,59 @@ internal class PhaseFiveCompression
                 return false;
             }
 
+            var floor = hasDag ? floors[pos] : requiredStart;
             var duration = task.EffectiveProcessMinutes is decimal eff
                 ? TimeSpan.FromMinutes((double)eff)
                 : task.PlannedEndTime - task.PlannedStartTime;
 
-            // 非资源 Task（ResourceId=NULL）不占槽：只受工序顺序约束，按 cursor 顺延。
+            DateTime end;
+            DateTime start;
+            decimal? setupMinutes = null;
+            string? setupSource = null;
+
             if (task.ResourceId is not int rid)
             {
-                var s0 = cursor;
-                var e0 = s0 + duration;
-                proposed.Add((pos, s0, e0, null, null));
-                cursor = e0;
-                continue;
+                // 非资源 Task 不占槽：只受 DAG 前驱约束。
+                start = floor;
+                end = start + duration;
             }
-
-            var dept = SetupOptimizer.LookupDepartment(
-                constraints.DepartmentByMaterialStage, task.MaterialId, task.StageCode);
-
-            var found = SetupOptimizer.FindSlotWithDynamicSetup(
-                cursor, duration, rid, task.OperationCode, dept, task.StageCode, task.MaterialId,
-                constraints.ProductTimeline, constraints.SetupExactRules, constraints.SetupDefaultRules,
-                (f, total) => PhaseFourLocalRepair.FindForwardSlot(
-                    f, total, rid, constraints, occupancy, request.PlanningEnd));
-
-            if (!found.HasValue)
+            else
             {
-                return false;   // 日历内没有合法槽 ⇒ 不修
+                var dept = SetupOptimizer.LookupDepartment(
+                    constraints.DepartmentByMaterialStage, task.MaterialId, task.StageCode);
+
+                var found = SetupOptimizer.FindSlotWithDynamicSetup(
+                    floor, duration, rid, task.OperationCode, dept, task.StageCode, task.MaterialId,
+                    constraints.ProductTimeline, constraints.SetupExactRules, constraints.SetupDefaultRules,
+                    (f, total) => PhaseFourLocalRepair.FindForwardSlot(
+                        f, total, rid, constraints, localOcc, request.PlanningEnd));
+
+                if (!found.HasValue)
+                {
+                    return false;   // 日历内没有合法槽 ⇒ 不修
+                }
+
+                var setup = TimeSpan.FromMinutes((double)found.Value.SetupMinutes);
+                start = found.Value.Slot.Start + setup;
+                end = found.Value.Slot.End;
+                setupMinutes = found.Value.SetupMinutes;
+                setupSource = SetupOptimizer.SetupOutcomeToSource(found.Value.Resolution.Outcome);
+
+                // 局部占用：后续兄弟工序（含同资源）必须看见本段，避免同槽双占。
+                if (!localOcc.TryGetValue(rid, out var localList))
+                    localOcc[rid] = localList = new List<TimeWindow>();
+                localList.Add(new TimeWindow(found.Value.Slot.Start, found.Value.Slot.End));
             }
 
-            var setup = TimeSpan.FromMinutes((double)found.Value.SetupMinutes);
-            var start = found.Value.Slot.Start + setup;
-            var end = found.Value.Slot.End;
-            proposed.Add((pos, start, end, found.Value.SetupMinutes,
-                SetupOptimizer.SetupOutcomeToSource(found.Value.Resolution.Outcome)));
-            cursor = end;
+            proposed.Add((pos, start, end, setupMinutes, setupSource));
+
+            if (hasDag && successors.TryGetValue(pos, out var succList))
+            {
+                foreach (var s in succList)
+                {
+                    if (end > floors[s]) floors[s] = end;
+                }
+            }
         }
 
         // 全部成功才落盘（原子应用）。
@@ -3235,7 +3615,11 @@ internal class PhaseFiveCompression
     /// 完整克隆（**30 个字段逐一拷贝**）。⚠ 与 <see cref="WithSetupAndTimes"/> 不同：
     /// 后者漏拷 `IsCriticalPath` / `Duration`，本方法不得沿用其口径，否则关键路径标记与工时会被静默清零。
     /// </summary>
-    private static FinalTaskDraft CloneTaskWithTimes(FinalTaskDraft task, DateTime newStart, DateTime newEnd,
+    /// <summary>
+    /// 克隆任务并写入新时间；`setupMinutes`/`setupSource` 给出时**必须真正落账**（v2.11 §5）。
+    /// <para>可见性 `internal` 仅为让 `LPS.APS.Tests` 对「新 Setup 被忽略」做回归锁；生产调用方只有本文件两处。</para>
+    /// </summary>
+    internal static FinalTaskDraft CloneTaskWithTimes(FinalTaskDraft task, DateTime newStart, DateTime newEnd,
         decimal? setupMinutes = null, string? setupSource = null)
         => new()
         {
@@ -3257,10 +3641,13 @@ internal class PhaseFiveCompression
             UOM = task.UOM,
             PlannedStartTime = newStart,
             PlannedEndTime = newEnd,
-            SetupTime = task.SetupTime,
+            // 2026-12-02（0号位 v2.11 §5）：**新 Setup 必须真正落账**。
+            //   旧实现写死 `task.SetupTime`，调用方（L3228）传入的新合法找槽 Setup 被静默丢弃
+            //   ⇒ SetupSource/占用与真实资源时间轴失真。缺省值仍回落到原任务。
+            SetupTime = setupMinutes ?? task.SetupTime,
             EffectiveProcessMinutes = task.EffectiveProcessMinutes,
             Duration = task.Duration,
-            SetupSource = task.SetupSource,
+            SetupSource = setupSource ?? task.SetupSource,
             Priority = task.Priority,
             IsVirtual = task.IsVirtual,
             ExecutionBatchDraftKey = task.ExecutionBatchDraftKey,
@@ -4425,7 +4812,8 @@ internal class PhaseFiveCompression
     /// </summary>
     private static ValidationResult? CheckTaskDependencies(
         List<FinalTaskDraft> tasks,
-        List<FinalTaskPeggingDraft> taskDependencies)
+        List<FinalTaskPeggingDraft> taskDependencies,
+        IReadOnlyDictionary<(string Parent, string Child), DateTime>? ledgerReady = null)
     {
         var taskDict = tasks.ToDictionary(t => t.FinalDraftId);
         foreach (var dep in taskDependencies)
@@ -4450,9 +4838,18 @@ internal class PhaseFiveCompression
                 };
             }
 
-            // 检查时间约束：下游开始时间必须 >= 上游结束时间 + Lag
+            // 检查时间约束：下游开始时间必须 >= 上游结束时间 + Lag。
+            //   0号位 v2.16 §3：跨物料边若台账给出「必要量阈值达成时点 + 适用 LT」，
+            //   以台账为准（可早于上游全量完工）；台账不可用 ⇒ 仍按上游 Task 完工 + lag（保守）。
             var lagTime = TimeSpan.FromMinutes((double)dep.LagTime);
             var earliestDownstreamStart = upstreamTask.PlannedEndTime + lagTime;
+            if (ledgerReady is not null
+                && downstreamTask.SourceDraftId is string parentKey
+                && upstreamTask.SourceDraftId is string childKey
+                && ledgerReady.TryGetValue((parentKey, childKey), out var ledgerNeed))
+            {
+                earliestDownstreamStart = ledgerNeed;
+            }
             if (downstreamTask.PlannedStartTime < earliestDownstreamStart)
             {
                 return new ValidationResult
@@ -5522,7 +5919,9 @@ internal class PhaseFiveCompression
         //   2026-10-28：判据体抽到 `CheckTaskDependencies` —— 一份实现两处用：
         //     ① 本条（生产硬校验）；② `CheckTaskDependenciesForTest`（Phase5 快照重放，见
         //     `LPS.APS.Tests/Unit/PhaseFiveReplayTests.cs`）。抽出后判据/文本/顺序一字未改。
-        var dependencyViolation = CheckTaskDependencies(tasks, taskDependencies);
+        // 0号位 v2.16 §3：最终硬校验与 P2/P4/P5 同一「必要量阈值 + 适用 LT」口径。
+        var ledgerReadyForValidation = ComputeLedgerReadyTimes(request, tasks, constraints);
+        var dependencyViolation = CheckTaskDependencies(tasks, taskDependencies, ledgerReadyForValidation);
         if (dependencyViolation != null)
         {
             return dependencyViolation;

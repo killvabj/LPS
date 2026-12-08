@@ -1,0 +1,73 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="a5310948-2f6b-42bb-884e-04523f98ecc1" name="C02525@CN1000-7050D4HV 2026-12-02 18:11:42" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-02T18:11:42.5457990+08:00" queuing="2026-12-02T18:11:42.5457993+08:00" start="2026-12-02T18:11:41.6759177+08:00" finish="2026-12-02T18:11:42.5511391+08:00" />
+  <TestSettings name="default" id="42a6ef57-7d11-4e18-95dc-1e28aa882e83">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-02_18_11_42" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="727e7eee-0240-4083-99aa-899aa0837fbf" testId="f6762042-dedb-ee1a-4de6-1e026dfb234c" testName="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.链定义里该Stage缺厂_同样不回退需求厂_等待不生效且有追溯" computerName="CN1000-7050D4HV" duration="00:00:00.0109040" startTime="2026-12-02T18:11:42.4700146+08:00" endTime="2026-12-02T18:11:42.4700149+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="727e7eee-0240-4083-99aa-899aa0837fbf" />
+    <UnitTestResult executionId="ba04f11f-df7b-4cd7-ab2b-6189505c0a03" testId="c13ce571-56ef-fc6f-c543-b5d04867ac4d" testName="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.正例_规则厂等于Stage厂_交接等待生效" computerName="CN1000-7050D4HV" duration="00:00:00.1142998" startTime="2026-12-02T18:11:42.4583051+08:00" endTime="2026-12-02T18:11:42.4583191+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ba04f11f-df7b-4cd7-ab2b-6189505c0a03" />
+    <UnitTestResult executionId="a6e1d565-22f2-4b5e-b5cc-32bf05d514de" testId="69f3e682-a86e-520d-0c21-034fa68797db" testName="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯" computerName="CN1000-7050D4HV" duration="00:00:00.0034317" startTime="2026-12-02T18:11:42.4816578+08:00" endTime="2026-12-02T18:11:42.4816579+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a6e1d565-22f2-4b5e-b5cc-32bf05d514de">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Contains() Failure: Sub-string not found&#xD;
+String:    "该 Demand **无末端真实 Task（未排下）**，且其 `StageTim"···&#xD;
+Not found: "STAGE_FACTORY_UNKNOWN"</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\StageFactoryHandoffKeyTests.cs:line 84&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="f312b250-5495-4250-976e-9ea876b1b4bd" testId="26cbee83-95a1-ef61-801e-4f5e8bcd6718" testName="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.反例_规则厂等于需求厂_不再按需求厂匹配_交接等待不生效" computerName="CN1000-7050D4HV" duration="00:00:00.0011751" startTime="2026-12-02T18:11:42.4602030+08:00" endTime="2026-12-02T18:11:42.4602031+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f312b250-5495-4250-976e-9ea876b1b4bd" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="69f3e682-a86e-520d-0c21-034fa68797db">
+      <Execution id="a6e1d565-22f2-4b5e-b5cc-32bf05d514de" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests" name="无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.正例_规则厂等于Stage厂_交接等待生效" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c13ce571-56ef-fc6f-c543-b5d04867ac4d">
+      <Execution id="ba04f11f-df7b-4cd7-ab2b-6189505c0a03" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests" name="正例_规则厂等于Stage厂_交接等待生效" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.链定义里该Stage缺厂_同样不回退需求厂_等待不生效且有追溯" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f6762042-dedb-ee1a-4de6-1e026dfb234c">
+      <Execution id="727e7eee-0240-4083-99aa-899aa0837fbf" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests" name="链定义里该Stage缺厂_同样不回退需求厂_等待不生效且有追溯" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.反例_规则厂等于需求厂_不再按需求厂匹配_交接等待不生效" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="26cbee83-95a1-ef61-801e-4f5e8bcd6718">
+      <Execution id="f312b250-5495-4250-976e-9ea876b1b4bd" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests" name="反例_规则厂等于需求厂_不再按需求厂匹配_交接等待不生效" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="f6762042-dedb-ee1a-4de6-1e026dfb234c" executionId="727e7eee-0240-4083-99aa-899aa0837fbf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c13ce571-56ef-fc6f-c543-b5d04867ac4d" executionId="ba04f11f-df7b-4cd7-ab2b-6189505c0a03" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="69f3e682-a86e-520d-0c21-034fa68797db" executionId="a6e1d565-22f2-4b5e-b5cc-32bf05d514de" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="26cbee83-95a1-ef61-801e-4f5e8bcd6718" executionId="f312b250-5495-4250-976e-9ea876b1b4bd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="4" executed="4" passed="3" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.12]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.46]       Assert.Contains() Failure: Sub-string not found&#xD;
+[xUnit.net 00:00:00.46]       String:    "该 Demand **无末端真实 Task（未排下）**，且其 `StageTim"···&#xD;
+[xUnit.net 00:00:00.46]       Not found: "STAGE_FACTORY_UNKNOWN"&#xD;
+[xUnit.net 00:00:00.46]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.46]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\StageFactoryHandoffKeyTests.cs(84,0): at LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯()&#xD;
+[xUnit.net 00:00:00.46]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.46]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-02T18:11:42.4827360+08:00">
+        <Text>[xUnit.net 00:00:00.46]     LPS.APS.Tests.Unit.StageFactoryHandoffKeyTests.无链定义取不到权威厂时_不得回退需求厂_等待不生效且有追溯 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

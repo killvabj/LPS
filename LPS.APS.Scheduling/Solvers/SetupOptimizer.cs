@@ -194,6 +194,85 @@ public class SetupOptimizer
         => ResolveSetupCore(operationCode, productionDepartmentId, stageCode, resourceId,
             fromMaterialId, toMaterialId, exactRules, defaultRules);
 
+    /// <summary>
+    /// **K07 生产入口：带两侧 Setup 上下文的一次性找槽**（0号位 v2.16 §K07）。
+    ///
+    /// <para>与 <see cref="FindSlotWithDynamicSetup"/> 的差异：本方法把 Setup 交给统一原语
+    /// **逐候选**评价（前后邻接产品来自带身份占用表），不做外层迭代；返回的
+    /// `Slot.Start` 是**空闲起点（不含 Setup）**，与既有调用约定一致。</para>
+    ///
+    /// <para>换算：原语候选的 `Start` 已含前侧 Setup，故 `freeStart = Start − SetupBefore`；
+    /// 再用 `ResolveSetupCore` 对同一前产品独立复算，**两者必须一致**，否则 fail-closed（返回 null）。</para>
+    /// </summary>
+    internal static (TimeWindow Slot, decimal SetupMinutes, SetupResolution Resolution)? FindSlotWithAdapter(
+        DateTime earliestStart,
+        TimeSpan processDuration,
+        int resourceId,
+        string operationCode,
+        int? productionDepartmentId,
+        string? stageCode,
+        int toMaterialId,
+        ConstraintContext constraints,
+        IReadOnlyList<SlotOccupancyEntry> occupancyEntries,
+        int maxCandidatesPerResource = 2)
+    {
+        if (!constraints.ResourceCalendars.TryGetValue(resourceId, out var calendar) || calendar.Count == 0)
+        {
+            return null;
+        }
+
+        var setupContext = new SlotSetupContext
+        {
+            OperationCode = operationCode,
+            ProductionDepartmentId = productionDepartmentId,
+            StageCode = stageCode,
+            ToMaterialId = toMaterialId,
+            ExactRules = constraints.SetupExactRules,
+            DefaultRules = constraints.SetupDefaultRules
+        };
+
+        var windows = occupancyEntries.Select(e => e.Window).ToList();
+        var outcome = K07SlotAdapter.LocateForward(
+            earliestStart, processDuration, resourceId, calendar, windows,
+            occupancyEntries: occupancyEntries,
+            setup: setupContext,
+            maxCandidatesPerResource: Math.Max(1, maxCandidatesPerResource));
+
+        if (!outcome.Legal || outcome.Slot is not { } slot)
+        {
+            return null;
+        }
+
+        var setupMinutes = outcome.SetupBeforeMinutes ?? 0m;
+        var freeStart = slot.Start.AddMinutes(-(double)setupMinutes);
+
+        // 前产品：freeStart 之前**最近结束**且有产品身份的占用块。
+        int? fromMaterial = null;
+        DateTime bestEnd = DateTime.MinValue;
+        foreach (var entry in occupancyEntries)
+        {
+            if (entry.MaterialId is not int material) continue;
+            if (entry.Window.End > freeStart) continue;
+            if (entry.Window.End > bestEnd)
+            {
+                bestEnd = entry.Window.End;
+                fromMaterial = material;
+            }
+        }
+
+        var resolution = ResolveSetupCore(
+            operationCode, productionDepartmentId, stageCode, resourceId,
+            fromMaterial, toMaterialId, constraints.SetupExactRules, constraints.SetupDefaultRules);
+
+        // 独立复算必须与原语逐值一致；不一致 ⇒ fail-closed（不提交一个说不清的 Setup）。
+        if (resolution.SetupMinutes != setupMinutes)
+        {
+            return null;
+        }
+
+        return (new TimeWindow(freeStart, slot.End), setupMinutes, resolution);
+    }
+
     /// <summary>纯函数解析核心（item1 接线阶段二：供 Phase2/Phase4 静态复用，实例方法 ResolveSetup 委托于此，行为一致）。</summary>
     internal static SetupResolution ResolveSetupCore(
         string operationCode,
@@ -889,6 +968,79 @@ internal sealed class ResourceProductTimeline
 
         SolverDiagnostics.HotspotEnd(sw, SolverDiagnostics.Hotspot.TimelineRead);
         return result;
+    }
+
+    /// <summary>
+    /// **按占用结束时刻取产品身份**（K07 P2 接入：把无身份的占用窗补成
+    /// <c>SlotOccupancyEntry</c>，供统一原语做两侧 Setup 重评价）。
+    ///
+    /// <para>判据与 <see cref="GetPrevMaterial"/> 同源：本时间线登记的是 `(PlannedEndTime, MaterialId)`，
+    /// 而占用表里同一 Task 的窗口 `End` 就是 `PlannedEndTime` ⇒ 用 **End 全等**取身份。</para>
+    ///
+    /// <para><b>歧义即不可证</b>：同一 `End` 上有**多个不同产品**（合批/同刻切换）⇒ 返回 false，
+    /// 由调用方把 `MaterialId` 置 null ⇒ 统一原语判 `SetupUnverified`，**不猜**。</para>
+    ///
+    /// <para>兼容增量的墓碑口径：基线条目按 `(End, MaterialId)` 逐条被墓碑隐藏，
+    /// 只有「同 End 同产品」还剩至少一条未墓碑的才算在场。</para>
+    /// </summary>
+    internal bool TryGetMaterialAtEnd(int resourceId, DateTime occEnd, out int materialId)
+    {
+        materialId = 0;
+        var single = 0;
+        var distinct = 0;
+
+        void Consider(int mat)
+        {
+            if (distinct > 0 && mat == single) return;
+            if (distinct == 0) { single = mat; distinct = 1; return; }
+            distinct = 2;
+        }
+
+        _base.TryGetValue(resourceId, out var baseList);
+        _removed.TryGetValue(resourceId, out var remMap);
+
+        if (baseList is { Count: > 0 })
+        {
+            // 基线按 End 升序：二分找首个 End >= occEnd，再只扫 End == occEnd 的连续段。
+            int lo = 0, hi = baseList.Count;
+            while (lo < hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (baseList[mid].End < occEnd) lo = mid + 1;
+                else hi = mid;
+            }
+
+            Dictionary<int, int>? counts = null;
+            for (var i = lo; i < baseList.Count && baseList[i].End == occEnd; i++)
+            {
+                counts ??= new Dictionary<int, int>();
+                var m = baseList[i].MaterialId;
+                counts.TryGetValue(m, out var c);
+                counts[m] = c + 1;
+            }
+
+            if (counts is not null)
+            {
+                foreach (var kv in counts)
+                {
+                    var visible = kv.Value - CountTombstones(remMap, (occEnd, kv.Key));
+                    if (visible > 0) Consider(kv.Key);
+                }
+            }
+        }
+
+        if (_added.TryGetValue(resourceId, out var addList))
+        {
+            foreach (var e in addList)
+            {
+                if (e.End == occEnd) Consider(e.MaterialId);
+            }
+        }
+
+        if (distinct != 1) return false;
+
+        materialId = single;
+        return true;
     }
 
     /// <summary>`tombstones` 中与 <paramref name="entry"/> 完全相同的条数（null/空 ⇒ 0）。</summary>

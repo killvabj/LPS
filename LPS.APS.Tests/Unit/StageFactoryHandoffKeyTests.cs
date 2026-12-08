@@ -69,15 +69,19 @@ public class StageFactoryHandoffKeyTests
         // 收敛后（0号位 2026-11-25 v1.2 §3）：判定不了 ⇒ **不应用** ⇒ 7h + 3h = Day+10h，并留痕。
         var result = await _solver.SolveAsync(Build(ruleFactory: DemandFactory, withChainBinding: false));
 
+        // 2026-12-02（0号位 v2.11 §2 I-03）：部门唯一所属厂不再补厂 ⇒ 无带厂链时**取不到任何 Stage 厂**
+        //   ⇒ 两个 Stage 都无法取窗 ⇒ 不推进、完成时间保持计划起点，且时间不得当承诺。
         var fact = Assert.Single(result.DemandCompletions);
-        Assert.Equal(Day.AddHours(10), fact.CompletionTime);
+        Assert.Equal(Day, fact.CompletionTime);
+        Assert.NotEqual(true, fact.CompletionTimeCertain);
 
         var note = result.SolveTraceNotes.FirstOrDefault(
             n => string.Equals(n.ReasonCode, "STAGE_FACTORY_UNVERIFIED", StringComparison.Ordinal)
                  || string.Equals(n.ReasonCode, "DEMAND_COMPLETION_TIME_UNAVAILABLE", StringComparison.Ordinal));
         Assert.NotNull(note);
         Assert.Equal("D1", note!.Key);
-        Assert.Contains("不回退 `Demand.FactoryCode`", note.Message!, StringComparison.Ordinal);
+        // 2026-12-02（v2.11 §2）：工厂全未知 ⇒ 不产段、无末端 Task ⇒ 时间不可信留痕（「未排下」）。
+        Assert.Contains("未排下", note.Message!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -89,12 +93,12 @@ public class StageFactoryHandoffKeyTests
 
         var fact = Assert.Single(result.DemandCompletions);
 
-        // 2026-11-26（0号位 v1.7 §2 / P0-1）更新：
+        // 2026-12-02（0号位 v2.11 §2 I-03）更新：
         //   · **交接规则的键**仍是 Stage 的*执行厂代码*，链里没有 ⇒ 规则照旧**不生效**（这是 Q1 的本意）；
-        //   · 但**取窗**这一侧不再无解：CS2 的部门唯一属于某厂 ⇒ 用该厂的真实 WORK 窗推进
-        //     （撤销了「无链/缺厂 ⇒ 回落需求厂」那条自划规则）。
-        //   ⇒ CS2 正常推进 3h，完成时间回到 CS1 末 + 3h = Day+10h。
-        Assert.Equal(Day.AddHours(10), fact.CompletionTime);
+        //   · **取窗**这一侧也已 fail-closed：部门唯一所属厂（由日历反推）**不再补厂**
+        //     ⇒ CS2 无权威执行厂 ⇒ 不产段、不推进。
+        //   ⇒ 完成时间停在 CS1 末 = Day+7h，且不得当确定性承诺。
+        Assert.Equal(Day.AddHours(7), fact.CompletionTime);
         Assert.NotEqual(true, fact.CompletionTimeCertain);
 
         Assert.Contains(

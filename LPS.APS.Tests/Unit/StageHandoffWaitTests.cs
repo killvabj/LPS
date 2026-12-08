@@ -81,6 +81,14 @@ public class StageHandoffWaitTests
                 ["S1"] = Factory, ["S2"] = Factory, ["S3"] = Factory, ["S9"] = Factory
             }
         };
+        // 2026-12-02（0号位 v2.11 §2）：WORK 窗按厂 Id 取；部门表不再补厂 ⇒ 夹具须给出权威厂 Id。
+        ctx.StageFactoryIdByDemandStage = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal)
+        {
+            ["D1"] = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                ["S1"] = 1, ["S2"] = 1, ["S3"] = 1, ["S9"] = 1
+            }
+        };
         return ctx;
     }
 

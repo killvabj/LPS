@@ -1289,9 +1289,9 @@ function onLoadHistory(entryId: number): void {
     flex-shrink: 0;
 
     .required-mark {
-      color: var(--el-color-danger);
       margin-left: 4px;
       font-weight: 600;
+      color: var(--el-color-danger);
     }
   }
 
@@ -1626,9 +1626,9 @@ function onLoadHistory(entryId: number): void {
 .step-node {
   display: flex;
   padding: 6px 12px;
+  cursor: pointer;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
-  cursor: pointer;
   align-items: center;
   gap: 8px;
 
@@ -1637,13 +1637,13 @@ function onLoadHistory(entryId: number): void {
   }
 
   &.current {
-    border-color: #3b82f6;
     background: #eff6ff;
+    border-color: #3b82f6;
   }
 
   &.locked {
-    background: #f8fafc;
     cursor: not-allowed;
+    background: #f8fafc;
 
     .step-index {
       background: #cbd5e1;

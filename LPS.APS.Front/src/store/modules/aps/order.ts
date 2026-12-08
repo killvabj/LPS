@@ -44,6 +44,17 @@
  *   - 理由与产品族同款：**facets 随筛选走** ⇒ 带着自己那一维去取候选，选中即塌缩成只剩自己
  *     （用户选完就再也切不出去＝自锁）。这三维都有独立下拉、都会被选中，故一并剔除。
  *   - ⚠️ 只影响**候选**这一条读面；列表/COUNT/KPI 的 WHERE 不变。
+ *
+ * 2026-12-03：**计划版本可见性门**（依据 5号位 2026-12-03《P02 只读池化入口已上线，请复验四发并发…》
+ *   §五「PV 可见性门 r14678」）：
+ *   - P02 四端点（列表 / `summary` / `delivery-kpi` / `facets`）对**非 ACTIVE/ARCHIVED** 的计划版本
+ *     返 **409 + 原因**（如「计划版本正在生成（BUILDING），暂不可查看」），**不再返回半截数据**。
+ *   - ⇒ 409 在本页**只有一个含义：这一版当前读不了**（不是查询失败、不是网络错误）。
+ *     单独落在 `versionBlocked`（存后端 message **原文**）⇒ 页面照原话说明，
+ *     **不弹「加载失败」、不重试**（重试只是把同一版再拒一次＝重试风暴）。
+ *   - ⚠️ 成功响应的键面/形状**逐字不变** ⇒ 除错误路径外前端零改动。
+ *   - ⚠️ 本批**只盖 P02 四端点**：`/{id}` 详情、`/{id}/tree`、`/pool`、`bom-structure`、`stage-plan`
+ *     未加门（后端 2026-12-03 回执 §五明说未覆盖）⇒ 那些端点的 409 仍按普通错误处理。
  */
 
 import { defineStore } from 'pinia'
@@ -153,6 +164,19 @@ export const useOrderStore = defineStore(
     const facets = ref<OrderFacetsDto | null>(null)
     const facetsLoading = ref(false)
 
+    /**
+     * **计划版本可见性门**：后端 message 原文（null ＝ 当前版本可读）
+     *
+     * 2026-12-03（5号位 PV 可见性门 r14678）：P02 四端点对非 ACTIVE/ARCHIVED 的版本返
+     * **409 + 原因** ⇒ 这不是「查询失败」，是**这一版当前读不了**。
+     *
+     * - 存**原文**：页面照后端口径说，避免我方二次翻译与后端打架；
+     * - **不重试**：重试只是把同一版再拒一次；
+     * - 四个端点（列表/summary/delivery-kpi/facets）**共用**这一个状态位
+     *   ⇒ 页面上只出一条提示，不会四发四弹。
+     */
+    const versionBlocked = ref<string | null>(null)
+
     const currentDetail = ref<OrderDetailDto | null>(null)
     const detailLoading = ref(false)
     const detailError = ref<string | null>(null)
@@ -179,6 +203,42 @@ export const useOrderStore = defineStore(
     )
 
     // ===== actions =====
+
+    /**
+     * 「计划版本可见性门」的 409（2026-12-03，5号位 r14678）
+     *
+     * ⚠️ 只认 **P02 四端点**上的 409：那一处 409 **只**是「这一版当前读不了」。
+     *   其它端点（详情/tree/pool/BOM…）本批未加门（后端 §五明说未覆盖）⇒ 不走这里。
+     */
+    function isVersionBlocked(err: unknown): err is ApiError {
+      return err instanceof ApiError && err.code === 409
+    }
+
+    /**
+     * 落「版本不可读」状态：存后端 message 原文
+     *
+     * ⚠️ 后端 409 的**响应体形状**未在 dev 实测到（dev 尚未重建到 ≥r14678）⇒
+     *   万一响应体里没有 message，axios 会兜一句英文「Request failed with status code 409」
+     *   ⇒ 那种英文**不上页面**（工厂用户看不懂），改用兜底大白话。
+     */
+    function markVersionBlocked(err: ApiError): void {
+      const msg = (err.message ?? '').trim()
+      const isAxiosFallback = !msg || /^Request failed with status code/i.test(msg)
+      versionBlocked.value = isAxiosFallback ? '该计划版本当前不可查看' : msg
+    }
+
+    /**
+     * 处理「可见性门 409」：命中即返回 true（调用方**不要**再走普通错误路径）
+     *
+     * ⚠️ **只在还是同一版时**才落状态：切版本时上一版的请求可能后到（409 也会后到）⇒
+     *   无条件落状态就会在新版页面上弹出**上一版**的「不可查看」⇒ 假提示。
+     */
+    function applyVersionBlocked(err: unknown, pv: number | null): boolean {
+      if (!isVersionBlocked(err)) return false
+      if (pv === planVersionId.value) markVersionBlocked(err)
+      return true
+    }
+
     async function loadVersions(): Promise<void> {
       versionsLoading.value = true
       try {
@@ -204,10 +264,12 @@ export const useOrderStore = defineStore(
       }
       listLoading.value = true
       listError.value = null
+      versionBlocked.value = null
+      const pv = planVersionId.value
       try {
         const res = await orderApi.list({
           ...query.value,
-          planVersionId: planVersionId.value as number,
+          planVersionId: pv as number,
           pageIndex: pageIndex.value,
           pageSize: Math.min(pageSize.value, PAGE_SIZE_CAP)
         })
@@ -216,6 +278,8 @@ export const useOrderStore = defineStore(
       } catch (err) {
         list.value = []
         listTotal.value = null
+        // 409 = 这一版当前读不了（可见性门）⇒ 走版本态提示位，不进「加载失败」
+        if (applyVersionBlocked(err, pv)) return
         handleError(listError, err)
       } finally {
         listLoading.value = false
@@ -228,11 +292,15 @@ export const useOrderStore = defineStore(
         return
       }
       summaryLoading.value = true
+      versionBlocked.value = null
+      const pv = planVersionId.value
       try {
-        summary.value = await orderApi.getSummary(planVersionId.value as number)
+        summary.value = await orderApi.getSummary(pv as number)
       } catch (err) {
         // 聚合失败不阻断列表：KPI 整块给空态即可
         summary.value = null
+        // 409 = 这一版当前读不了（可见性门）⇒ 与列表同一条提示，不另弹
+        if (applyVersionBlocked(err, pv)) return
         console.warn('[order.store] loadSummary failed', err)
       } finally {
         summaryLoading.value = false
@@ -257,18 +325,22 @@ export const useOrderStore = defineStore(
       }
       deliveryKpiLoading.value = true
       deliveryKpiError.value = null
+      versionBlocked.value = null
       // 旧值先清掉：筛选一变，列表已经是新集合，卡片还挂着旧分母会与列表自相矛盾
       deliveryKpi.value = null
+      const pv = planVersionId.value
       try {
         deliveryKpi.value = await orderApi.getDeliveryKpi(
           {
             ...query.value,
-            planVersionId: planVersionId.value as number
+            planVersionId: pv as number
           },
           'warehouse'
         )
       } catch (err) {
         deliveryKpi.value = null
+        // 409 = 这一版当前读不了（可见性门）⇒ 与列表同一条提示，不另弹
+        if (applyVersionBlocked(err, pv)) return
         handleError(deliveryKpiError, err)
       } finally {
         deliveryKpiLoading.value = false
@@ -289,6 +361,8 @@ export const useOrderStore = defineStore(
         return
       }
       facetsLoading.value = true
+      versionBlocked.value = null
+      const pv = planVersionId.value
       const {
         productFamilyCode: _omitFamily,
         orderType: _omitOrderType,
@@ -298,11 +372,13 @@ export const useOrderStore = defineStore(
       try {
         facets.value = await orderApi.getFacets({
           ...rest,
-          planVersionId: planVersionId.value as number
+          planVersionId: pv as number
         })
       } catch (err) {
         // 候选取不到只让下拉退回主数据全量，不阻断列表
         facets.value = null
+        // 409 = 这一版当前读不了（可见性门）⇒ 与列表同一条提示，不另弹
+        if (applyVersionBlocked(err, pv)) return
         console.warn('[order.store] loadFacets failed', err)
       } finally {
         facetsLoading.value = false
@@ -384,6 +460,7 @@ export const useOrderStore = defineStore(
       listError.value = null
       detailError.value = null
       deliveryKpiError.value = null
+      versionBlocked.value = null
     }
 
     function handleError(target: typeof listError, err: unknown): void {
@@ -442,6 +519,7 @@ export const useOrderStore = defineStore(
       deliveryKpiError,
       facets,
       facetsLoading,
+      versionBlocked,
       currentDetail,
       detailLoading,
       detailError,

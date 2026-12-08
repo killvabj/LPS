@@ -91,6 +91,8 @@ public interface IScheduleQueryService
         string? sortDir = null,
         int pageIndex = 1,
         int pageSize = 50,
+        // R3（12-03）：false ⇒ 不做 COUNT，响应 total=null（页面自显「未提供」；默认 true 行为不变）。
+        bool withTotal = true,
         CancellationToken cancellationToken = default);
 
     /// <summary>

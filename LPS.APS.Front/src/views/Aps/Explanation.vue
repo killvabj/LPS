@@ -2,6 +2,11 @@
 /**
  * APS V1 4号位 — 异常与原因解释（页面 6 / U09 / U14 / U20）
  *
+ * 2026-12-03：订单列表端点（`GET /api/order-query`，本页只用来补**交期**）改**静默**，
+ *   失败时不再弹全局 toast ⇒ 页内补一句「（交期未取到）」，
+ *   免得交期列整列「—」却无任何交代（依据 5号位 2026-12-03《P02 只读池化入口已上线…》§五
+ *   计划版本可见性门 r14678：非 ACTIVE/ARCHIVED 版本该端点返 409）。
+ *
  * 4号位文档第 11-12 节约束：
  *  - 根因优先显示，不只 DUE_DATE_RISK（U09）
  *  - 设备故障：只提示影响/建议，不直接改 Task 状态（U20 / 4号位文档第 12 节；V1 不建设 PAUSE/RESUME 状态闭环）
@@ -302,7 +307,7 @@ interface FactRow {
   decisionCodeLabel: string
   classKey: ExplanationReasonClassKey
   classMeta: ExplanationReasonMeta
-  /** 卡在哪个大工艺阶段（后端 stageCode；195/996 有值，其余空；展示走 stageLabelOf 翻中文名） */
+  /** 卡在哪个阶段（后端 stageCode；195/996 有值，其余空；展示走 stageLabelOf 翻中文名） */
   stageCode: string
   severity: ExplanationSeverity
   /**
@@ -1439,7 +1444,9 @@ function clearOrderScope(): void {
               <template v-if="orderScopeId !== null">
                 本单共 {{ orderScopedTotalText }} 条 · 已显示 {{ loadedFactsCount }} 条
               </template>
-              <template v-else> 共 {{ totalFactsText }} 条 · 已显示 {{ loadedFactsCount }} 条 </template>
+              <template v-else>
+                共 {{ totalFactsText }} 条 · 已显示 {{ loadedFactsCount }} 条
+              </template>
             </span>
             <ElButton
               v-if="factsHasMore"
@@ -1549,6 +1556,9 @@ function clearOrderScope(): void {
         <span class="filter-stat">
           共 {{ filteredRows.length }} 条异常 · 未排合计 {{ fmtQty(filteredUnscheduledQty) }} 件
           <template v-if="orderIndexState === 'skipped'">（订单太多，未取交期）</template>
+          <!-- 2026-12-03：订单列表端点已改静默（错误统一由页内说），故取失败时**必须**在页内留一句，
+               否则交期列整列显示「—」却没有任何交代（页面不得有无声降级）。 -->
+          <template v-if="orderIndexState === 'failed'">（交期未取到）</template>
         </span>
       </div>
 
@@ -2250,26 +2260,26 @@ function clearOrderScope(): void {
 
 .class-card {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
   padding: 12px;
+  cursor: pointer;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-left: 3px solid #cbd5e1;
   border-radius: 6px;
-  cursor: pointer;
   transition:
     box-shadow 0.15s ease,
     border-color 0.15s ease;
+  flex-direction: column;
+  gap: 4px;
 
   &:hover {
     box-shadow: 0 2px 6px rgb(15 23 42 / 8%);
   }
 
   &.active {
+    background: #f0f7ff;
     border-color: #409eff;
     border-left-color: #409eff;
-    background: #f0f7ff;
   }
 
   .class-card-top {
@@ -2304,8 +2314,8 @@ function clearOrderScope(): void {
   }
 
   .class-card-foot {
-    margin-top: 2px;
     min-height: 20px;
+    margin-top: 2px;
   }
 
   .class-card-note {
@@ -2316,6 +2326,7 @@ function clearOrderScope(): void {
 
 /* 分组总览（五类对象分组 + 条数；0 也列出来，回答"分组齐不齐"）
    2026-11-10：提到页面最上面，做成一条独立横条（跟版本条同一视觉层） */
+
 /* ===== 筛选与排序栏 ===== */
 .fact-filters {
   display: flex;
@@ -2375,8 +2386,8 @@ function clearOrderScope(): void {
 
   /* 生产指令超发行：三个数量口径不同，逐格自带标签 */
   .qty-pi {
-    color: #475569;
     font-size: 12px;
+    color: #475569;
 
     .qty-unsched {
       font-weight: 600;
@@ -2399,8 +2410,8 @@ function clearOrderScope(): void {
 
 /* ===== 排程域体检（2026-11-10 改成表格：原来一张张卡片看着乱） ===== */
 .domain-health {
-  margin-top: 16px;
   padding-top: 12px;
+  margin-top: 16px;
   border-top: 1px dashed #e2e8f0;
 
   .domain-health-title {
@@ -2446,8 +2457,8 @@ function clearOrderScope(): void {
     }
 
     &.danger {
-      border-color: #fecaca;
       background: #fef2f2;
+      border-color: #fecaca;
 
       .hm-value {
         color: #b91c1c;
@@ -2455,8 +2466,8 @@ function clearOrderScope(): void {
     }
 
     &.warn {
-      border-color: #fde68a;
       background: #fffbeb;
+      border-color: #fde68a;
 
       .hm-value {
         color: #b45309;
@@ -2497,7 +2508,7 @@ function clearOrderScope(): void {
 
 /* ===== 行内展开详情（2026-11-21 v0.2 稿 §P08「一张异常列表＋行内展开详情」） ===== */
 .anomaly-detail {
-  padding: 4px 8px 8px 8px;
+  padding: 4px 8px 8px;
 
   .ad-title {
     margin: 10px 0 6px;
@@ -2583,8 +2594,8 @@ function clearOrderScope(): void {
 .cell-issue-type {
   font-size: 13px;
   font-weight: 600;
-  color: #1e293b;
   line-height: 1.4;
+  color: #1e293b;
 }
 
 .cell-issue-source {
@@ -2601,7 +2612,7 @@ function clearOrderScope(): void {
 .code-hint {
   margin-top: 10px;
   font-size: 12px;
-  color: #94a3b8;
   line-height: 1.6;
+  color: #94a3b8;
 }
 </style>

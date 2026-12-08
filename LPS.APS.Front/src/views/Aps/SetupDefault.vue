@@ -1,11 +1,11 @@
 <!--
   APS V1 4号位 — 默认换型（DEFAULT）规则维护
   依据：frontNew/docs/APS_V1_Setup换型规则与有限产能优化_冻结文档修改指导_v1.2_20260916.md
-   - §四 正式默认规则粒度：生产部门 + 大工艺 + 当前工序 + 设备 → DefaultSetupMinutes
+   - §四 正式默认规则粒度：生产部门 + 阶段 + 当前工序 + 设备 → DefaultSetupMinutes
    - §五 第二优先：明确产品对规则不存在时命中本规则
    - §19.2 4号位「默认规则维护」
 
-  职责：DEFAULT 规则 CRUD（5 元组：部门/大工艺/工序/设备 + RuleSetVersionId）
+  职责：DEFAULT 规则 CRUD（5 元组：部门/阶段/工序/设备 + RuleSetVersionId）
   入口联动：从「缺失规则查询」跳转带入 query 预填 4 字段，自动打开新增 Dialog
 
   页面内已落实的校验：
@@ -15,6 +15,10 @@
    - 同 5 元组重复（EXACT+DEFAULT / DEFAULT+DEFAULT）→ 后端 422 原文透传
 
   权限：aps.setup.view（查看）+ aps.setup.edit（CRUD）
+
+  2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步
+  （阶段筛选下拉、表头列名、Dialog 内表单项标签与校验提示）；
+  ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
 -->
 
 <script setup lang="ts">
@@ -71,7 +75,7 @@ const {
 } = storeToRefs(defaultStore)
 
 // ===== 过滤 =====
-// 10-15 4号位：同 SetupExact —— 部门/大工艺选项改取「当前版本规则里真实出现过」的，
+// 10-15 4号位：同 SetupExact —— 部门/阶段选项改取「当前版本规则里真实出现过」的，
 // 不再列 lookups 全量主数据（否则选一个没有规则的部门必然 0 条且无从预判）。
 const filterDepartment = ref<string>('')
 const filterStage = ref<string>('')
@@ -81,7 +85,7 @@ const departmentOptions = computed(() => {
   return masterData.departments.value.filter((d) => used.has(d.value))
 })
 
-/** 大工艺选项随部门级联收窄 */
+/** 阶段选项随部门级联收窄 */
 const stageOptions = computed(() => {
   const dept = filterDepartment.value
   const used = new Set(
@@ -337,11 +341,11 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
           </ElSelect>
         </ElCol>
         <ElCol :span="5">
-          <div class="selector-label">大工艺筛选</div>
+          <div class="selector-label">阶段筛选</div>
           <ElSelect
             v-model="filterStage"
             placeholder="全部"
-            no-data-text="该部门下没有配规则的大工艺"
+            no-data-text="该部门下没有配规则的阶段"
             clearable
             style="width: 100%"
           >
@@ -399,7 +403,7 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
       >
         <ElTableColumn type="index" label="#" width="50" />
         <ElTableColumn prop="departmentCode" label="部门" width="110" />
-        <ElTableColumn prop="stageCode" label="大工艺" width="110" />
+        <ElTableColumn prop="stageCode" label="阶段" width="110" />
         <ElTableColumn prop="operationCode" label="当前工序" width="110" />
         <ElTableColumn prop="resourceCode" label="设备" width="110" />
         <ElTableColumn prop="setupMinutes" label="换型分钟" width="110" align="right">

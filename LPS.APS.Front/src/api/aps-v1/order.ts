@@ -38,12 +38,40 @@
  *      同批落R6-2节点分页按识字形状_R3R4接回告收讫_4件候提交.md §二（落码 r14542～r14544）：
  *   分页**只作用于 `nodes[]`**（深度序 depth, taskId；takeNodes ≤500，0/不传＝首页 500）；
  *   `edges[]`/`demands[]` 仍一次给全（caps 照旧）⇒ 边表的节点号解析必须由面板**跨页累积**。
+ *
+ * 2026-12-02：新增 **`getBomStructure`**（`GET /api/order-query/{orderId}/bom-structure`）
+ *   —— 依据 0号位 2026-12-01《BOM三层方案核证裁定与分段实施回执 v1.0》§二（**批准层①受控只读**）
+ *      ＋ 5号位 2026-12-01《层①受控只读实施回执》§二/§三（落码 r14588～r14592）：
+ *   本 PV **正式绑定的** BOM 结构树（当前计划版本采用）——唯一绑定链 `OrderBomRequestLink(RESOLVED)`；
+ *   **不是 Demand 逐层需求树**；`qtyBasis` 固定注记「BOM结构倍率（非本PV需求净量）」；
+ *   状态 `OK`/`NO_LINK`/`NO_BOM`/`AMBIGUOUS`/`QUERY_ERROR` 严格分列；Scope 同 tree（域/厂 fail-closed）。
+ *
+ * 2026-12-02：订单页**慢端点超时 30s → 60s**（list / summary / delivery-kpi / facets）。
+ *   成因实测（dev，同一 URL）：
+ *     · 直连后端**单发**：list 2.4s / summary 3.5s / delivery-kpi 3.6s / facets 4.0s；
+ *     · **并发四发**（页面一次筛选变更就四发）：总 13.5s，list 13.5s、delivery-kpi 13.2s
+ *       ⇒ 慢在**后端并发争用**，不在 vite 代理、不在前端。
+ *   ⇒ 30s 默认超时余量不足一半，机器一忙就可能真超时：axios 1.7.9 走 `xhr.timeout`，
+ *     **超时由浏览器 abort** ⇒ DevTools 那一行显示「(已取消)」0.0 kB（不是 HTTP 错误码），
+ *     页内同时出「加载失败：请求超时，请稍后重试」。
+ *   ⇒ 前端只兜超时（放宽到 60s，慢就是慢，别变成「已取消」）；**根治要 5号位 优化查询**。
+ *
+ * 2026-12-03：**计划版本可见性门**（依据 5号位 2026-12-03《P02 只读池化入口已上线，请复验四发并发…》
+ *   §五，PV 可见性门 r14678）：
+ *   - 后端把 P02 四端点（列表 / `summary` / `delivery-kpi` / `facets`）的**纯读调用点**迁到池化入口
+ *     （r14672）⇒ 成功响应的**键面/形状逐字不变**（前端零改动）。
+ *   - 新增一条**错误路径**：**非 ACTIVE/ARCHIVED** 的计划版本 ⇒ **409 + 原因**
+ *     （如「计划版本正在生成（BUILDING），暂不可查看」），**不再返回半截数据**。
+ *     ⇒ 前端把它当**版本态**（照 message 原文说明、**不重试**），不当网络错误（见 store `versionBlocked`）。
+ *   - ⚠️ 本批**只盖上面四个端点**：`/{id}` 详情、`/{id}/tree`、`/pool`、`bom-structure`、`stage-plan`
+ *     **未加门**（后端 §五明说未覆盖）⇒ 那几个端点的错误语义不变。
  */
 
 import { apsHttp } from './http'
 import type {
   DeliveryKpiResultDto,
   KpiPartitionBy,
+  OrderBomStructureResultDto,
   OrderDetailDto,
   OrderFacetsDto,
   OrderListItemDto,
@@ -55,6 +83,19 @@ import type {
   OrderSummaryDto,
   OrderTreeResultDto
 } from './types'
+
+/**
+ * 订单页**慢端点**的单请求超时（ms）
+ *
+ * ⚠️ 2026-12-02：实例默认超时是 30s，订单页这批查询**并发**打过去实测 13.5s
+ *   （同一 URL **单发**只要 2.4s ⇒ 慢在并发争用，不在代理、不在前端）。
+ *   ⇒ 30s 默认超时余量不足一半，机器一忙（别的标签页/并行探针/后端 GC）就可能真超时：
+ *   axios 1.7.9 走 `xhr.timeout`，**超时由浏览器 abort** ⇒ DevTools 里那一行显示
+ *   「(已取消)」0.0 kB（不是 HTTP 错误码），页内同时出「加载失败：请求超时，请稍后重试」。
+ *   ⇒ 这几个端点单独放宽到 60s：后端慢只是慢，不会变成「已取消」+页面报错。
+ *   ⚠️ 根因在后端（并发争用），前端只能兜住超时；根治要 5号位 优化查询。
+ */
+const ORDER_PAGE_TIMEOUT_MS = 60000
 
 export const orderApi = {
   /** 订单列表（服务端分页）
@@ -70,7 +111,13 @@ export const orderApi = {
       // 查不动时**留在页内**（页面已有「加载失败：…」错误条）——
       // 整页跳 /500 会把用户已填的筛选、勾选、页码全丢掉。
       // 5号位 2026-10-31 回执 §六-2 支持前端这么改。
-      noErrorRedirect: true
+      noErrorRedirect: true,
+      // ⚠️ 与另外三个端点一致：**不弹全局 toast**（2026-12-03）——
+      //   ① 可见性门的 409 是**版本态**（这一版当前读不了），弹红色错误 toast 会被读成系统故障，
+      //      页内已有专门提示位照后端 message 说；
+      //   ② 列表失败由页内错误条呈现，toast 与它重复。
+      silent: true,
+      timeout: ORDER_PAGE_TIMEOUT_MS
     })
   },
 
@@ -102,7 +149,8 @@ export const orderApi = {
       params: { planVersionId },
       silent: true,
       // 聚合失败只让 KPI 整块空态（store 侧处理），不整页跳 /500
-      noErrorRedirect: true
+      noErrorRedirect: true,
+      timeout: ORDER_PAGE_TIMEOUT_MS
     })
   },
 
@@ -133,7 +181,8 @@ export const orderApi = {
       params: { ...query, partitionBy },
       silent: true,
       // 聚合失败只让 KPI 整块空态（store 侧处理），不整页跳 /500
-      noErrorRedirect: true
+      noErrorRedirect: true,
+      timeout: ORDER_PAGE_TIMEOUT_MS
     })
   },
 
@@ -159,7 +208,8 @@ export const orderApi = {
       params: { ...query },
       silent: true,
       // 候选取不到只让下拉退回主数据全量，不整页跳 /500
-      noErrorRedirect: true
+      noErrorRedirect: true,
+      timeout: ORDER_PAGE_TIMEOUT_MS
     })
   },
 
@@ -212,7 +262,7 @@ export const orderApi = {
    * `GET /api/order-query/{orderId}/stage-plan?planVersionId=`
    * 依据 5号位-2026-11-30-复函4号位《结构收口五问回执》§一（落码 r14545～r14549）。
    *
-   * ⚠️ 粒度＝**大工艺 × 生产部门**；计划起止由**后端聚合**（min/max）——
+   * ⚠️ 粒度＝**阶段 × 生产部门**；计划起止由**后端聚合**（min/max）——
    *   前端**不把 Task 聚合成 Stage**（稿 v0.2 §P02 第 170 行绝对边界）。
    * ⚠️ 与 tree **同 Scope 校验**（域/工厂 fail-closed）：`scopeDenied` / `found=false` 是业务分态，不是错误。
    */
@@ -221,6 +271,38 @@ export const orderApi = {
       url: `/api/order-query/${orderId}/stage-plan`,
       params: { planVersionId },
       silent: true,
+      noErrorRedirect: true
+    })
+  },
+
+  /**
+   * **BOM 结构树（当前计划版本采用）**（2026-12-02 新增）
+   *
+   * `GET /api/order-query/{orderId}/bom-structure?planVersionId=&skipNodes=&takeNodes=`
+   * 依据 0号位 2026-12-01《BOM三层方案核证裁定与分段实施回执 v1.0》§二（**批准层①受控只读**）
+   *   ＋ 5号位 2026-12-01《层①受控只读实施回执》§二/§三（落码 r14588～r14592）。
+   *
+   * ⚠️ **这不是 Demand 逐层需求树**：结构行定位键是 `path`（`BatchNo+RequestDetailId+Path`），
+   *   **不是** LogicalDemandKey；`quantity` 是 **BOM 结构倍率**（`qtyBasis` 固定注记），**不是**需求量。
+   * ⚠️ `planVersionId` 必填；`skipNodes`/`takeNodes` 只切 `nodes[]`（`nodesTotal` 是全子树计数，不随页变）。
+   * ⚠️ 200 体内有**多个分态**（`OK`/`NO_LINK`/`NO_BOM`/`AMBIGUOUS`/`QUERY_ERROR` ＋ `scopeDenied`），
+   *   都是**业务分态不是错误** ⇒ 前端分开说，禁合并成一句「无 BOM」。
+   */
+  async getBomStructure(
+    orderId: number,
+    planVersionId: number,
+    skipNodes?: number,
+    takeNodes?: number
+  ): Promise<OrderBomStructureResultDto> {
+    return apsHttp.get<OrderBomStructureResultDto>({
+      url: `/api/order-query/${orderId}/bom-structure`,
+      params: {
+        planVersionId,
+        skipNodes: skipNodes || undefined,
+        takeNodes: takeNodes || undefined
+      },
+      silent: true,
+      // 取不到在面板里就地说明（各状态各有各的说法），不整页跳 /500
       noErrorRedirect: true
     })
   },

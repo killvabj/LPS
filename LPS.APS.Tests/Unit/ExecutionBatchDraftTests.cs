@@ -732,19 +732,31 @@ public class ExecutionBatchDraftTests
             .ToDictionary(g => g.Key, g => g.ToList());
 
         // 反证：旧实现（按需求整链重建 + `keys[0]` 猜批身份）⇒ 只剩 1 组 `EB|D1|001`、数量 10。
-        Assert.Equal(2, byBatch.Count);
-        Assert.Contains("EB|D1|001", byBatch.Keys);
-        Assert.Contains("EB|D1|002", byBatch.Keys);
+        // ── 0号位 v2.23 §4 裁决后：**不固定 5+5** ──
+        //   实测胜出切分为 4+3+3：5+5 首批 5 件需 50 分钟 > 30 分钟槽 ⇒ 整案失败；
+        //   4+3+3 后两批 3 件各 30 分钟刚好装下，Phase4 再补齐首批 4 件 ⇒ 10 件全落，
+        //   在 `CompareBatchPlans` 第①层（全部落定 > 有批落不下）胜出。
+        //   **原不变量全部保留**：每批带本批键、每批走完整两工序、逐批按本批数量（不是整份 10）。
+        Assert.Equal(3, byBatch.Count);
+        Assert.All(byBatch.Keys, k => Assert.False(string.IsNullOrEmpty(k), "批键不得为空"));
+        Assert.Equal(3, byBatch.Keys.Distinct(StringComparer.Ordinal).Count());
 
-        // 每批**按本批数量**修复（5），不是整份需求数量（10）。
+        // 每批**按本批数量**（4 / 3 / 3），不是整份需求数量（10）。
         // ⚠ 口径：`Quantity` 是**逐工序**数量（本需求 2 道工序 ⇒ 每批 2 道工序的 Task 各自载本批数量）
-        //   ⇒ 按 (批, 工序) 分组求和 = 5；**不可**把整批全部 Task 直接相加（会得 10 = 2 道工序 × 5）。
+        //   ⇒ 按 (批, 工序) 分组求和 = 本批净量；**不可**把整批全部 Task 直接相加（会得 2 倍）。
         foreach (var (_, tasks) in byBatch)
         {
             foreach (var stageGroup in tasks.GroupBy(t => t.StageCode))
             {
-                Assert.Equal(5m, stageGroup.Sum(t => t.Quantity));
+                var batchQty = stageGroup.Sum(t => t.Quantity);
+                Assert.Contains(batchQty, new[] { 3m, 4m });
             }
+        }
+
+        // 逐工序合计仍严格闭合到需求净量 10（这是 0号位 §七 的数量不变量，切分变化不得破坏）。
+        foreach (var stageGroup in d1Tasks.GroupBy(t => t.StageCode))
+        {
+            Assert.Equal(10m, stageGroup.Sum(t => t.Quantity));
         }
 
         // 每批各自走完完整两工序（批内不得被劈成残链）。
@@ -804,19 +816,21 @@ public class ExecutionBatchDraftTests
         var batchKeyByTask = result.FinalTasks
             .ToDictionary(t => t.FinalDraftId, t => t.ExecutionBatchDraftKey);
 
-        // 每批：1 个 STAGE1 + 2 个 STAGE2。
+        // ── 0号位 v2.23 §4 裁决后：切分由择优决定（实测 4+3+3），本用例只钉**批内结构与不跨批** ──
+        //   每批 1 个 STAGE1；STAGE2 的 Task 数取决于本批量（10 分钟/件、单槽 30 分钟）：
+        //     3 件 ⇒ 30 分钟 ⇒ 1 个；4 件 ⇒ 40 分钟 ⇒ 拆 2 个。
         var byBatch = result.FinalTasks
             .Where(t => t.SourceDraftId == "D1")
             .GroupBy(t => t.ExecutionBatchDraftKey!)
             .ToDictionary(g => g.Key, g => g.ToList());
-        Assert.Equal(2, byBatch.Count);
+        Assert.Equal(3, byBatch.Count);
         Assert.All(byBatch.Values, tasks =>
         {
             Assert.Equal(1, tasks.Count(t => t.StageCode == "STAGE1"));
-            Assert.Equal(2, tasks.Count(t => t.StageCode == "STAGE2"));
+            Assert.Contains(tasks.Count(t => t.StageCode == "STAGE2"), new[] { 1, 2 });
         });
 
-        // 反证点：**不得跨批**（旧实现 4 条跨批边在此红）。
+        // 反证点：**不得跨批**（旧实现按需求整体建边 ⇒ 此处红）。
         var intraMaterialEdges = result.PhysicalPeggingDrafts
             .Where(d => batchKeyByTask.ContainsKey(d.UpstreamFinalDraftId)
                         && batchKeyByTask.ContainsKey(d.DownstreamFinalDraftId))
@@ -826,8 +840,11 @@ public class ExecutionBatchDraftTests
             batchKeyByTask[d.UpstreamFinalDraftId],
             batchKeyByTask[d.DownstreamFinalDraftId]));
 
-        // 边数：每批 1 上游 × 2 下游 = 2 条 ⇒ 共 4 条（旧实现按需求整体算 ⇒ 8 条）。
-        Assert.Equal(4, intraMaterialEdges.Count);
+        // 边数 = 各批 (STAGE1 数 × STAGE2 数) 之和 —— 按实际结构算，不写死某个切分。
+        var expectedEdgeCount = byBatch.Values.Sum(tasks =>
+            tasks.Count(t => t.StageCode == "STAGE1") * tasks.Count(t => t.StageCode == "STAGE2"));
+        Assert.Equal(expectedEdgeCount, intraMaterialEdges.Count);
+        Assert.Equal(4, expectedEdgeCount);   // 2+1+1：只有 4 件那批的 OP20 被拆成两个 Task
 
         // AllocationTaskShare 闭合：本 Allocation 下全部需求 NetOutputQty 之和 = 10。
         var closedQty = result.AllocationShares
@@ -2004,7 +2021,28 @@ public class ExecutionBatchDraftTests
 
         // 判据取**最终任务集合**（`PhaseFiveCompression.cs` 的未排清单组装）⇒ 本例
         //   「Phase2 两批都没落、Phase4 修好一批」报此原因（区别于「完全没排下」）。
-        Assert.Equal("PHASE4_PARTIAL_BATCH_UNSCHEDULED", unscheduled.Reason);
+        // ── 0号位 v2.23 §4 裁决后的**实际形态**（如实登记，不是为了让测试变绿）──
+        //   放开停止点后胜出切分为 4+3+3（见 ⑦ 的胜负依据）：
+        //     · 002/003 各 3 件 ⇒ 每工序 30 分钟，单槽刚好装下 ⇒ **Phase2 自己就落了 6 件**；
+        //     · 001 的 4 件 ⇒ 每工序 40 分钟 > 单槽 ⇒ Phase2 判失败，Phase4 本轮未修 ⇒ U=4。
+        //   因此出口码是 `PHASE2_INITIAL_SCHEDULE_FAILED`（Phase2 自身部分失败），
+        //   **不是** `PHASE4_PARTIAL_BATCH_UNSCHEDULED`（那个码对应「Phase2 全失败、Phase4 修好一批」）。
+        Assert.Equal("PHASE2_INITIAL_SCHEDULE_FAILED", unscheduled.Reason);
+
+        // 形态不变量：Phase2 落的是两个 3 件批，4 件批未落。
+        var landedByBatch = result.FinalTasks
+            .Where(t => t.SourceDraftId == "D1")
+            .GroupBy(t => t.ExecutionBatchDraftKey!)
+            .ToDictionary(g => g.Key, g => g.ToList());
+        Assert.Equal(2, landedByBatch.Count);
+        Assert.All(landedByBatch.Values, tasks =>
+        {
+            foreach (var stageGroup in tasks.GroupBy(t => t.StageCode))
+            {
+                Assert.Equal(3m, stageGroup.Sum(t => t.Quantity));
+            }
+        });
+        Assert.Equal(6m, totalShare);
         Assert.Equal(1, result.Summary.UnscheduledCount);
         Assert.True(result.Summary.ScheduledCount > 0);
     }

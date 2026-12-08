@@ -456,20 +456,24 @@ const SCOPE_TAG_TYPE: Record<ScopeType, 'primary' | 'success' | 'warning' | 'inf
 .rbac-scopes {
   padding: 16px;
 }
+
 .rbac-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
 }
+
 .rbac-title {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
 }
+
 .rbac-hint {
   margin-bottom: 16px;
 }
+
 .rbac-filters {
   display: flex;
   gap: 12px;
@@ -477,29 +481,35 @@ const SCOPE_TAG_TYPE: Record<ScopeType, 'primary' | 'success' | 'warning' | 'inf
   flex-wrap: wrap;
   align-items: center;
 }
+
 .rbac-counts {
   display: inline-flex;
   gap: 6px;
   flex-wrap: wrap;
   margin-left: auto;
 }
+
 .rbac-edit-meta {
   margin-bottom: 12px;
   font-size: 13px;
   color: var(--el-text-color-regular);
 }
+
 .rbac-edit-meta-hint {
   color: var(--el-text-color-secondary);
 }
+
 .rbac-pagination {
   margin-top: 16px;
   justify-content: flex-end;
 }
+
 .scope-value-option-note {
   margin-left: 8px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+
 .rbac-scope-value-alert {
   margin-bottom: 12px;
 }

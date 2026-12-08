@@ -1,15 +1,15 @@
 /**
  * APS V1 4号位 — Setup 主数据下拉共享 composable
  *
- * 覆盖 Setup 4 页 + 2 个 Dialog 的部门/大工艺/设备/产品下拉。
+ * 覆盖 Setup 4 页 + 2 个 Dialog 的部门/阶段/设备/产品下拉。
  * 数据源全部为后端既有端点（4号位 不改后端）：
  *   - 部门    GET /api/governance/lookups/departments      → DepartmentLookupItem（含 stageCode）
- *   - 大工艺  无独立端点，从部门列表的 stageCode 去重派生
+ *   - 阶段  无独立端点，从部门列表的 stageCode 去重派生
  *   - 设备    GET /api/governance/lookups/resources        → ResourceLookupItem
  *   - 产品    GET /api/governance/lookups/materials?activeOnly=true → MaterialLookupItem
  *
  * Id-口径 v1.1：写输入提交内部主键 Id（productionDepartmentId/resourceId/fromMaterialId/
- * toMaterialId），大工艺/工序传 Code。本 composable 同时提供 Code→Id 解析，
+ * toMaterialId），阶段/工序传 Code。本 composable 同时提供 Code→Id 解析，
  * 使 4 号位 Setup 建单不再依赖 mock 映射。
  *
  * 10-15 4号位 —— 远程搜索（后端 TOP 200 截断的正解）：
@@ -34,9 +34,9 @@ import {
 export interface SetupLookupOption {
   label: string
   value: string
-  /** 内部主键 Id（写输入提交用）；产品/设备/部门有，大工艺无 */
+  /** 内部主键 Id（写输入提交用）；产品/设备/部门有，阶段无 */
   id?: number
-  /** 部门归属大工艺（仅部门选项携带，用于大工艺级联收窄） */
+  /** 部门归属阶段（仅部门选项携带，用于阶段级联收窄） */
   stageCode?: string
 }
 
@@ -58,7 +58,7 @@ export interface SetupMasterData {
   departmentIdByCode: (code: string) => number | undefined
   resourceIdByCode: (code: string) => number | undefined
   materialIdByCode: (code: string) => number | undefined
-  /** 某部门归属的大工艺（部门→大工艺是 1:1，DepartmentLookupItem.stageCode 即真值） */
+  /** 某部门归属的阶段（部门→阶段是 1:1，DepartmentLookupItem.stageCode 即真值） */
   stageOfDepartment: (departmentCode: string) => string | undefined
   /** 设备编码 → 归属部门编码（ResourceLookupItem 只有 productionDepartmentId，需反查） */
   departmentCodeOfResource: (resourceCode: string) => string | undefined
@@ -152,7 +152,7 @@ export function useSetupMasterData(): SetupMasterData {
   const materialIdByCode = (code: string): number | undefined =>
     rawMaterials.value.find((m) => m.code === code)?.masterId
 
-  /** 部门→大工艺 1:1：直接取该部门自身的 stageCode，不依赖被截断的全局 stage 集合 */
+  /** 部门→阶段 1:1：直接取该部门自身的 stageCode，不依赖被截断的全局 stage 集合 */
   const stageOfDepartment = (departmentCode: string): string | undefined =>
     rawDepartments.value.find((d) => d.code === departmentCode)?.stageCode?.trim() || undefined
 

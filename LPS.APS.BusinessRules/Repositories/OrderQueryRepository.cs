@@ -1,3 +1,4 @@
+using LPS.APS.BusinessRules.Services;
 using LPS.APS.Core.Dto;
 using LPS.APS.Engine.Data;
 using System.Data;
@@ -253,10 +254,12 @@ SELECT
             Take = take
         };
 
-        var results = await _connectionManager.QueryAsync<OrderListItemDto>(
+        // 12-03（2号位 Engine 只读池化入口，P02 试点）：纯读语句走池化连接，不再占进程级单连接信号量。
+        // Heavy 入口＝额外过本库重查询闸门（默认 8 槽）；SQL/参数/超时逐字不变。
+        var results = await _connectionManager.QueryPooledHeavyAsync<OrderListItemDto>(
             dataSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
 
-        var total = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+        var total = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
             countSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
 
         var items = results.ToList();
@@ -268,7 +271,7 @@ SELECT
         {
             var ids = string.Join(",", items.Select(i => i.Id));
 
-            var plannedRows = await _connectionManager.QueryAsync<OrderPlannedCompletionRow>(
+            var plannedRows = await _connectionManager.QueryPooledHeavyAsync<OrderPlannedCompletionRow>(
                 @"SELECT t.OrderId, MAX(t.PlannedEndTime) AS PlannedCompletion
                     FROM [Task] t
                     WHERE t.PlanVersionId = @PlanVersionId
@@ -279,7 +282,7 @@ SELECT
                 CommandType.Text, DatabaseId.APS, commandTimeout: 30);
 
             // 与原 TOP 1 ORDER BY ImpactHours DESC 同语义（并列均为无序，未新增 tiebreaker）
-            var reasonRows = await _connectionManager.QueryAsync<OrderReasonRow>(
+            var reasonRows = await _connectionManager.QueryPooledHeavyAsync<OrderReasonRow>(
                 $@"SELECT x.OrderId, x.ReasonCode
                      FROM (SELECT f.OrderId, f.ReasonCode,
                                   ROW_NUMBER() OVER (PARTITION BY f.OrderId ORDER BY f.ImpactHours DESC) AS rn
@@ -295,7 +298,7 @@ SELECT
             var reasonById = reasonRows.ToDictionary(r => r.OrderId, r => r.ReasonCode);
 
             // OR3 丙：行级执行部门集合富化——两段式（当前页订单 Id 批次查，禁逐行子查询）。
-            var deptRows = await _connectionManager.QueryAsync<OrderExecDeptRow>(
+            var deptRows = await _connectionManager.QueryPooledHeavyAsync<OrderExecDeptRow>(
                 @"SELECT t.OrderId, pd.DeptCode
                     FROM [Task] t
                     JOIN ProductionDepartment pd ON pd.Id = t.ProductionDepartmentId
@@ -314,11 +317,11 @@ SELECT
             //   需用日无源——D05-03/11-23 无源登记在案），**不出键**（=未提供），不以他值顶替）。
             // 阶段侧：stageCount=物料生效 RoutingStage 的阶段集去重数（无路由行⇒null=未提供，含 550/3,513 料实证）；
             //   scheduledStageCount=已排 Task 阶段去重；unscheduledStageCount=路由集与已排集差集（无路由⇒null）。
-            var psaBatchPresent = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+            var psaBatchPresent = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
                 "SELECT CASE WHEN EXISTS (SELECT 1 FROM PeggingSupplyAllocation WHERE PlanVersionId = @PlanVersionId) THEN 1 ELSE 0 END",
                 new { PlanVersionId = planVersionId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30) == 1;
             var gapById = psaBatchPresent
-                ? (await _connectionManager.QueryAsync<OrderSupplyGapRow>(
+                ? (await _connectionManager.QueryPooledHeavyAsync<OrderSupplyGapRow>(
                     @"SELECT RootOrderId AS OrderId,
                              SUM(CASE WHEN DemandQty > AllocatedQty THEN 1 ELSE 0 END) AS GapCount,
                              SUM(CASE WHEN DemandQty > AllocatedQty THEN DemandQty - AllocatedQty ELSE 0 END) AS GapQty
@@ -332,7 +335,38 @@ SELECT
                   .ToDictionary(r => r.OrderId)
                 : null;
 
-            var schedStageRows = await _connectionManager.QueryAsync<OrderStagePairRow>(
+            // P02 R1（12-07 4号位件）：**晚到三态**——甲口径：承接行 ETA × 需求节点需用日
+            //   （A34 `BindingRefs[].NeedBy` 按节点键 ORDER_{RootOrderId}_{物料}_{厂Id} 取最早值；12-04 联合裁决节点键，
+            //   2号位 12-05 r14755 投影起新批有值）。ETA=到位源值、**不用 KnownAvailableTime**（后者含 Offset 重算，语义另立，
+            //   0号位 若改判对照列，只换本谓词、键不变）。
+            //   分母：有 ETA 或有用需日的行；两侧皆缺（库存行无到货语义）⇒ 不入分母、不算待定。
+            //   真库预跑（PV 999725）：2 单 0.19~0.23s；200 单页 **0.21~0.25s**、late=0、undet=44——judged≈0 系
+            //   账本边界（A34 无 RAW 层行，12-07《首读回记录》§三.1 交集 0.23%），**非本谓词缺陷**；前端须 late+undet 并读。
+            var lateById = psaBatchPresent
+                ? (await _connectionManager.QueryPooledHeavyAsync<OrderLateRow>(
+                    @"SELECT p.RootOrderId AS OrderId,
+                             SUM(CASE WHEN p.ETA IS NOT NULL THEN 1 ELSE 0 END) AS EtaN,
+                             SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END) AS LateN,
+                             SUM(CASE WHEN (p.ETA IS NOT NULL AND a.NeedBy IS NULL) OR (p.ETA IS NULL AND a.NeedBy IS NOT NULL) THEN 1 ELSE 0 END) AS UndetN
+                      FROM PeggingSupplyAllocation p
+                      LEFT JOIN Factory f ON f.Code = p.DemandFactoryCode
+                      OUTER APPLY (
+                          SELECT MIN(TRY_CAST(JSON_VALUE(j.value, N'$.NeedBy') AS datetime2)) AS NeedBy
+                          FROM APS_DemandStageTimingResult t
+                          CROSS APPLY OPENJSON(t.EvidenceJson, N'$.BindingRefs') j
+                          WHERE t.PlanVersionId = p.PlanVersionId AND t.OrderId = p.RootOrderId
+                            AND t.DemandKey = CONCAT(N'ORDER_', p.RootOrderId, N'_', p.MaterialCode, N'_', f.Id)
+                      ) a
+                      WHERE p.PlanVersionId = @PlanVersionId
+                        AND p.RootOrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                      GROUP BY p.RootOrderId
+                      OPTION (RECOMPILE)",
+                    new { PlanVersionId = planVersionId, Ids = ids },
+                    CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                  .ToDictionary(r => r.OrderId)
+                : null;
+
+            var schedStageRows = await _connectionManager.QueryPooledHeavyAsync<OrderStagePairRow>(
                 @"SELECT t.OrderId, t.StageCode
                     FROM [Task] t
                     WHERE t.PlanVersionId = @PlanVersionId
@@ -345,7 +379,7 @@ SELECT
             var schedStagesById = schedStageRows.GroupBy(r => r.OrderId)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.StageCode!).ToHashSet(StringComparer.Ordinal));
 
-            var routeStageRows = await _connectionManager.QueryAsync<OrderStagePairRow>(
+            var routeStageRows = await _connectionManager.QueryPooledHeavyAsync<OrderStagePairRow>(
                 @"SELECT o.Id AS OrderId, rs.StageCode
                     FROM [Order] o
                     JOIN RoutingStage rs ON rs.MaterialId = o.MaterialId AND rs.IsActive = 1
@@ -374,6 +408,12 @@ SELECT
                 gapById?.TryGetValue(item.Id, out gapRow);
                 item.SupplyGapCount = psaBatchPresent ? (gapRow?.GapCount ?? 0) : (int?)null;
                 item.SupplyGapQty = psaBatchPresent ? (gapRow?.GapQty ?? 0m) : (decimal?)null;
+                // 晚到（12-07 R1 甲口径）：**该订单有承接行才出键**（无行=无供给可判⇒省略，≠0）；
+                // 有行则 late/undet 必出一侧非零或双零（双零=全部两侧皆缺，如纯库存）。
+                LPS.APS.BusinessRules.Repositories.OrderQueryRepository.OrderLateRow? lateRow = null;
+                lateById?.TryGetValue(item.Id, out lateRow);
+                item.SupplyLateCount = lateRow?.LateN;
+                item.SupplyLateUndeterminedCount = lateRow?.UndetN;
                 schedStagesById.TryGetValue(item.Id, out var schedSet);
                 item.ScheduledStageCount = schedSet?.Count ?? 0;
                 routeStagesById.TryGetValue(item.Id, out var routeSet);
@@ -484,14 +524,29 @@ ORDER BY AllocationSequence";
         }
 
         // 3. 查询生产计划（FinalTask）
+        // ⚠12-02（Owner 令）：行内补「大工艺 / 物料 / 工序名 / 执行批 / 人工槽」五组键。
+        //   `[Task]` 无 ResourceCode/ResourceName 列 ⇒ 设备资源走 Resource 左连（原样）；
+        //   人工槽行 ResourceId=NULL（S3c 拆回）+ ManualSlotId ⇒ 资源列须有可显示身份，否则页面只能空。
         var taskSql = @"
 SELECT
     t.Id AS TaskId,
     t.TaskNo,
     t.OperationCode,
     t.OperationSeq,
+    t.OperationName,
+    t.StageCode,
+    sd.StageName,
+    m.MaterialCode,
+    m.MaterialName,
     r.ResourceCode,
     r.ResourceName,
+    t.ManualSlotId,
+    ms.SlotCode AS ManualSlotName,
+    CASE WHEN t.ResourceId IS NOT NULL THEN 'DEVICE'
+         WHEN t.ManualSlotId IS NOT NULL THEN 'MANUAL_SLOT'
+         ELSE 'NONE' END AS ResourceKind,
+    t.StageExecutionBatchDraftKey AS StageExecutionBatchKey,
+    t.StageExecutionBatchQty,
     t.Quantity,
     t.PlannedProcessQty,
     t.PlannedStartTime,
@@ -503,8 +558,11 @@ SELECT
     t.MTS_InstructionNo
 FROM Task t
 LEFT JOIN Resource r ON r.Id = t.ResourceId
+LEFT JOIN Material m ON m.Id = t.MaterialId
+LEFT JOIN ext_MES_StageDict sd ON sd.StageCode = t.StageCode
+LEFT JOIN ManualCapacitySlot ms ON ms.ManualSlotId = t.ManualSlotId
 WHERE t.PlanVersionId = @PlanVersionId AND t.OrderId = @OrderId
-ORDER BY t.OperationSeq";
+ORDER BY t.OperationSeq, t.PlannedStartTime, t.Id";
 
         var taskParams = new { PlanVersionId = planVersionId, OrderId = orderId };
         var tasks = (await _connectionManager.QueryAsync<OrderTaskDto>(
@@ -615,7 +673,7 @@ DROP TABLE #tc;";
             AllowedDomains = allowedDomains
         };
 
-        var result = await _connectionManager.QueryFirstOrDefaultAsync<OrderSummaryDto>(
+        var result = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<OrderSummaryDto>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
 
         return result ?? new OrderSummaryDto { PlanVersionId = planVersionId };
@@ -706,7 +764,7 @@ DROP TABLE #tc;";
             AllowedDomains = allowedDomains
         };
 
-        var rows = (await _connectionManager.QueryAsync<OrderFacetRow>(
+        var rows = (await _connectionManager.QueryPooledHeavyAsync<OrderFacetRow>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
         static List<OrderFacetItemDto> Pick(List<OrderFacetRow> all, string dim) =>
@@ -773,7 +831,7 @@ DROP TABLE #tc;";
         var hasFactories = allowedFactories is { Count: > 0 };
         var hasDomains = allowedDomains is { Count: > 0 };
 
-        var header = await _connectionManager.QueryFirstOrDefaultAsync<KpiPlanVersionRow>(
+        var header = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<KpiPlanVersionRow>(
             "SELECT TOP 1 Id, DomainKey, Status FROM PlanVersion WHERE Id = @Pv",
             new { Pv = planVersionId }, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
         if (header is null || header.Id == 0)
@@ -839,7 +897,7 @@ GROUP BY GROUPING SETS ((o.OrderType), (" + partExpr + @"), (" + partExpr + @", 
 ORDER BY IsGrandTotal DESC, IsMT DESC, " + partExpr + @", o.OrderType
 DROP TABLE #tc;";
 
-        var raw = (await _connectionManager.QueryAsync<KpiRow>(
+        var raw = (await _connectionManager.QueryPooledHeavyAsync<KpiRow>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
         return new DeliveryKpiResultDto
@@ -1476,21 +1534,182 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
             foreach (var m in mr) if (m.MaterialCode is not null) names[m.MaterialCode] = m;
         }
 
-        const string sep = " -> ";
-        var nodes = rows.Select(r => new LPS.APS.Core.Dto.OrderBomNodeDto
+        // P02/P03 联合裁决 §七职责⑤（12-04）：需求厂解析需主档 code→Id（工厂主档小表；缺则该节点不造关联键，不猜）。
+        //   与 [Order].FactoryId / PSA.DemandFactoryCode 同一 Factory 主档（**12-05 实测：CN=2、BJ=3、TJ=6**——
+    //   本行原注"BJ=2"系笔误已改），保证拼键与 2号位 A34 `DemandKey` 后缀同构（如 ORDER_…_3＝BJ）。
+        var factoryIdByCode = new Dictionary<string, int>(StringComparer.Ordinal);
+        try
         {
-            Path = r.Path ?? string.Empty,
-            ParentPath = ParentPathOf(r.Path, sep),
-            ParentMaterialCode = r.ParentMaterialCode,
-            MaterialCode = r.ChildMaterialCode ?? string.Empty,
-            MaterialName = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm) ? nm.MaterialName : null,
-            Uom = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm2) ? nm2.Uom : null,
-            Level = r.Level ?? 0,
-            Quantity = r.Quantity ?? 0m,
-            ChildProcRefCode = r.ChildProcRefCode,
-            ChildRequiredStageCode = r.ChildRequiredStageCode,
-            ChildRequiredFactory = r.ChildRequiredFactory
-        }).ToList();
+            foreach (var f in await _connectionManager.QueryAsync<FactoryCodeRow>(
+                "SELECT Code, Id FROM Factory", new { }, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
+                if (!string.IsNullOrWhiteSpace(f.Code)) factoryIdByCode[f.Code!] = f.Id;
+        }
+        catch (Exception) { /* 主档查询失败：降级为"无 Id"→MergedDemandKey 全 null，不阻断结构树 */ }
+
+        // ── 2026-12-07（R1，4号位件）：**承接侧需求厂**加载——合并需求键的厂位以 PSA 为准 ──
+        //   裁决 §二 节点键=(RootOrderId, MaterialCode, DemandFactoryCode)；结构边值=账面归属厂（另一事实，
+        //   07:872），12-07 实测 6 单 9 行两者不一致（边 BJ／承接 CN·TJ）⇒ 键厂位改用承接侧，
+        //   归属链仅在承接不可观测时兜底（basis 如实标注）。PV+RootOrderId 单订单查询实测 ≈0.16s；
+        //   查询失败＝降级为纯归属链（不阻断结构树）。
+        var handoverByMat = new Dictionary<string, (string? Fac, int Nf)>(StringComparer.Ordinal);
+        // R2（12-07 4号位件）：同一段顺带取**承接来源仓码集合**（节点级 supplyWarehouseCodes[]；
+        //   仓名与承接表/追溯页同一字典 ext_MES_ProcessCode_View 解析，未命中不入列）。
+        var warehousesByMat = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        try
+        {
+            var hr = (await _connectionManager.QueryPooledHeavyAsync<HandoverFacRow>(
+                @"SELECT g.MaterialCode, g.Fac, g.Nf, w.Whs
+                  FROM (SELECT MaterialCode, MIN(DemandFactoryCode) AS Fac, COUNT(DISTINCT DemandFactoryCode) AS Nf
+                        FROM PeggingSupplyAllocation
+                        WHERE PlanVersionId = @Pv AND RootOrderId = @Or
+                          AND DemandFactoryCode IS NOT NULL AND DemandFactoryCode <> ''
+                        GROUP BY MaterialCode) g
+                  LEFT JOIN (SELECT MaterialCode, STRING_AGG(WH, N',') AS Whs
+                             FROM (SELECT DISTINCT MaterialCode, SupplyWarehouseCode AS WH
+                                   FROM PeggingSupplyAllocation
+                                   WHERE PlanVersionId = @Pv AND RootOrderId = @Or
+                                     AND SupplyWarehouseCode IS NOT NULL AND SupplyWarehouseCode <> '') d
+                             GROUP BY MaterialCode) w ON w.MaterialCode = g.MaterialCode
+                  OPTION (RECOMPILE)",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
+            foreach (var h in hr)
+            {
+                if (string.IsNullOrWhiteSpace(h.MaterialCode)) continue;
+                handoverByMat[h.MaterialCode!] = (h.Fac, h.Nf);
+                if (!string.IsNullOrWhiteSpace(h.Whs))
+                    warehousesByMat[h.MaterialCode!] = h.Whs!.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(x => x.Trim()).Where(x => x.Length > 0).Distinct()
+                        .OrderBy(x => x, StringComparer.Ordinal).ToList();
+            }
+        }
+        catch (Exception) { /* 降级：承接侧不可观测＝行为回退归属链；仓集合为空数组 */ }
+
+        // ── 2026-12-05（联合裁决 §七职责②）：层②父边必要量——A34 `EvidenceJson.BindingRefs` 回填 ──
+        //   查询失败 ⇒ 不回填（ParentEdgeBasis 全 null＝"未回填"），不阻断结构树；禁以结构倍率/净量补位（裁决 §五）。
+        Dictionary<string, List<A34BindingRefMapper.BindingRef>>? a34RefsByDemandKey = null;
+        Dictionary<string, int>? a34RowsByDemandKey = null;
+        HashSet<string>? a34InvalidJsonKeys = null;
+        try
+        {
+            var a34Rows = (await _connectionManager.QueryAsync<A34EvidenceRow>(
+                @"SELECT DemandKey, EvidenceJson FROM APS_DemandStageTimingResult
+                  WHERE PlanVersionId = @Pv AND OrderId = @Or AND DemandKey IS NOT NULL AND DemandKey <> ''",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+            a34RefsByDemandKey = new Dictionary<string, List<A34BindingRefMapper.BindingRef>>(StringComparer.Ordinal);
+            a34RowsByDemandKey = new Dictionary<string, int>(StringComparer.Ordinal);
+            a34InvalidJsonKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var ar in a34Rows)
+            {
+                var dk = ar.DemandKey!;
+                a34RowsByDemandKey[dk] = a34RowsByDemandKey.TryGetValue(dk, out var n) ? n + 1 : 1;
+                var (refs, invalidJson) = A34BindingRefMapper.ParseEvidence(ar.EvidenceJson);
+                if (invalidJson) a34InvalidJsonKeys.Add(dk);
+                if (!a34RefsByDemandKey.TryGetValue(dk, out var bucket))
+                    a34RefsByDemandKey[dk] = bucket = new List<A34BindingRefMapper.BindingRef>(2);
+                if (refs.Count > 0) bucket.AddRange(refs);
+            }
+        }
+        catch (Exception)
+        {
+            a34RefsByDemandKey = null; a34RowsByDemandKey = null; a34InvalidJsonKeys = null; // 降级＝未回填
+        }
+
+        const string sep = " -> ";
+        // 祖先有效厂链（分页内 rows 已按 Level,Path 升序，父先于子 ⇒ 顺序回填即得最近可解析祖先）。
+        var effFactoryByPath = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var nodes = new List<LPS.APS.Core.Dto.OrderBomNodeDto>(rows.Count);
+        foreach (var r in rows)
+        {
+            var path = r.Path ?? string.Empty;
+            var parentPath = ParentPathOf(r.Path, sep);
+            // 最近一个"已解析且非 UNKNOWN"的祖先有效厂（裁决：继承父件已解析厂，非直接跳根订单厂）。
+            string? ancestorCode = null;
+            var walk = parentPath;
+            while (walk is not null)
+            {
+                if (effFactoryByPath.TryGetValue(walk, out var a) && !string.IsNullOrWhiteSpace(a)) { ancestorCode = a; break; }
+                walk = ParentPathOf(walk, sep);
+            }
+            var res = BomDemandKeyResolver.Resolve(r.ChildRequiredFactory, ancestorCode, header.FactoryCode, factoryIdByCode);
+            // UNKNOWN_EDGE_VALUE 态：res.Code 仍为祖先/订单的有效值（可被子节点继承），但原始码回显 EdgeRaw。
+            //   继承链**保持归属侧语义**（哪造的链传哪造的厂）；键厂位由下方承接侧覆盖决定（两事各归各）。
+            effFactoryByPath[path] = res.Basis == BomDemandKeyResolver.BasisNone ? null : res.Code;
+            // 12-07 R1：键厂位＝承接侧优先（PSA 唯一需求厂→HANDOVER_PSA；多厂→HANDOVER_MULTI+null 键；
+            //   无行/查无→保留归属链）。DTO 的 demandFactoryCode/Id/basis 报**最终值**（页面按 basis 标注口径）。
+            string? hoFac = null; var hoNf = 0;
+            if (r.ChildMaterialCode is not null && handoverByMat.TryGetValue(r.ChildMaterialCode, out var h)) { hoFac = h.Fac; hoNf = h.Nf; }
+            var fin = hoNf == 0 ? res : BomDemandKeyResolver.ApplyHandoverPriority(res, hoFac, hoNf, factoryIdByCode);
+
+            var mergedKey = BomDemandKeyResolver.BuildMergedDemandKey(orderId, r.ChildMaterialCode, fin.Id);
+            // 层②父边必要量回填（裁决 §七职责②）：A34 行按 DemandKey＝mergedKey 归组 → 父件码+BOMNO 匹配 → 唯一才给；
+            // 未回填（查询降级）时 Basis=null，页面按"未提供"——≠0、≠无需求。
+            decimal? parentEdgeQty = null;
+            string? parentEdgeLpd = null;
+            string? parentEdgeBasis = null;
+            if (a34RowsByDemandKey is not null && mergedKey is not null)
+            {
+                if (!a34RowsByDemandKey.TryGetValue(mergedKey, out var a34RowCount) || a34RowCount == 0)
+                    parentEdgeBasis = A34BindingRefMapper.BasisA34NoRow;
+                else if (a34RefsByDemandKey!.TryGetValue(mergedKey, out var a34Refs) && a34Refs.Count > 0)
+                {
+                    var pe = A34BindingRefMapper.Resolve(a34Refs, r.ParentMaterialCode, b.ResolvedBomNo);
+                    parentEdgeQty = pe.Qty;
+                    parentEdgeLpd = pe.ConsumerLpd;
+                    parentEdgeBasis = pe.Basis;
+                }
+                else
+                    parentEdgeBasis = a34InvalidJsonKeys!.Contains(mergedKey)
+                        ? A34BindingRefMapper.BasisInvalidJson : A34BindingRefMapper.BasisNoMatch;
+            }
+
+            nodes.Add(new LPS.APS.Core.Dto.OrderBomNodeDto
+            {
+                Path = path,
+                ParentPath = parentPath,
+                ParentMaterialCode = r.ParentMaterialCode,
+                MaterialCode = r.ChildMaterialCode ?? string.Empty,
+                MaterialName = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm) ? nm.MaterialName : null,
+                Uom = r.ChildMaterialCode is not null && names.TryGetValue(r.ChildMaterialCode, out var nm2) ? nm2.Uom : null,
+                Level = r.Level ?? 0,
+                Quantity = r.Quantity ?? 0m,
+                ChildProcRefCode = r.ChildProcRefCode,
+                ChildRequiredStageCode = r.ChildRequiredStageCode,
+                ChildRequiredFactory = r.ChildRequiredFactory,
+                NodeKey = BomDemandKeyResolver.BuildNodeKey(b.BatchNo, b.RequestDetailId, path),
+                SupplyWarehouseCodes = r.ChildMaterialCode is not null
+                    && warehousesByMat.TryGetValue(r.ChildMaterialCode, out var whs) ? whs : new List<string>(),
+                DemandFactoryCode = fin.Code,
+                DemandFactoryId = fin.Id,
+                DemandFactoryBasis = fin.Basis,
+                DemandFactoryEdgeRaw = fin.EdgeRawCode,
+                MergedDemandKey = mergedKey,
+                ParentEdgeDemandQty = parentEdgeQty,
+                ParentEdgeConsumerLpd = parentEdgeLpd,
+                ParentEdgeBasis = parentEdgeBasis
+            });
+        }
+
+        // R2（12-07 4号位件）：承接仓码→仓名，一次批量解析（与订单承接表/追溯页同一字典 ext_MES_ProcessCode_View、
+        //   同一口径：码空或字典未命中=null/不入列；**不从订单仓/物料仓推断**）。
+        var allWhCodes = nodes.SelectMany(n => n.SupplyWarehouseCodes).Distinct().ToList();
+        if (allWhCodes.Count > 0)
+        {
+            // 与订单承接表（GetOrderDetailAsync 内 WarehouseCodeNameRow 块）、追溯页同一字典/同一解析：
+            // ext_MES_ProcessCode_View.processname、GROUP BY processcode MIN——**不新建第二份口径**、不做推断。
+            var whRows = (await _connectionManager.QueryPooledAsync<WarehouseCodeNameRow>(
+                @"SELECT processcode AS Code, MIN(processname) AS Name
+                  FROM ext_MES_ProcessCode_View
+                  WHERE processcode IN @Codes
+                  GROUP BY processcode",
+                new { Codes = allWhCodes }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+            var whByName = whRows.Where(r => !string.IsNullOrEmpty(r.Code))
+                                 .ToDictionary(r => r.Code!, r => r.Name ?? string.Empty);
+            foreach (var n in nodes)
+                foreach (var c in n.SupplyWarehouseCodes)
+                    if (whByName.TryGetValue(c, out var wn) && !string.IsNullOrWhiteSpace(wn)
+                        && !n.SupplyWarehouseNames.Contains(wn))
+                        n.SupplyWarehouseNames.Add(wn);
+        }
 
         var effSkip2 = Math.Max(0, skipNodes);
         return new LPS.APS.Core.Dto.OrderBomStructureResultDto
@@ -1758,6 +1977,15 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public decimal GapQty { get; set; }
     }
 
+    /// <summary>晚到三态聚合行（12-07 R1 甲口径；EtaN 供注释级核对，不进响应）。</summary>
+    private sealed class OrderLateRow
+    {
+        public long OrderId { get; set; }
+        public int EtaN { get; set; }
+        public int LateN { get; set; }
+        public int UndetN { get; set; }
+    }
+
     private sealed class OrderStagePairRow
     {
         public long OrderId { get; set; }
@@ -1797,6 +2025,29 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public string? ChildProcRefCode { get; set; }
         public string? ChildRequiredStageCode { get; set; }
         public string? ChildRequiredFactory { get; set; }
+    }
+
+    /// <summary>承接侧需求厂行（12-07 R1：物料 → PSA 需求厂唯一值＋去重数；R2：＋承接仓码集合）。</summary>
+    private sealed class HandoverFacRow
+    {
+        public string? MaterialCode { get; set; }
+        public string? Fac { get; set; }
+        public int Nf { get; set; }
+        public string? Whs { get; set; }
+    }
+
+    /// <summary>Factory 主档行（需求厂 code→Id，拼合并需求关联键用；与订单/PSA 同一主档）。</summary>
+    private sealed class FactoryCodeRow
+    {
+        public string? Code { get; set; }
+        public int Id { get; set; }
+    }
+
+    /// <summary>A34 证据行（层②：DemandKey 组键＋EvidenceJson 原文，JSON 解析交 A34BindingRefMapper）。</summary>
+    private sealed class A34EvidenceRow
+    {
+        public string? DemandKey { get; set; }
+        public string? EvidenceJson { get; set; }
     }
 
     private sealed class BomMaterialRow

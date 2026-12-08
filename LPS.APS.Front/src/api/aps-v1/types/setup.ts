@@ -2,8 +2,8 @@
  * APS V1 4号位 — Setup 换型规则 DTO
  *
  * @see frontNew/docs/APS_V1_Setup换型规则与有限产能优化_冻结文档修改指导_v1.2_20260916.md
- *  - §五 第一优先 EXACT 输入字段（部门+大工艺+当前工序+设备+前产品+后产品）
- *  - §四 DEFAULT 输入字段（生产部门+大工艺+当前工序+设备）
+ *  - §五 第一优先 EXACT 输入字段（部门+阶段+当前工序+设备+前产品+后产品）
+ *  - §四 DEFAULT 输入字段（生产部门+阶段+当前工序+设备）
  *  - §五 第三优先 0 分钟兜底统计
  *  - §九 建议最小规则数据结构（EXACT / DEFAULT）
  *  - §十 规则唯一性和冲突
@@ -27,7 +27,7 @@
  *
  * 09-20 lps 代码同步核实（SetupRuleDtos.cs 权威契约源）——Id-口径终定（v1.1）：
  *  - 写输入（ExactInput/DefaultInput）：部门/设备/物料一律传内部主键 Id
- *    （productionDepartmentId / resourceId / fromMaterialId / toMaterialId），大工艺/工序传 Code
+ *    （productionDepartmentId / resourceId / fromMaterialId / toMaterialId），阶段/工序传 Code
  *  - 读模型（SetupRuleDto）双返回：Id + Code 同回（departmentCode/resourceCode/fromMaterialCode/
  *    toMaterialCode 可空回带），前端展示用 Code、编辑回填用 Id，零映射负担
  *  - 字段名核实：FromMaterialId/ToMaterialId（camelCase fromMaterialId/toMaterialId）与前端一致 ✅
@@ -181,7 +181,7 @@ export interface SetupRuleDto {
 /**
  * EXACT 规则创建/更新输入（Id-口径 v1.1，对齐后端 SetupRuleExactInput）
  *
- * ⚠️ 写路径一律传内部主键 Id（部门/设备/物料），大工艺/工序传 Code：
+ * ⚠️ 写路径一律传内部主键 Id（部门/设备/物料），阶段/工序传 Code：
  *  - 后端模型绑定按字段名精确匹配，传 *Code 会被静默丢弃 → Id 为 0 → 422 数据红线
  *  - Code→Id 映射来源：编辑态取 SetupRuleDto 双返回的 Id；新建态需主数据端点（P0 缺口，已提请 3号位）
  *
@@ -214,7 +214,7 @@ export interface SetupRuleExactInput {
 /**
  * DEFAULT 规则创建/更新输入（Id-口径 v1.1，对齐后端 SetupRuleDefaultInput）
  *
- * ⚠️ 写路径传 Id（部门/设备），大工艺/工序传 Code；
+ * ⚠️ 写路径传 Id（部门/设备），阶段/工序传 Code；
  * ⚠️ 后端 [JsonExtensionData] 拦截：请求体出现任何含 "material" 的键 → 422
  *   （DEFAULT 严禁携带产品字段，与 EXACT 互斥）——前端 payload 不得含 fromMaterial/toMaterial 任何键。
  *
@@ -245,9 +245,9 @@ export interface SetupRuleDefaultInput {
  *
  * ⚠️ 后端**只认 Id 与工序码**：
  *   - 此前前端发 departmentCode / stageCode / resourceCode 三个参数，后端绑不上 ⇒ 一律 null
- *     ⇒ 部门/大工艺/设备三个筛选当时完全静默失效（10-27 dev 实测：发 Code 返回全量 38 行，
+ *     ⇒ 部门/阶段/设备三个筛选当时完全静默失效（10-27 dev 实测：发 Code 返回全量 38 行，
  *        发 Id 返回 0 行）。
- *   - 大工艺（stageCode）后端**没有**对应筛参，它只是输出行上的展示维度，不是下钻级。
+ *   - 阶段（stageCode）后端**没有**对应筛参，它只是输出行上的展示维度，不是下钻级。
  *     后端的四级下钻是 部门 → 工序 → 设备 → 产品。
  */
 export interface SetupUncoveredQuery {
@@ -290,7 +290,7 @@ export interface SetupUncoveredStatDto {
   departmentId: number
   /** 生产部门编码 */
   departmentCode: string
-  /** 大工艺阶段码（可空：Task.StageCode 未透传的行） */
+  /** 阶段码（可空：Task.StageCode 未透传的行） */
   stageCode?: string | null
   /** 工序编码 */
   operationCode: string
@@ -341,7 +341,7 @@ export interface SetupUncoveredStatsPage {
   pageSize: number
   /** 涉及部门数（后端 KPI；前端当前不展示，仅保留字段） */
   departmentCount: number
-  /** 涉及大工艺数（后端 KPI；前端当前不展示，仅保留字段） */
+  /** 涉及阶段数（后端 KPI；前端当前不展示，仅保留字段） */
   stageCount: number
 }
 

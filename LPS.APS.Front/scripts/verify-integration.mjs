@@ -651,7 +651,7 @@ async function verifyDemandProtectionRelease(adminToken, viewerToken) {
  *
  * Id-口径终定（v1.1，权威契约源 lps/LPS.APS.Core/DTOs/Setup/SetupRuleDtos.cs）：
  *  - 写输入（exact/default）提交 Id：productionDepartmentId/resourceId/fromMaterialId/toMaterialId（int > 0）
- *    大工艺/工序传 Code（stageCode/operationCode）；传 Code 字段名会被模型绑定静默丢弃 → Id=0 → 422
+ *    阶段/工序传 Code（stageCode/operationCode）；传 Code 字段名会被模型绑定静默丢弃 → Id=0 → 422
  *  - 读模型 SetupRuleDto 双返回 Id+Code（Code 经 MasterDataCodeCache 回带，可空）
  *  - #11 版本列表 Status = 治理六态原文；写非 DRAFT 版本 → 400（GetVersionForWriteAsync）
  *  - DEFAULT 载荷含 "material" 键 → 422（[JsonExtensionData] 拦截，§7.1 互斥红线）
@@ -727,7 +727,7 @@ async function verifySetup(adminToken) {
 
   const draftVersionId = draftVersion.id
 
-  // H.1 POST EXACT 完整 7 元组（Id-口径 v1.1：部门/设备/物料传 Id，大工艺/工序传 Code）
+  // H.1 POST EXACT 完整 7 元组（Id-口径 v1.1：部门/设备/物料传 Id，阶段/工序传 Code）
   const exactBody = {
     ruleSetVersionId: draftVersionId,
     productionDepartmentId: TEST_DEPT_ID,

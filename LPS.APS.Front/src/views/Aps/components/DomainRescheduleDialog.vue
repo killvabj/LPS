@@ -156,17 +156,20 @@ function onSubmit(): void {
 <style scoped>
 .field-hint {
   margin-left: 10px;
-  color: var(--el-text-color-secondary);
   font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
+
 .no-margin {
   margin-left: 0;
 }
+
 .d-alert {
   margin-top: 12px;
 }
+
 .err-list {
-  margin: 0;
   padding-left: 18px;
+  margin: 0;
 }
 </style>

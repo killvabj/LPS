@@ -554,7 +554,7 @@ export const explanationApi = {
         ? []
         : await explanationApi.listFactsUpTo(
             planVersionId,
-            scope.scopedTotal != null ? scope.scopedTotal : summary.totalCount ?? 0,
+            scope.scopedTotal != null ? scope.scopedTotal : (summary.totalCount ?? 0),
             undefined,
             occurred,
             scope.orderId ?? null
@@ -632,8 +632,9 @@ export const explanationApi = {
     orderId: number | null = null
   ): Promise<ScheduleExplanationFact[]> {
     if (APS_USE_MOCK) {
-      const all = mockExplanation(planVersionId).scheduleExplanationFacts
-        .filter((f) => (orderId == null ? true : f.orderId === orderId))
+      const all = mockExplanation(planVersionId).scheduleExplanationFacts.filter((f) =>
+        orderId == null ? true : f.orderId === orderId
+      )
       return all.slice(skip, skip + take)
     }
     // 发生时间区间（5号位 2026-11-21 复函 H1 已落码 r14345；口径 = 落库 `CreatedAt`，两端都含）

@@ -42,7 +42,7 @@ public class CrossMaterialPeggingDraftTests
                 D("B", 2, 2, 60m, 2),
                 D("D", 3, 3, 50m, 3)
             },
-            new[] { L("A", "B", 200m), L("B", "D", 180m) },
+            new[] { L("A", "B", 60m), L("B", "D", 50m) },
             "FORWARD");
 
         var result = await _solver.SolveAsync(request);
@@ -92,7 +92,7 @@ public class CrossMaterialPeggingDraftTests
                 D("B", 2, 2, 60m, 2),
                 D("D", 3, 3, 50m, 3)
             },
-            new[] { L("A", "B", 200m), L("B", "D", 180m) },
+            new[] { L("A", "B", 60m), L("B", "D", 50m) },
             "FORWARD");
 
         var result = await _solver.SolveAsync(request);
@@ -110,14 +110,16 @@ public class CrossMaterialPeggingDraftTests
         Assert.Equal(60m, bToA.Quantity);
         Assert.Equal(50m, dToB.Quantity);
 
-        // 而 MaterialRequirementLink.RequiredQty 是「完整 Child Demand 数量」（§十九-1.2），两者必须不同
-        Assert.Equal(200m, request.MaterialRequirementLinks
+        // v2.19：RequiredQty 就是该生产来源的**合法承接份额**（旧「子件完整需求」口径已废止）；
+        // 跨物料边数量必须与它一致，而不是取理论总需求。
+        Assert.Equal(60m, request.MaterialRequirementLinks
             .Single(l => l.ConsumerLogicalDemandKey == "A" && l.ProducerLogicalDemandKey == "B").RequiredQty);
-        Assert.Equal(180m, request.MaterialRequirementLinks
+        Assert.Equal(50m, request.MaterialRequirementLinks
             .Single(l => l.ConsumerLogicalDemandKey == "B" && l.ProducerLogicalDemandKey == "D").RequiredQty);
-
-        Assert.NotEqual(200m, bToA.Quantity);
-        Assert.NotEqual(180m, dToB.Quantity);
+        Assert.Equal(bToA.Quantity, request.MaterialRequirementLinks
+            .Single(l => l.ConsumerLogicalDemandKey == "A" && l.ProducerLogicalDemandKey == "B").RequiredQty);
+        Assert.Equal(dToB.Quantity, request.MaterialRequirementLinks
+            .Single(l => l.ConsumerLogicalDemandKey == "B" && l.ProducerLogicalDemandKey == "D").RequiredQty);
     }
 
     [Fact]

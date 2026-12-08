@@ -1,0 +1,112 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="803ed720-f840-47a7-b365-9ad198ee5335" name="C02525@CN1000-7050D4HV 2026-12-04 12:10:54" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T12:10:54.2549810+08:00" queuing="2026-12-04T12:10:54.2549814+08:00" start="2026-12-04T12:10:53.5135837+08:00" finish="2026-12-04T12:10:54.2653739+08:00" />
+  <TestSettings name="default" id="0db47d7c-02e6-4b2b-a33b-f749571029b2">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_12_10_54" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="d28163b4-9b68-4e36-b71c-00c3dc6375ee" testId="3b476ba9-c224-77de-fb74-64be74b41705" testName="T5 需求成熟度：门槛通过前提下命中值集即保护（2026-11-06 补加的成熟度触发）" computerName="CN1000-7050D4HV" duration="00:00:00.0002517" startTime="2026-12-04T12:10:54.2272932+08:00" endTime="2026-12-04T12:10:54.2272933+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d28163b4-9b68-4e36-b71c-00c3dc6375ee" />
+    <UnitTestResult executionId="d7664a87-36db-41d3-8e0c-8822469a8dd5" testId="587ef15d-781c-ad42-1908-8b04525d2da2" testName="T2 已延期：门槛通过前提下 FIRST_DELAY / REPEATED_DELAY 均命中，ON_TIME 不命中" computerName="CN1000-7050D4HV" duration="00:00:00.0001707" startTime="2026-12-04T12:10:54.2107952+08:00" endTime="2026-12-04T12:10:54.2107953+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d7664a87-36db-41d3-8e0c-8822469a8dd5" />
+    <UnitTestResult executionId="2b0cb4e5-1b65-4185-b0a2-a0c86eab0ba8" testId="d5b51d27-6df5-ea16-f21a-7bdca34313de" testName="未配置任何触发 ⇒ 全部 UNPROTECTED，且不留缺口噪声" computerName="CN1000-7050D4HV" duration="00:00:00.0013955" startTime="2026-12-04T12:10:54.2098517+08:00" endTime="2026-12-04T12:10:54.2098517+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2b0cb4e5-1b65-4185-b0a2-a0c86eab0ba8" />
+    <UnitTestResult executionId="34f52700-2feb-474e-8b45-b74e0a08210a" testId="c1c85075-0bba-7734-7205-48b7dea315dc" testName="T4 必须前置门槛（2026-12-02 模型）：订单类型 ∈ ProtectedOrderTypes 是保护的必要条件；单独订单类型命中不保护，需其余 OR 触发构成保护" computerName="CN1000-7050D4HV" duration="00:00:00.0004374" startTime="2026-12-04T12:10:54.2100024+08:00" endTime="2026-12-04T12:10:54.2100025+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="34f52700-2feb-474e-8b45-b74e0a08210a" />
+    <UnitTestResult executionId="d2da532f-a132-4465-81ac-8826cbf7ce9c" testId="e2f9c8a9-4d4f-b609-04cf-8c42fbe5e723" testName="多触发合成（2026-12-02 模型）：门槛通过前提下一任一其余 OR 触发命中即 PROTECTED，不加权、不设第二套优先级" computerName="CN1000-7050D4HV" duration="00:00:00.0069260" startTime="2026-12-04T12:10:54.2079964+08:00" endTime="2026-12-04T12:10:54.2080076+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d2da532f-a132-4465-81ac-8826cbf7ce9c" />
+    <UnitTestResult executionId="af4e61bf-9851-450d-a856-0d28abea8bec" testId="966d21f1-9ecd-940a-ed8f-de8575931fe5" testName="DNF 触发组非空 ⇒ 显式抛错，不静默回退旧布尔簇" computerName="CN1000-7050D4HV" duration="00:00:00.0071793" startTime="2026-12-04T12:10:54.2270197+08:00" endTime="2026-12-04T12:10:54.2270197+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="af4e61bf-9851-450d-a856-0d28abea8bec" />
+    <UnitTestResult executionId="8081af5f-9207-49e1-917c-8b7eac4b9444" testId="aafd71b3-d9b4-bd3f-7f84-8834be2941e7" testName="T1 缺 CustomerDueDate ⇒ 不保护＋留痕（不得静默当已保护）" computerName="CN1000-7050D4HV" duration="00:00:00.0003802" startTime="2026-12-04T12:10:54.2272315+08:00" endTime="2026-12-04T12:10:54.2272316+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8081af5f-9207-49e1-917c-8b7eac4b9444" />
+    <UnitTestResult executionId="935691d7-5fd4-4953-9d1f-4daa90532893" testId="e0685bcd-7f30-ece7-cd45-f474edb88278" testName="T1 基准时点取 DataCutoffTime：同一需求换基准时点，结论必须翻转" computerName="CN1000-7050D4HV" duration="00:00:00.0001774" startTime="2026-12-04T12:10:54.2102150+08:00" endTime="2026-12-04T12:10:54.2102151+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="935691d7-5fd4-4953-9d1f-4daa90532893" />
+    <UnitTestResult executionId="1761e591-8383-4e07-9cac-23fd3f091f3a" testId="43899366-9abe-e230-3037-0303397a58a3" testName="Lock 子块为空（快照缺块）⇒ 不保护，不抛错" computerName="CN1000-7050D4HV" duration="00:00:00.0001211" startTime="2026-12-04T12:10:54.2272562+08:00" endTime="2026-12-04T12:10:54.2272562+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1761e591-8383-4e07-9cac-23fd3f091f3a" />
+    <UnitTestResult executionId="1f46c6dd-dc10-4d8c-8eab-ba4588f8c21d" testId="8f9c6596-f16c-bfca-3401-ca027d0c3613" testName="IsConfigured：只有真能被评价的配置才算「已配置」（供 §3.4 零命中诊断使用）" computerName="CN1000-7050D4HV" duration="00:00:00.0001992" startTime="2026-12-04T12:10:54.2096577+08:00" endTime="2026-12-04T12:10:54.2096578+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1f46c6dd-dc10-4d8c-8eab-ba4588f8c21d" />
+    <UnitTestResult executionId="94003531-dd0a-4d7c-a435-3a94895a50a9" testId="81be931a-3dbe-8ac5-6d70-4b27a801d86a" testName="T3 客户等级：门槛通过前提下 VIP 命中，GENERAL 不命中，大小写不同不命中（精确等值）" computerName="CN1000-7050D4HV" duration="00:00:00.0001702" startTime="2026-12-04T12:10:54.2105901+08:00" endTime="2026-12-04T12:10:54.2105902+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="94003531-dd0a-4d7c-a435-3a94895a50a9" />
+    <UnitTestResult executionId="8052bbab-c23f-4ed4-b5ff-55800d498288" testId="f987ac30-34b6-3ed5-c85d-e19d6643354d" testName="T1 剩余交期阈值：30h &gt; 24h ⇒ 不命中" computerName="CN1000-7050D4HV" duration="00:00:00.0001428" startTime="2026-12-04T12:10:54.2103876+08:00" endTime="2026-12-04T12:10:54.2103877+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8052bbab-c23f-4ed4-b5ff-55800d498288" />
+    <UnitTestResult executionId="361313d6-a694-4273-ad76-bdbd301e6b1d" testId="464a6f93-fbd6-a113-ba2f-3d9ab279dc17" testName="非 SALES_ORDER：即使延期/VIP/成熟度/24h 全命中，也不保护（0号位 11-30 §4 强制闸）" computerName="CN1000-7050D4HV" duration="00:00:00.0002477" startTime="2026-12-04T12:10:54.2272742+08:00" endTime="2026-12-04T12:10:54.2272742+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="361313d6-a694-4273-ad76-bdbd301e6b1d" />
+    <UnitTestResult executionId="99f209d8-255a-41e7-8af8-2a25bffb5c0a" testId="110e4321-196f-3f1c-0dce-f1516294a8c4" testName="T1 剩余交期阈值：18h ≤ 24h ⇒ 命中" computerName="CN1000-7050D4HV" duration="00:00:00.0002629" startTime="2026-12-04T12:10:54.2098369+08:00" endTime="2026-12-04T12:10:54.2098369+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="99f209d8-255a-41e7-8af8-2a25bffb5c0a" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="T2 已延期：门槛通过前提下 FIRST_DELAY / REPEATED_DELAY 均命中，ON_TIME 不命中" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="587ef15d-781c-ad42-1908-8b04525d2da2">
+      <Execution id="d7664a87-36db-41d3-8e0c-8822469a8dd5" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T2_延迟状态触发" />
+    </UnitTest>
+    <UnitTest name="T3 客户等级：门槛通过前提下 VIP 命中，GENERAL 不命中，大小写不同不命中（精确等值）" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="81be931a-3dbe-8ac5-6d70-4b27a801d86a">
+      <Execution id="94003531-dd0a-4d7c-a435-3a94895a50a9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T3_客户等级触发_精确等值" />
+    </UnitTest>
+    <UnitTest name="T1 剩余交期阈值：30h &gt; 24h ⇒ 不命中" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f987ac30-34b6-3ed5-c85d-e19d6643354d">
+      <Execution id="8052bbab-c23f-4ed4-b5ff-55800d498288" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T1_剩余交期超过阈值_不命中" />
+    </UnitTest>
+    <UnitTest name="未配置任何触发 ⇒ 全部 UNPROTECTED，且不留缺口噪声" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d5b51d27-6df5-ea16-f21a-7bdca34313de">
+      <Execution id="2b0cb4e5-1b65-4185-b0a2-a0c86eab0ba8" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="未配置触发_全未保护" />
+    </UnitTest>
+    <UnitTest name="T1 基准时点取 DataCutoffTime：同一需求换基准时点，结论必须翻转" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e0685bcd-7f30-ece7-cd45-f474edb88278">
+      <Execution id="935691d7-5fd4-4953-9d1f-4daa90532893" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T1_基准时点不同_结论翻转" />
+    </UnitTest>
+    <UnitTest name="Lock 子块为空（快照缺块）⇒ 不保护，不抛错" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="43899366-9abe-e230-3037-0303397a58a3">
+      <Execution id="1761e591-8383-4e07-9cac-23fd3f091f3a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="Lock块为空_不保护" />
+    </UnitTest>
+    <UnitTest name="T5 需求成熟度：门槛通过前提下命中值集即保护（2026-11-06 补加的成熟度触发）" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3b476ba9-c224-77de-fb74-64be74b41705">
+      <Execution id="d28163b4-9b68-4e36-b71c-00c3dc6375ee" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T5_成熟度触发" />
+    </UnitTest>
+    <UnitTest name="T1 缺 CustomerDueDate ⇒ 不保护＋留痕（不得静默当已保护）" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="aafd71b3-d9b4-bd3f-7f84-8834be2941e7">
+      <Execution id="8081af5f-9207-49e1-917c-8b7eac4b9444" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T1_缺交期_不保护但留痕" />
+    </UnitTest>
+    <UnitTest name="T4 必须前置门槛（2026-12-02 模型）：订单类型 ∈ ProtectedOrderTypes 是保护的必要条件；单独订单类型命中不保护，需其余 OR 触发构成保护" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c1c85075-0bba-7734-7205-48b7dea315dc">
+      <Execution id="34f52700-2feb-474e-8b45-b74e0a08210a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T4_订单类型_必须前置门槛" />
+    </UnitTest>
+    <UnitTest name="IsConfigured：只有真能被评价的配置才算「已配置」（供 §3.4 零命中诊断使用）" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="8f9c6596-f16c-bfca-3401-ca027d0c3613">
+      <Execution id="1f46c6dd-dc10-4d8c-8eab-ba4588f8c21d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="IsConfigured_判据" />
+    </UnitTest>
+    <UnitTest name="T1 剩余交期阈值：18h ≤ 24h ⇒ 命中" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="110e4321-196f-3f1c-0dce-f1516294a8c4">
+      <Execution id="99f209d8-255a-41e7-8af8-2a25bffb5c0a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="T1_剩余交期不足阈值_命中" />
+    </UnitTest>
+    <UnitTest name="多触发合成（2026-12-02 模型）：门槛通过前提下一任一其余 OR 触发命中即 PROTECTED，不加权、不设第二套优先级" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e2f9c8a9-4d4f-b609-04cf-8c42fbe5e723">
+      <Execution id="d2da532f-a132-4465-81ac-8826cbf7ce9c" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="多触发合成_门槛通过后任一OR触发命中即保护" />
+    </UnitTest>
+    <UnitTest name="DNF 触发组非空 ⇒ 显式抛错，不静默回退旧布尔簇" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="966d21f1-9ecd-940a-ed8f-de8575931fe5">
+      <Execution id="af4e61bf-9851-450d-a856-0d28abea8bec" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="DNF触发组_显式抛错" />
+    </UnitTest>
+    <UnitTest name="非 SALES_ORDER：即使延期/VIP/成熟度/24h 全命中，也不保护（0号位 11-30 §4 强制闸）" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="464a6f93-fbd6-a113-ba2f-3d9ab279dc17">
+      <Execution id="361313d6-a694-4273-ad76-bdbd301e6b1d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.DemandProtectionTriggerEvaluatorTests" name="非销售订单_触发全命中也不保护" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="3b476ba9-c224-77de-fb74-64be74b41705" executionId="d28163b4-9b68-4e36-b71c-00c3dc6375ee" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="587ef15d-781c-ad42-1908-8b04525d2da2" executionId="d7664a87-36db-41d3-8e0c-8822469a8dd5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d5b51d27-6df5-ea16-f21a-7bdca34313de" executionId="2b0cb4e5-1b65-4185-b0a2-a0c86eab0ba8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c1c85075-0bba-7734-7205-48b7dea315dc" executionId="34f52700-2feb-474e-8b45-b74e0a08210a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e2f9c8a9-4d4f-b609-04cf-8c42fbe5e723" executionId="d2da532f-a132-4465-81ac-8826cbf7ce9c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="966d21f1-9ecd-940a-ed8f-de8575931fe5" executionId="af4e61bf-9851-450d-a856-0d28abea8bec" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="aafd71b3-d9b4-bd3f-7f84-8834be2941e7" executionId="8081af5f-9207-49e1-917c-8b7eac4b9444" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e0685bcd-7f30-ece7-cd45-f474edb88278" executionId="935691d7-5fd4-4953-9d1f-4daa90532893" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="43899366-9abe-e230-3037-0303397a58a3" executionId="1761e591-8383-4e07-9cac-23fd3f091f3a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8f9c6596-f16c-bfca-3401-ca027d0c3613" executionId="1f46c6dd-dc10-4d8c-8eab-ba4588f8c21d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="81be931a-3dbe-8ac5-6d70-4b27a801d86a" executionId="94003531-dd0a-4d7c-a435-3a94895a50a9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f987ac30-34b6-3ed5-c85d-e19d6643354d" executionId="8052bbab-c23f-4ed4-b5ff-55800d498288" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="464a6f93-fbd6-a113-ba2f-3d9ab279dc17" executionId="361313d6-a694-4273-ad76-bdbd301e6b1d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="110e4321-196f-3f1c-0dce-f1516294a8c4" executionId="99f209d8-255a-41e7-8af8-2a25bffb5c0a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="14" executed="14" passed="14" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.35]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

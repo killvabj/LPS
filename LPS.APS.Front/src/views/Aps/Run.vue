@@ -1075,8 +1075,8 @@ async function handleRecoverFailedRun(row: {
   font-size: 12px;
   font-weight: 400;
   color: #94a3b8;
-  cursor: default;
   white-space: nowrap;
+  cursor: default;
 }
 
 .hero-title {
@@ -1314,6 +1314,7 @@ async function handleRecoverFailedRun(row: {
     margin-top: 6px;
     font-size: 12px;
     color: #7f1d1d;
+
     /* 失败原因里带一长串 Domain 编码（FAMILY_CYL,FAMILY_FRL,...）⇒ 不换行会横向溢出、
        被列边界裁掉，用户读不到「到底是哪几个域失败」⇒ 强制按字符断行 */
     word-break: break-word;

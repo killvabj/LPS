@@ -305,4 +305,122 @@ public class DemandStageTimingProjectorTests
         row.OrderId.Should().BeNull();
         row.RepWorksetId.Should().BeNull();
     }
+
+    // ── ⑩ 三桶互斥：TimingOnlyQty 按**真实未排量**扣减（0号位 2026-12-02 v1.2 §3.1）──────
+    //    0号位 给了三条最小反例；原实现「无 Task 且有时间段 ⇒ 整条净量记成 TimingOnly」
+    //    会把「1号位 已报未排」的量再记一次计时（PV999692 实测 155 行、Σ35,141 重复）。
+    private static IReadOnlyDictionary<string, decimal> U(params (string Key, decimal Qty)[] items)
+        => items.ToDictionary(x => x.Key, x => x.Qty, StringComparer.Ordinal);
+
+    [Fact]
+    public void 反例1_净量100且未排100_不产TIMING_ONLY行()
+    {
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain,
+            new[] { Demand("K1", netQty: 100m) },
+            new[] { Fact("K1", T0) },
+            demandKeysWithTask: new HashSet<string>(StringComparer.Ordinal),
+            unscheduledQtyByDemandKey: U(("K1", 100m)));
+
+        r.Rows.Should().BeEmpty("TIMING_ONLY 合同要求正量；写整量即『把未排改成已计时』，写 0 撞 CK_ADSTR_Quantity");
+        r.TimingOnlyZeroQtyDemands.Should().Be(1, "不产行必须可数，不能静默丢");
+    }
+
+    [Fact]
+    public void 反例2_净量100且未排40_计时只记60_未排40另行承载()
+    {
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain,
+            new[] { Demand("K1", netQty: 100m) },
+            new[] { Fact("K1", T0) },
+            demandKeysWithTask: new HashSet<string>(StringComparer.Ordinal),
+            unscheduledQtyByDemandKey: U(("K1", 40m)));
+
+        var row = r.Rows.Single();
+        row.ResultType.Should().Be(DemandStageTimingResultType.TimingOnly);
+        row.TimingOnlyQty.Should().Be(60m, "净量 100 − 1号位 未排 40 = 本表时间账覆盖的份额");
+        row.DemandNetQty.Should().Be(100m);
+    }
+
+    [Fact]
+    public void 反例3_净量100且未排0_计时记满100()
+    {
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain,
+            new[] { Demand("K1", netQty: 100m) },
+            new[] { Fact("K1", T0) },
+            demandKeysWithTask: new HashSet<string>(StringComparer.Ordinal),
+            unscheduledQtyByDemandKey: null);
+
+        r.Rows.Single().TimingOnlyQty.Should().Be(100m, "1号位 未报未排 ⇒ 整个净量只存在于时间账");
+    }
+
+    [Fact]
+    public void 有真实Task时_未排名不参与且仅计时量恒为0()
+    {
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain,
+            new[] { Demand("K1", netQty: 100m) },
+            new[] { Fact("K1", T0) },
+            demandKeysWithTask: new HashSet<string>(StringComparer.Ordinal) { "K1" },
+            unscheduledQtyByDemandKey: U(("K1", 40m)));
+
+        var row = r.Rows.Single();
+        row.ResultType.Should().Be(DemandStageTimingResultType.TaskWithTiming);
+        row.TimingOnlyQty.Should().Be(0m, "TASK_WITH_TIMING 的 TimingOnlyQty 必须是 0");
+    }
+
+    // ── ⑪ S-008 互斥数量守恒（0号位 2026-12-03 v1.5 §2.5 第三）───────────────
+    //    三类承接同场：有 Task（份额在 ATS）／仅计时（只在本表时间账）／无段无时间（只在 SEF 未排）。
+    //    每个需求必须满足：TimingOnlyQty(A34) + 已排份额(ATS) + 未排(SEF) = 净量，且三个桶互斥不重叠。
+    [Fact]
+    public void 三类承接同场_每个需求Timing加已排加未排等于净量()
+    {
+        var demands = new[]
+        {
+            Demand("K_TASK", netQty: 100m),      // ① 有 Task：净量全由 ATS 份额承载
+            Demand("K_TIMING", netQty: 100m),    // ② 仅计时：净量 60 走时间账，40 由 1号位 报未排
+            Demand("K_UNSCH", netQty: 100m),     // ③ 无时间事实且无 Task：整单未排，A34 不产行
+        };
+        var facts = new[] { Fact("K_TASK", T0), Fact("K_TIMING", T0) };
+
+        var r = DemandStageTimingProjector.Project(
+            Pv, Run, Domain,
+            demands,
+            facts,
+            demandKeysWithTask: new HashSet<string>(StringComparer.Ordinal) { "K_TASK" },
+            unscheduledQtyByDemandKey: U(("K_TIMING", 40m), ("K_UNSCH", 100m)));
+
+        r.Rows.Should().HaveCount(2, "无时间事实的需求不产 A34 行（绝不能塞 0 时间行冒充已算）");
+        r.Rows.Should().NotContain(x => x.LogicalDemandKey == "K_UNSCH");
+
+        var timingByKey = r.Rows.ToDictionary(x => x.LogicalDemandKey, x => x.TimingOnlyQty, StringComparer.Ordinal);
+        timingByKey["K_TASK"].Should().Be(0m, "份额已由 ATS 承载");
+        timingByKey["K_TIMING"].Should().Be(60m, "净量 100 − 未排 40");
+
+        // 其余两个桶由各自载体承载（此处按各载体合同直接构造，不是我方再算一遍）
+        var scheduledByKey = new Dictionary<string, decimal>(StringComparer.Ordinal)
+        {
+            ["K_TASK"] = 100m,   // ATS 份额
+            ["K_TIMING"] = 0m,   // 无 Task ⇒ 无份额
+            ["K_UNSCH"] = 0m,
+        };
+        var unscheduledByKey = new Dictionary<string, decimal>(StringComparer.Ordinal)
+        {
+            ["K_TASK"] = 0m,
+            ["K_TIMING"] = 40m,
+            ["K_UNSCH"] = 100m,
+        };
+
+        foreach (var d in demands)
+        {
+            var key = d.LogicalDemandKey;
+            var timing = timingByKey.TryGetValue(key, out var t) ? t : 0m;
+            var closure = timing + scheduledByKey[key] + unscheduledByKey[key];
+            closure.Should().Be(d.NetOutputQty, $"S-008 互斥守恒：{key} 三桶之和必须等于净量，不得有量落在两处或凭空消失");
+            (timing > 0m && scheduledByKey[key] > 0m).Should().BeFalse($"{key}：同一量不得既计时又占份额");
+            (timing > 0m && unscheduledByKey[key] > 0m && timing + unscheduledByKey[key] > d.NetOutputQty)
+                .Should().BeFalse($"{key}：计时与未排不得叠加超过净量");
+        }
+    }
 }

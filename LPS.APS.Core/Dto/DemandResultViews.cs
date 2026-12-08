@@ -37,11 +37,14 @@ public sealed class DemandStageTimingResultView
     public DateTime CreatedAt { get; init; }
 
     /// <summary>
-    /// 该行的时间**能否当承诺/供给可用时间用**。
-    /// 只有 <c>CompletionTimeCertain == true</c> 才算数；<c>false</c> 与 <c>null</c> 一律不可当承诺
-    /// （<c>null</c> ＝ 1号位 未标注的旧载荷，按现状处理，**不得**由读侧擅自升级）。
+    /// 该行的完成时间**是否可信**（<c>CompletionTimeCertain == true</c>）。
+    /// <para><b>⚠ 可信 ≠ 承诺</b>（0号位 2026-12-03 v1.5 §2.5 第四）：本属性只表达「这个时间由真实事实推出、
+    /// 不是缺 LT／缺 WORK 窗的估值」，**不得**据此把需求转成 COMMITTED 或对客户承诺交期；
+    /// 承诺状态只由 `PeggingSupplyAllocation.CommitmentStatus` 承载，两者不同源、不互推。</para>
+    /// <c>false</c>（缺 LT／缺合法 WORK 窗）与 <c>null</c>（1号位 未标注的旧载荷）一律不可信；
+    /// <c>null</c> 按现状处理，**不得**由读侧擅自升降级。
     /// </summary>
-    public bool IsUsableAsCommitment => CompletionTimeCertain == true;
+    public bool IsTimeTrusted => CompletionTimeCertain == true;
 }
 
 /// <summary>A35 读侧视图：<c>dbo.APS_DemandScheduleTechnicalIssue</c> 的查询返回行。</summary>

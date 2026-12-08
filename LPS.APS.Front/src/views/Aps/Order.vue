@@ -2,6 +2,68 @@
 /**
  * APS V1 4号位 — 订单/需求计划（页面 2）
  *
+ * 2026-12-03：**计划版本可见性门**（依据 5号位 2026-12-03《P02 只读池化入口已上线，请复验四发并发…
+ *   预期 13.6 降至 4.2～4.5…》§五，PV 可见性门 r14678）：
+ *   - 后端对**非 ACTIVE/ARCHIVED** 的计划版本，P02 四端点（列表 / summary / delivery-kpi / facets）
+ *     返 **409 + 原因**（如「计划版本正在生成（BUILDING），暂不可查看」），**不再返回半截数据**。
+ *   - ⇒ 页面上新增 `versionBlockedNotice`：**照后端 message 原文**说明「这一版当前读不了」，
+ *     **不做成「加载失败」**、不弹错误 toast、**不自动重试**（重试只是把同一版再拒一次）。
+ *   - ⚠️ 原来按状态说的「FAILED/Computing/BUILDING ⇒ 订单都显示成未排产」**已经不成立**
+ *     （后端显式拒读，页面读不到订单）⇒ 可见性门生效时让位给新提示。
+ *   - 新增「候选版本（CANDIDATE）算完待确认」状态提示（该状态此前无任何页内说明）。
+ *   - ⚠️ 后端**只盖 P02 四端点**：`/{id}` 详情、`/{id}/tree`、`/pool`、BOM 结构、Stage 表**未加门**。
+ *
+ * 2026-12-02：**订单详情「生产任务」表按 5号位 回执补列与改口径**（依据 5号位 2026-12-02
+ *   《致4号位——订单详情 tasks 补十二键回执_大工艺物料工序名执行批人工槽_资源列空之根因是人工槽无身份_
+ *   关键路径与锁定是 false 而非空值》，后端 r14648/r14649；dev 已重建到位，实测订单 14772064 / PV 999692）：
+ *   - **「资源」列改按 `resourceKind` 渲染**（§3.1）：`DEVICE` → 设备名（回落设备码）；
+ *     `MANUAL_SLOT` → 「人工槽」＋槽码；`NONE` → 「未提供」。
+ *     ⚠️ 定因：人工槽行 `Task.ResourceId IS NULL`（本 PV 56 行里 **20 行**）此前**没有任何身份键可显示**
+ *     ⇒ 资源格必然空白；这不是缺数据，是此前 DTO 未投影槽身份。
+ *   - **新增三列**：「阶段」（`stageName` 优先，回落冻结字典 `stageLabelOf`）、**「物料」**（任务侧）、
+ *     **「执行批数量」**（`stageExecutionBatchQty`＝**整批**数量，与本行「净产出 / 计划加工」是两个数）。
+ *   - **「工序」列改「名在前、码在后」**（`operationName`）：⚠️ 该字段为空 = O34 三元唯一未命中（不是「没算」）
+ *     ⇒ 显「工序名未提供」，**不拿工序码冒充工序名**。
+ *   - **「关键路径」`false` 显「否」**（§3.2）：⚠️ 后端是 **`false` 不是空值**（`WhenWritingNull` 只吞 null）
+ *     ⇒ 原先的空白/「—」会被读成「没算」，实际语义是「**已判定、不在关键链**」。
+ *   - **「锁定」`false` 显「未启用」**（§3.3）：⚠️ 写侧恒 `false`（人工保护/锁定能力在 V1.1）
+ *     ⇒ 「未锁定」会被读成「已判定未锁」，故改「未启用」。
+ *   - ⚠️ 本轮**只改读面渲染**，不改任何契约字段、不动 `order`/`pegging` 两段。
+ *
+ * 2026-12-02：**六项局部改**（依据 用户 2026-12-02 指令「/aps/order 页面中修改」第 1～6 条）：
+ *   ① **交货日期手选日期修好**（真缺陷，非改需求）：
+ *      Element Plus 的 `DatePicker` 在用户点选/手输时发的是 **`update:modelValue`**，
+ *      `change` 事件**只在面板关闭时补发一次**，且带的是 `props.modelValue`；
+ *      本页原写法是**单向** `:model-value="dueFrom"`（没接 `update:model-value`）
+ *      ⇒ 父组件永远收不到新值 ⇒ **自己选的日期存不住**，框里的字会被弹回快捷区间的值。
+ *      （2026-12-02 headless 实测：手输 `2026-12-31`，6 秒后框里又变回 `2026-11-02`，
+ *        快捷区间的 chip 仍是「近期订单」，列表没重查。）
+ *      ⇒ 两个日期框改 **`v-model`**（接住 `update:modelValue`），`@change` 继续负责触发重查。
+ *      ⚠️ 手填与快捷区间**互斥**的老口径不变（`dueSource`）：手填一端 ⇒ 撤掉快捷区间留下的另一端。
+ *   ② **列「数量＋单位」→「数量(单位)」**：格内也写成 `数量(单位)`（标题与内容同一写法）。
+ *   ③ **列「展开与P03」→「操作」**：只剩「详情 / 独立详情」两个入口。
+ *   ④ **行展开整块撤除**（含左侧展开箭头那一列）：
+ *      行展开面板与 P03 独立详情是**同一组件 `OrderTreePanel`、同一端点、同一 PV**，
+ *      只差宽度与检索框 ⇒ 属重复入口 ⇒ 撤掉行展开与箭头列，`OrderTreePanel` 本页不再引用。
+ *      ⚠️ 稿 §4 P02 默认列原文里的「展开与P03」那一项**待 0号位 更新**（稿归 0号位，我方不代改）。
+ *   ⑤ **「Stage/未排概要」列改口语化「工艺阶段/未排概要」**：
+ *      `Stage` 是内部英文词，工厂用户看不懂 ⇒ 改用冻结文档 07 §1.6 的正式中文词「**工艺阶段**」
+ *      （Stage＝BOM↔Routing 对接的**大工艺阶段**，与「工序 Operation」是两个层级，**不可混用**）。
+ *      格内文案：「共 N 道工艺｜已排 N」/「未排 N」/「工艺阶段未提供（物料无路由主数据）」。
+ *      ⚠️ 5号位 11-29 R2 的硬约束是**缺键不出 0**（null＝未知 ≠ 0＝事实为零），**不是那句具体措辞**
+ *      ⇒ 两态纪律不变（37 单「已排 1」与「无路由」并存的实证仍成立）。
+ *      同口径的「有未排 Stage」问题徽标一并改「有未排工艺阶段」。
+ *   ⑥ **详情抽屉「Pegging 供应承接」表：物料列提到「来源类型」前面**（先看是哪件料，再看它从哪来）。
+ *
+ * 2026-12-02：**撤除「交期三均值」提示块**（依据 用户 2026-12-02 指令「/aps/order 订单页去掉
+ *   交期三均值这块儿。现在也没有值，放在这儿没啥用。先去掉。」）：
+ *   - 撤的是 **KPI 区下方那条 `ElAlert` 说明**（标题「交期三均值（平均客户期望交期 / 平均 APS 排产交期 /
+ *     平均延期天数）：口径待 0号位 确认…」）——它**从来只显一句「口径待确认」，一个数字都没有**（A7 口径未定）。
+ *   - ⚠️ **后端契约不动**：`DeliveryKpiResultDto.avgCustomerExpectDays / avgApsLeadDays / avgDelayDays`
+ *     三个键仍保留在 `types/order.ts`（后端已落码，0号位 口径未裁前不消费；
+ *     若将来口径定了要重上，按新口径另开一块，**不恢复这条「待确认」提示**）。
+ *   - ⚠️ 与稿 §4 P02「既有交期均值放同一 KPI 区的次级展开」那条**不再对应**（稿归 0号位，我方不代改）。
+ *
  * 2026-11-30：**「返回上一个 P02 筛选位置」在 keep-alive 重新激活路径上补还原**（稿 §P03）
  *   （依据：《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P03「返回上一个 P02 筛选位置」）：
  *   - **问题**：本页被 keep-alive 缓存（路由无 `noCache`）⇒ 从 P03 回来走的是 `onActivated`，
@@ -179,7 +241,8 @@
  *     PI/SO 分区卡、FG/WIP 分区卡、FG/WIP×SO/PI 交叉行点一下都能**按同一批行精确回筛**（`filterByKpi`）。
  *   - **A6** 列表新增「FG/WIP」列（行级 `materialType`，缺键=未提供，禁品番前缀推断）。
  *   - **A7** 交期三均值字段已到（`avgCustomerExpectDays/avgApsLeadDays/avgDelayDays`），但**候选口径待 0号位 确认**
- *     （公式＋存量离群是否剔除）⇒ 确认前**只显示一句「口径待确认」，不显任何数字**。
+ *     （公式＋存量离群是否剔除）⇒ 确认前**只显示一句「口径待确认」，不显任何数字**
+ *     （⚠️ **该提示块已于 2026-12-02 整块撤除**，见本文件头 2026-12-02 条 ⇒ 三均值在本页**不再占位**）。
  *   - **A8** 可配置目标 `targetPercent` 仍键缺（待 3号位 合同核对）⇒ 目标达成率照旧整块不渲染。
  *
  * 2026-11-23：「产品族」筛选下拉按**当前版本真实族**收窄（后端 `GET /api/order-query/facets`）：
@@ -378,6 +441,8 @@
  *   · **P02 行展开 ＋ P03 订单独立详情**（＝ `OrderTreePanel.vue` 同一组件）身份头的「订单状态」一格撤除。
  *   · ⚠️ 撤除的是**展示**：后端 DTO 字段（`OrderListItemDto.status` / `.priority`、
  *     `OrderTreeDto.status`）与后端词表**一律保留**（P09 订单池仍用 `ORDER_STATUS_LABELS`）。
+ * 2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步；
+ *   ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
  */
 
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -407,7 +472,7 @@ import {
   supplyTypeLabel
 } from '@/api/aps-v1/codeLabels'
 import OrderAdvanceDialog from './components/OrderAdvanceDialog.vue'
-import OrderTreePanel from './components/OrderTreePanel.vue'
+// 2026-12-02：行展开整块撤除 ⇒ 本页不再用 OrderTreePanel（它仍活在 P03 独立详情页里）
 import OrderColumnSettings from './components/OrderColumnSettings.vue'
 import {
   defaultOrderColumnPref,
@@ -431,8 +496,10 @@ import {
   reasonLabelOf,
   type DomainKey,
   type OrderDelayStatus,
-  type OrderRiskLevel
+  type OrderRiskLevel,
+  type OrderTaskDto
 } from '@/api/aps-v1/types'
+import { stageLabelOf } from '@/api/aps-v1/types/stage'
 
 import {
   ElAlert,
@@ -472,6 +539,8 @@ const {
   versionsLoading,
   planVersionId,
   facets,
+  /** 计划版本可见性门：后端 409 + 原因原文（null ＝ 当前版本可读） */
+  versionBlocked,
   /** 已下发给后端的筛选条件（点 KPI 卡回筛写进来的两维也从这儿读） */
   query: appliedQuery
 } = storeToRefs(orderStore)
@@ -721,10 +790,12 @@ const RISK_FILTER_OPTIONS = [
 //   清除单维走 `applyFilter({ <键>: undefined })`（键值 undefined ⇒ 该维不再下发）。
 
 /** 订单类型候选的**静态回落值**：后端 `Order.OrderType` 两值（中文名取自 `codeLabels`，不各造一份） */
-const ORDER_TYPE_FILTER_OPTIONS_FALLBACK = (['SALES_ORDER', 'PRODUCTION_INSTRUCTION'] as const).map((v) => ({
-  value: v,
-  label: ORDER_TYPE_LABELS[v]
-}))
+const ORDER_TYPE_FILTER_OPTIONS_FALLBACK = (['SALES_ORDER', 'PRODUCTION_INSTRUCTION'] as const).map(
+  (v) => ({
+    value: v,
+    label: ORDER_TYPE_LABELS[v]
+  })
+)
 
 /**
  * 订单类型下拉候选 = **facets 给的当前范围内真实存在的类型**
@@ -757,15 +828,15 @@ function rememberWarehouseCategories(cats: Array<string | null | undefined>): vo
   const add = cats.filter((c): c is string => !!c && !seenWarehouseCategories.value.includes(c))
   if (add.length) seenWarehouseCategories.value = [...seenWarehouseCategories.value, ...add]
 }
-watch(
-  list,
-  (rows) => rememberWarehouseCategories(rows.map((r) => r.warehouseCategory)),
-  { immediate: true }
-)
+watch(list, (rows) => rememberWarehouseCategories(rows.map((r) => r.warehouseCategory)), {
+  immediate: true
+})
 watch(deliveryKpi, (kpi) => {
   const rows = kpi?.rows ?? []
   rememberWarehouseCategories(
-    rows.filter((r) => r.orderType == null && r.warehouseCategory != null).map((r) => r.warehouseCategory)
+    rows
+      .filter((r) => r.orderType == null && r.warehouseCategory != null)
+      .map((r) => r.warehouseCategory)
   )
 })
 
@@ -1218,14 +1289,37 @@ const currentVersionLabel = computed(() => {
 })
 
 /**
+ * **计划版本可见性门**的页内提示（2026-12-03）
+ *
+ * 依据 5号位 2026-12-03《P02 只读池化入口已上线…》§五（PV 可见性门 r14678）：
+ *   P02 四端点对**非 ACTIVE/ARCHIVED** 的计划版本返 **409 + 原因**，
+ *   「计划版本正在生成（BUILDING），暂不可查看」这类**后端原话**直接摆出来。
+ *
+ * ⚠️ 刻意**不做**成「加载失败」：这不是查询出错，是**这一版当前读不了**
+ *   ⇒ 不弹错误 toast、页面不整块变红、**不自动重试**（重试只会把同一版再拒一次）。
+ * ⚠️ 措辞用后端 message **原文**（不二次翻译，避免与后端口径打架），只补一句「换一版看」。
+ */
+const versionBlockedNotice = computed<{ type: 'warning'; text: string } | null>(() => {
+  const msg = versionBlocked.value
+  if (!msg) return null
+  return { type: 'warning', text: `${msg}（请换一个计划版本查看）` }
+})
+
+/**
  * 版本状态的大白话提示（2026-11-12）
  *
  * 工厂用户看到一版「全是未排产」的订单时，第一反应是「系统坏了」。
  * 其实多数情况是**这一版还没发令 / 算失败 / 已被顶替**——把状态翻译成人话即可。
+ *
+ * ⚠️ 2026-12-03：后端加了**计划版本可见性门**（r14678）后，FAILED/Computing/BUILDING/CANDIDATE
+ *   这几类版本**读不到数据**（后端返 409，不是「读到一批未排产订单」）⇒
+ *   下面按状态说的「都显示成未排产」已经不成立 ⇒ **让位给 `versionBlockedNotice`**（照后端原因说）。
  */
 const versionNotice = computed<{ type: 'error' | 'warning' | 'info'; text: string } | null>(() => {
   const v = orderStore.currentVersion
   if (!v) return null
+  // 已被可见性门挡住 ⇒ 下面按状态的话术不成立（版本已被后端显式拒读）
+  if (versionBlocked.value) return null
   switch (v.status) {
     case 'FAILED':
       return {
@@ -1241,6 +1335,11 @@ const versionNotice = computed<{ type: 'error' | 'warning' | 'info'; text: strin
       }
     case 'ARCHIVED':
       return { type: 'info', text: '这一版已经被更新的版本顶替，看到的是当时的排产结果。' }
+    case 'CANDIDATE':
+      return {
+        type: 'info',
+        text: '这一版算完待确认，还没有生效为正式版本，确认后才会成为当前生效版本。'
+      }
     default:
       return null
   }
@@ -1590,11 +1689,6 @@ const visibleColumns = computed(() => resolveOrderColumns(columnPref.value))
 // 登录信息是异步落的（进页时 `userInfo` 可能还没到）⇒ 用户码到了要重取一次偏好
 watch(columnPrefUser, () => loadColumnPref())
 
-/** 末列「展开与P03」的「展开」：展开本行工作区（行展开 = 稿 P02 的订单原页展开工作区） */
-function toggleRowExpand(row: OrderListItemDto): void {
-  tableRef.value?.toggleRowExpansion(row)
-}
-
 function openAdvanceDialog(): void {
   if (selectedOrders.value.length === 0) {
     ElMessage.warning('请先在列表中勾选要提前的订单')
@@ -1668,6 +1762,59 @@ const emptyText = computed(() => {
 const detailOrder = computed(() => currentDetail.value?.order ?? null)
 const detailPegging = computed(() => currentDetail.value?.pegging ?? [])
 const detailTasks = computed(() => currentDetail.value?.tasks ?? [])
+
+/* ===== 生产任务行的四段文案（2026-12-02；5号位 2026-12-02《订单详情 tasks 补十二键回执》） ===== */
+
+/**
+ * 「资源」列（回执 §3.1「渲染建议」）
+ *
+ *  - `DEVICE` → 设备名（回落设备码）——实测设备行两键都有值；
+ *  - `MANUAL_SLOT` → **人工槽**＋槽码（如 `外观检查_SLOT_03`）——这类行**没有设备**
+ *    （`Task.ResourceId IS NULL`），此前资源格必然空白（实测 56 行里 20 行）；
+ *  - `NONE` → 「未提供」。
+ *
+ * ⚠️ `resourceKind` 缺键（r14649 之前的 dev 重建）⇒ 回落旧口径「设备名 ?? 设备码 ?? 未提供」。
+ */
+function taskResourceText(row: OrderTaskDto): string {
+  if (row.resourceKind === 'MANUAL_SLOT') {
+    const slot = (row.manualSlotName ?? '').trim()
+    return slot ? `人工槽 ${slot}` : '人工槽（槽码未提供）'
+  }
+  if (row.resourceKind === 'NONE') return '未提供'
+  return (row.resourceName ?? '').trim() || (row.resourceCode ?? '').trim() || '未提供'
+}
+
+/**
+ * 「工序」列（回执 §二 `operationName`）
+ *
+ * ⚠️ `operationName` 为空 = **O34 三元唯一未命中**（不是「没算」）
+ *   ⇒ 显「工序名未提供」，**不拿工序码冒充工序名**（工序码另显在括号里）。
+ */
+function taskOperationName(row: OrderTaskDto): string {
+  return (row.operationName ?? '').trim() || '工序名未提供'
+}
+
+/**
+ * 「阶段」列（回执 §二 `stageCode` / `stageName`）
+ *
+ * 优先后端直给的 `stageName`，回落**全站唯一**冻结字典 `stageLabelOf`（未收录码原样透出），
+ * 两者皆无 ⇒ 「未提供」。
+ */
+function taskStageText(row: OrderTaskDto): string {
+  return (row.stageName ?? '').trim() || stageLabelOf(row.stageCode) || '未提供'
+}
+
+/**
+ * 「物料」列（回执 §二 `materialCode` / `materialName`）
+ *
+ * ⚠️ 这是**任务侧物料**；未命中即键缺 ⇒ 「未提供」，**禁**拿订单侧物料顶替。
+ */
+function taskMaterialText(row: OrderTaskDto): string {
+  const name = (row.materialName ?? '').trim()
+  const code = (row.materialCode ?? '').trim()
+  if (name && code) return `${name}（${code}）`
+  return name || code || '未提供'
+}
 
 /**
  * 供给侧仓库解析（2026-11-20；D1）。
@@ -1917,6 +2064,15 @@ onActivated(() => {
     />
 
     <!-- ===== 版本状态大白话提示（失败 / 计算中 / 未发令 / 已被顶替）===== -->
+    <!-- 2026-12-03：计划版本可见性门（后端 r14678）的提示排在状态提示之前 ——
+         两者会同时成立时（版本不可读）由这条说话，状态那条让位（见 versionNotice）。 -->
+    <ElAlert
+      v-if="versionBlockedNotice"
+      :type="versionBlockedNotice.type"
+      :closable="false"
+      show-icon
+      :title="versionBlockedNotice.text"
+    />
     <ElAlert
       v-if="versionNotice"
       :type="versionNotice.type"
@@ -1996,17 +2152,6 @@ onActivated(() => {
         </span>
       </div>
     </div>
-
-    <!-- 交期三均值（A7：5号位 2026-11-23 复函已落码字段 avgCustomerExpectDays / avgApsLeadDays / avgDelayDays；
-         候选口径待 0号位 确认公式与「存量离群是否剔除」⇒ **确认前一个数字都不显**，避免 2016 存量把均值拉爆误导） -->
-    <ElAlert
-      v-if="kpiCards.length"
-      type="info"
-      :closable="false"
-      show-icon
-      class="kpi-avg-note"
-      title="交期三均值（平均客户期望交期 / 平均 APS 排产交期 / 平均延期天数）：口径待 0号位 确认（公式与存量离群是否剔除），确认前不显示具体数字。"
-    />
 
     <!-- 仓库类型分区（2026-11-29 改；5号位 知会 §一 落码 r14512，A/B 修复 r14531）
          ⇒ 物料大分类维度**整体撤除**（Owner 指令「本页物料大分类按仓库类型分类」），
@@ -2146,8 +2291,14 @@ onActivated(() => {
           />
         </ElSelect>
         <span class="filter-label-sm">交货日期</span>
+        <!-- ⚠️ 2026-12-02：这两个日期框改 **v-model**（原来只写 `:model-value`）。
+             Element Plus 的 DatePicker 在**用户点选/手输**时发的是 `update:modelValue`，
+             `change` 事件只在**面板关闭**时补发一次（且带的是 `props.modelValue`）
+             ⇒ 只写 `:model-value`（单向）＝父组件永远收不到新值 ⇒ 自己选的日期**存不住**、
+             框里的字会被弹回快捷区间的值（2026-12-02 headless 实测：手输 2026-12-31 被弹回 2026-11-02）。
+             ⇒ 必须 v-model（接住 `update:modelValue`），`@change` 继续用来触发真正重查。 -->
         <ElDatePicker
-          :model-value="dueFrom"
+          v-model="dueFrom"
           type="date"
           placeholder="交期起"
           value-format="YYYY-MM-DD"
@@ -2156,7 +2307,7 @@ onActivated(() => {
         />
         <span class="filter-label-sm">至</span>
         <ElDatePicker
-          :model-value="dueTo"
+          v-model="dueTo"
           type="date"
           placeholder="交期止"
           value-format="YYYY-MM-DD"
@@ -2261,12 +2412,7 @@ onActivated(() => {
             class="filter-select-md filter-warehouse"
             @change="onWarehouseCategoryChange"
           >
-            <ElOption
-              v-for="c in warehouseCategoryOptions"
-              :key="c"
-              :label="c"
-              :value="c"
-            />
+            <ElOption v-for="c in warehouseCategoryOptions" :key="c" :label="c" :value="c" />
           </ElSelect>
         </div>
 
@@ -2359,26 +2505,6 @@ onActivated(() => {
           width="44"
           :selectable="() => canAdvance && !versionReadOnlyReason"
         />
-        <!-- ===== P02 行展开：订单结构（B3，5号位 2026-11-17 复函）=====
-             与 P03 深链共用同一端点/同一组件（OrderTreePanel），不建第二套。 -->
-        <ElTableColumn type="expand" width="40">
-          <template #default="{ row }">
-            <div class="row-expand">
-              <OrderTreePanel
-                v-if="planVersionId"
-                :order-id="row.id"
-                :plan-version-id="planVersionId"
-              />
-              <ElAlert
-                v-else
-                type="info"
-                :closable="false"
-                show-icon
-                title="先选择计划版本，才能看这单的物料承接结构"
-              />
-            </div>
-          </template>
-        </ElTableColumn>
         <!-- ===== P02 稿内默认列（动态渲染）=====
              列元数据单一真相源 = `src/constants/apsOrderColumns.ts`（含降级列与默认显隐）。
              渲染按个人偏好解析出的 `visibleColumns`（顺序 / 显隐 / 固定位）⇒ 改列不用改模板。
@@ -2428,7 +2554,7 @@ onActivated(() => {
                 供给缺口
               </ElTag>
               <ElTag v-if="row.unscheduledStageCount" size="small" type="info" effect="plain">
-                有未排 Stage
+                有未排工艺阶段
               </ElTag>
             </div>
 
@@ -2487,10 +2613,10 @@ onActivated(() => {
               </div>
             </div>
 
-            <!-- 数量＋单位 -->
+            <!-- 数量(单位)：标题与格内同一写法（用户 12-02 指令第 2 条） -->
             <span v-else-if="col.key === 'quantity'">
               <span>{{ row.quantity }}</span>
-              <span class="muted"> {{ row.uom }}</span>
+              <span class="muted"> ({{ row.uom }})</span>
             </span>
 
             <!-- 要求生产完成日期（入物流仓日期）：与 `Order.CustomerDueDate` 同一口径 -->
@@ -2549,23 +2675,21 @@ onActivated(() => {
                 </span>
               </div>
               <div v-else class="muted">缺口 未提供</div>
-              <div
-                class="muted cell-sub"
-                title="订单需用日无来源，晚到行数无法计算"
-              >
+              <div class="muted cell-sub" title="订单需用日无来源，晚到行数无法计算">
                 晚到 未提供（需用日无源）
               </div>
             </div>
 
-            <!-- Stage/未排概要：后端行级摘要（Stage 数 / 已排 Stage 数 / 未排 Stage 数）；
+            <!-- 工艺阶段/未排概要：后端行级摘要（工艺阶段数 / 已排阶段数 / 未排阶段数）；
                  缺键＝未提供（不拿 0 顶替）。
-                 R2（5号位 11-29 回执 §二）：文案定为「Stage 未提供（物料无路由主数据）」；
-                 **仍不出 0**——1,237 单无生效 RoutingStage 行，其中 37 单已排出 1 个阶段
-                 ⇒ 出 0 会与同屏「已排 1」自相矛盾。 -->
+                 R2（5号位 11-29 回执 §二）：**仍不出 0**——1,237 单无生效 RoutingStage 行，
+                 其中 37 单已排出 1 个阶段 ⇒ 出 0 会与同屏「已排 1」自相矛盾。
+                 2026-12-02：措辞由「Stage …」改口语化的「工艺阶段 …」（用户指令第 5 条：
+                 Stage 用通俗名称）⇒ R2 的硬约束是**不出 0**，措辞不在其列，两态纪律不变。 -->
             <div v-else-if="col.key === 'stageSummary'">
               <template v-if="row.stageCount != null">
                 <div>
-                  Stage {{ row.stageCount }}
+                  共 {{ row.stageCount }} 道工艺
                   <span v-if="row.scheduledStageCount != null" class="muted">
                     ｜已排 {{ row.scheduledStageCount }}
                   </span>
@@ -2575,17 +2699,17 @@ onActivated(() => {
                 </div>
               </template>
               <template v-else>
-                <div class="muted">Stage 未提供（物料无路由主数据）</div>
+                <div class="muted">工艺阶段未提供（物料无路由主数据）</div>
                 <div v-if="row.scheduledStageCount != null" class="muted cell-sub">
                   已排 {{ row.scheduledStageCount }}
                 </div>
               </template>
             </div>
 
-            <!-- 展开与P03：展开本单工作区 / 订单详情抽屉 / 订单独立详情（P03） -->
+            <!-- 操作：订单详情抽屉 / 订单独立详情（P03）
+                 2026-12-02：原「展开」入口与左侧展开箭头**整块撤除**（用户指令第 4 条）——
+                 行展开面板与 P03 是**同一组件、同一端点、同一 PV**（只差宽度与检索框）⇒ 不重复留。 -->
             <span v-else-if="col.key === 'expandP03'">
-              <a href="javascript:;" @click.stop="toggleRowExpand(row)">展开</a>
-              <span class="op-sep">｜</span>
               <a href="javascript:;" @click.stop="openDetail(row)">详情</a>
               <span class="op-sep">｜</span>
               <ElTooltip
@@ -2723,10 +2847,11 @@ onActivated(() => {
           <h4 class="section-title">Pegging 供应承接</h4>
           <ElTable :data="detailPegging" size="small" border>
             <ElTableColumn prop="allocationSequence" label="序号" width="60" align="right" />
+            <!-- 2026-12-02：物料列提到「来源类型」前面（用户指令第 6 条：先看是哪件料，再看它从哪来） -->
+            <ElTableColumn prop="materialCode" label="物料" min-width="140" show-overflow-tooltip />
             <ElTableColumn label="来源类型" min-width="110">
               <template #default="{ row }">{{ supplyLabel(row.supplyType) }}</template>
             </ElTableColumn>
-            <ElTableColumn prop="materialCode" label="物料" min-width="140" show-overflow-tooltip />
             <ElTableColumn prop="allocatedQty" label="承接数量" width="90" align="right" />
             <ElTableColumn prop="supplyFactoryCode" label="来源工厂" width="90" />
             <!-- 来源仓库（2026-11-20；D1）：PSA 的 supplyWarehouseCode 全 0 填充
@@ -2784,14 +2909,32 @@ onActivated(() => {
           <h4 class="section-title">生产任务</h4>
           <ElTable :data="detailTasks" size="small" border>
             <ElTableColumn prop="taskNo" label="任务号" width="110" show-overflow-tooltip />
-            <ElTableColumn label="工序" width="120">
+            <!-- 工序：名在前、码在后（2026-12-02 补 `operationName`；回执 §二） -->
+            <ElTableColumn label="工序" width="180" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ row.operationCode ?? '—' }} (Seq {{ row.operationSeq }})
+                <span>{{ taskOperationName(row) }}</span>
+                <span class="muted">（{{ row.operationCode ?? '工序码未提供' }}）</span>
+                <span class="muted">Seq {{ row.operationSeq }}</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="资源" min-width="120" show-overflow-tooltip>
+            <!-- 阶段（2026-12-02 补 `stageCode`/`stageName`；回执 §二） -->
+            <ElTableColumn label="阶段" width="110" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ row.resourceName ?? row.resourceCode ?? '—' }}
+                {{ taskStageText(row) }}
+              </template>
+            </ElTableColumn>
+            <!-- 物料（2026-12-02 补 `materialCode`/`materialName`；回执 §二）
+                 ⚠️ 任务侧物料，未命中即「未提供」，不拿订单侧物料顶替 -->
+            <ElTableColumn label="物料" width="170" show-overflow-tooltip>
+              <template #default="{ row }">
+                {{ taskMaterialText(row) }}
+              </template>
+            </ElTableColumn>
+            <!-- 资源（2026-12-02 改按 `resourceKind` 渲染；回执 §3.1）
+                 ⚠️ 人工槽行没有设备（`ResourceId IS NULL`）⇒ 显槽码，不是空白 -->
+            <ElTableColumn label="资源" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                {{ taskResourceText(row) }}
               </template>
             </ElTableColumn>
             <ElTableColumn prop="quantity" label="净产出" width="80" align="right" />
@@ -2800,6 +2943,18 @@ onActivated(() => {
                 <span :class="{ 'hl-warn': row.plannedProcessQty !== row.quantity }">
                   {{ row.plannedProcessQty ?? '—' }}
                 </span>
+              </template>
+            </ElTableColumn>
+            <!-- 执行批数量（2026-12-02 补 `stageExecutionBatchQty`；回执 §二）
+                 ⚠️ 这是**整批**的数量，与上面「净产出 / 计划加工」（本行这一道工序的数量）是两个数 -->
+            <ElTableColumn
+              label="执行批数量"
+              width="100"
+              align="right"
+              title="整批的数量（同一执行批的多道工序共享同一个任务号与同一个整批数量）"
+            >
+              <template #default="{ row }">
+                <span>{{ row.stageExecutionBatchQty ?? '未提供' }}</span>
               </template>
             </ElTableColumn>
             <ElTableColumn label="开始" width="125">
@@ -2817,16 +2972,18 @@ onActivated(() => {
                 <ElTag size="small">{{ TASK_STATUS_LABELS[row.status] ?? row.status }}</ElTag>
               </template>
             </ElTableColumn>
+            <!-- 关键路径：⚠️ 是 `false` 不是空值（回执 §3.2）——语义「已判定、不在关键链」⇒ 显「否」 -->
             <ElTableColumn label="关键路径" width="80" align="center">
               <template #default="{ row }">
                 <ElTag v-if="row.isCriticalPath" size="small" type="danger">关键</ElTag>
-                <span v-else class="muted">—</span>
+                <span v-else class="muted">否</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="锁定" width="60" align="center">
+            <!-- 锁定：⚠️ 写侧恒 `false`（能力在 V1.1，回执 §3.3）⇒ 显「未启用」，免被读成「已判定未锁」 -->
+            <ElTableColumn label="锁定" width="80" align="center">
               <template #default="{ row }">
                 <ElTag v-if="row.isLocked" size="small" type="warning">锁</ElTag>
-                <span v-else class="muted">—</span>
+                <span v-else class="muted">未启用</span>
               </template>
             </ElTableColumn>
             <template #empty>
@@ -2834,7 +2991,9 @@ onActivated(() => {
             </template>
           </ElTable>
           <p class="u05-hint">
-            净产出与计划加工是两个不同口径：计划加工含良率损耗，净产出为最终交付数量。
+            净产出与计划加工是两个不同口径：计划加工含良率损耗，净产出为最终交付数量。<br />
+            「执行批数量」是整批的数量；「关键路径」显「否」＝已判定、不在关键链。<br />
+            「锁定」显「未启用」＝该能力（人工保护/锁定）本版尚未启用。
           </p>
         </div>
       </template>
@@ -2919,8 +3078,8 @@ onActivated(() => {
 
 /* 操作列两个入口之间的分隔（不用竖线组件，省一次渲染） */
 .op-sep {
-  color: #cbd5e1;
   margin: 0 2px;
+  color: #cbd5e1;
 }
 
 .delay-hours {
@@ -2931,9 +3090,9 @@ onActivated(() => {
 /* 未入冻结 15 码字典的主因码：中性灰，不与正式码同色，避免被当成已确认原因 */
 .reason-unchecked {
   font-size: 12px;
+  font-style: italic;
   line-height: 1.4;
   color: #94a3b8;
-  font-style: italic;
 }
 
 /* KPI：一行紧凑指标条（四项 + 口径说明同一行），不占首屏高度 */
@@ -2954,8 +3113,8 @@ onActivated(() => {
 
 /* 仓库类型 × 订单类型 交叉分区表（2026-11-29 改）：分组层级最里层 */
 .warehouse-cross-table {
-  margin-top: 6px;
   width: 100%;
+  margin-top: 6px;
 }
 
 /* 交付 KPI 分区卡（2026-11-17 B2）：三张卡并排，每张卡一行读完
@@ -3023,16 +3182,16 @@ onActivated(() => {
   color: #475569;
 
   em {
-    font-style: normal;
     font-size: 11px;
+    font-style: normal;
     opacity: 0.75;
   }
 }
 
 /* 可点的统计卡数字（2026-11-21）：点一下 = 按该桶回筛列表 */
 .kpi-metric.is-clickable {
-  cursor: pointer;
   text-decoration: underline dotted;
+  cursor: pointer;
   text-underline-offset: 2px;
 
   &:hover {
@@ -3207,11 +3366,6 @@ onActivated(() => {
   display: flex;
   margin-top: 12px;
   justify-content: flex-end;
-}
-
-.row-expand {
-  padding: 10px 12px 12px 40px;
-  background: #fbfdff;
 }
 
 .overdue {

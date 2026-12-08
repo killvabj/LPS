@@ -355,7 +355,14 @@ public class RoutelessStageLeadTimeConstraintTests
         => new()
         {
             MaterialId = MaterialId,
-            Stages = steps.Select(s => new StageSequenceStep { StageCode = s.Stage, StageSeq = s.Seq }).ToList()
+            // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
+            Stages = steps
+                .Select(s => new StageSequenceStep
+                {
+                    StageCode = s.Stage, StageSeq = s.Seq,
+                    StageFactoryCode = "F1", StageFactoryId = FactoryId
+                })
+                .ToList()
         };
 
     private static StageLeadTimeFact Fact(string stageCode, decimal hours)

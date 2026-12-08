@@ -103,6 +103,8 @@ const dayOfMonthScaleLabel = (date: Date) => `${date.getDate()}周${WEEKDAY_CN[d
  *   所以本组件里页面只管「窗口」(start_date/end_date)，刻度一律由这里下发。
  *
  * 层级下标越小 = 越细（0 小时 … 3 月），与 `ext.zoom.zoomIn()`（index-1）方向一致。
+ * 2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步；
+ *   ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
  */
 const ZOOM_LEVELS = [
   {
@@ -456,7 +458,7 @@ const applyConfig = () => {
   gantt.config.columns = [
     {
       name: 'text',
-      label: '工序 / 指示号 / 物料',
+      label: '工序 / 阶段 / 指示号 / 物料',
       tree: true,
       width: 340,
       template: titleTemplate('text')
@@ -1218,6 +1220,7 @@ onBeforeUnmount(() => {
 .dhx-gantt-root {
   width: 100%;
   height: 100%;
+
   /**
    * ⚠️ 这里**不能**设固定高度地板（如 min-height: 680px）。
    *
@@ -1415,13 +1418,13 @@ onBeforeUnmount(() => {
 
 :deep(.gantt_task_line.dhx-task-lane .gantt_task_content) {
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 0 8px;
-  box-sizing: border-box;
-  border-radius: 5px;
   font-size: 11px;
   line-height: 1;
+  border-radius: 5px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
 }
 
 // 泳道条文字：左侧「N 条」、右侧红字「延期 M」
@@ -1593,12 +1596,12 @@ onBeforeUnmount(() => {
   display: block;
   overflow: hidden;
   font-size: 11px;
-  line-height: 26px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   // 2026-11-06 A3：中等深浅的条底色上纯白字发虚，加一层淡投影提升可读性
   font-weight: 600;
+  line-height: 26px;
+  text-overflow: ellipsis;
   text-shadow: 0 1px 2px rgb(15 23 42 / 45%);
+  white-space: nowrap;
 }
 
 // 条内布局：任务号占满剩余宽度，状态标记固定在右侧
@@ -1619,21 +1622,21 @@ onBeforeUnmount(() => {
 // 条外标签：条宽撑不下「工序 | 订单号」时写在条右侧（淡底胶囊，压在周末底纹/今日线上也看得清）
 :deep(.dhx-bar-outer-label) {
   position: absolute;
+  z-index: 2;
   display: flex;
-  align-items: center;
+  // 2026-11-06 A3：淡底胶囊
+  padding: 0 5px;
+  overflow: hidden;
   font-size: 11px;
   line-height: 1.2;
   color: #334155;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
-  z-index: 2;
-  // 2026-11-06 A3：淡底胶囊
-  padding: 0 5px;
   background: rgb(255 255 255 / 88%);
   border-radius: 4px;
   box-shadow: 0 0 0 1px rgb(148 163 184 / 22%);
+  align-items: center;
 }
 
 :deep(.dhx-outer-label-text) {
@@ -1653,9 +1656,9 @@ onBeforeUnmount(() => {
 
 // 窄泳道条条外摘要（2026-11-06）：「N 条 · 延期 M」也用淡底胶囊，字号略小避免抢任务条的视觉
 :deep(.dhx-bar-outer-label.is-lane) {
+  padding: 0 4px;
   font-size: 10px;
   font-weight: 600;
-  padding: 0 4px;
 }
 
 // 计划冻结-斜纹条纹（用于planFreezeFlag=true的任务）

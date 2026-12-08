@@ -1347,23 +1347,64 @@ internal class PhaseOneConstraintBuilder
                 parents = new List<string>();
                 childrenToParents[child] = parents;
             }
-            parents.Add(parent);
+            if (!parents.Contains(parent)) parents.Add(parent);
 
             if (!parentToChildren.TryGetValue(parent, out var children))
             {
                 children = new List<string>();
                 parentToChildren[parent] = children;
             }
-            children.Add(child);
+            var childAlreadyLinked = children.Contains(child);
+            if (!childAlreadyLinked) children.Add(child);
 
-            // P1-12：记录 父→子 边界的滞后时间（分钟），供 GetDynamicMaterialFloor 累加。
-            context.CrossMaterialLagMinutes[(parent, child)] = link.LagMinutes;
-        // 2026-11-26（0号位 v1.8 §2.1）：逐边需求量 —— 父件要「当前真实可用份额满足本父件必要承接量」
-        //   才允许排；不足则保留真实未满足量（不假齐套）。载体是本类内部字典，**不改共享 Core/DTO**。
-        context.CrossMaterialRequiredQty[(parent, child)] = link.RequiredQty;
+            // ── 2026-12-04（0号位 v2.14 §3 / v2.15 §3）：**逐真实边保留**，停止后写覆盖 ──
+            //   同一 (父,子) 合法可有多条边（多来源按份额拆边）。旧写法 `[(parent,child)] = link.X`
+            //   后写覆盖 ⇒ 只留最后一条；若最后一条 Lag 更小，父件会**早于真实边下界**开工（不安全方向）。
+            //   8 字段完全相同的多行 = 同一条边的重复传输 ⇒ 去重；其余一律视为不同边，全部保留。
+            var edge = new ConstraintContext.CrossMaterialEdge
+            {
+                ParentKey = parent,
+                ChildKey = child,
+                ChildDemandKey = link.ChildDemandKey ?? string.Empty,
+                ConsumerMaterialId = link.ConsumerMaterialId,
+                ProducerMaterialId = link.ProducerMaterialId,
+                RequiredQty = link.RequiredQty,
+                ProducerAllocationSequence = link.ProducerAllocationSequence,
+                LagMinutes = link.LagMinutes
+            };
+            if (!context.CrossMaterialEdges.TryGetValue((parent, child), out var edgeList))
+            {
+                context.CrossMaterialEdges[(parent, child)] = edgeList = new List<ConstraintContext.CrossMaterialEdge>();
+            }
+            if (!edgeList.Contains(edge)) edgeList.Add(edge);
 
-            // 父的入度 = 它依赖的子件数
-            inDegree[parent]++;
+            // 父的入度 = 它依赖的**不同**子件数（同一子件多条边只算一次；
+            //   邻接已按节点去重，若此处仍按边累加会使父件永远不归零）。
+            if (!childAlreadyLinked) inDegree[parent]++;
+        }
+
+        // ── 聚合摘要（2026-12-04）：逐边保留后重算旧字典，供既有 floor/诊断消费者使用 ──
+        //   Lag 取 **max**（保守：父件只会更晚、不会早于任何一条真实边）；
+        //   RequiredQty 取 **sum**（同一 (父,子) 的各条边是该父件从该子件承接的不同份额）。
+        //   存在多条边时记入 `CrossMaterialEdgeAmbiguous`：聚合值**不是**逐边真值，消费方不得当证明。
+        foreach (var (pair, edges) in context.CrossMaterialEdges)
+        {
+            context.CrossMaterialLagMinutes[pair] = edges.Max(e => e.LagMinutes);
+            context.CrossMaterialRequiredQty[pair] = edges.Sum(e => e.RequiredQty);
+            if (edges.Count > 1) context.CrossMaterialEdgeAmbiguous.Add(pair);
+        }
+
+        if (context.CrossMaterialEdgeAmbiguous.Count > 0)
+        {
+            context.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(cross-material-edges)",
+                ReasonCode = "K06_EDGE_MULTI",
+                Level = "Info",
+                Message = $"跨物料：{context.CrossMaterialEdgeAmbiguous.Count} 个 (父,子) 存在多于一条真实边，"
+                          + "已逐边保留；聚合字典按 max(Lag)/sum(ReqQty) 计算（保守方向），"
+                          + "逐边阈值消费待 K06-3。"
+            });
         }
 
         context.CrossMaterialParentToChildren = parentToChildren;
@@ -1920,6 +1961,16 @@ internal class ConstraintContext
     /// 由 <c>FiniteCapacitySolver.CrossMaterialQuantityGateOverride</c>（测试/受控）开启，不读环境变量、不落库。</para>
     /// </summary>
     internal bool EnforceCrossMaterialQuantityGate { get; set; }
+
+    /// <summary>
+    /// **A/B 估时的内部可追溯结果**（0号位 v2.23 §5）：需求键 → 剩余工时结论。
+    ///
+    /// <para>只在 `request.ProcessEstimates` 非空时由 Phase2 需求循环写入；
+    /// 值里**没有任何时间点**（只有分钟数 + 真实身份 + 缺参/冲突原因），
+    /// 不得据此推 `PlanningStart + 时长` 编造日期，也不得当作确定的下游硬供给。</para>
+    /// </summary>
+    public Dictionary<string, ProcessEstimateResolver.DemandEstimate> DemandProcessEstimates { get; } =
+        new(StringComparer.Ordinal);
 
     /// <summary>
     /// 工序依赖图：MaterialId → <see cref="RoutePathKey"/>(RouteCode, PathId) → 工序依赖关系。
@@ -2821,6 +2872,79 @@ internal class ConstraintContext
     public Dictionary<(string, string), decimal> CrossMaterialRequiredQty { get; set; } = new();
 
     /// <summary>
+    /// **逐真实边保留**（2026-12-04，0号位 v2.14 §3 / v2.15 §3）：
+    /// 同一 `(父,子)` 合法可有多条边（多来源按份额拆边，见 `MaterialRequirementLink.RequiredQty` 注释）。
+    /// 旧实现把 `CrossMaterialLagMinutes` / `CrossMaterialRequiredQty` 直接按 `(父,子)` **后写覆盖**
+    /// ⇒ 只剩最后一条，量/滞后都失真，且无法区分「重复传输的同一条边」与「两条真实边」。
+    /// 现按边保留（8 字段完全相等才视为重复去重），聚合字典只是**保守摘要**，逐边消费由 K06-3 接。
+    /// </summary>
+    public Dictionary<(string Parent, string Child), List<CrossMaterialEdge>> CrossMaterialEdges { get; } = new();
+
+    /// <summary>`(父,子)` 存在多于一条真实边 ⇒ 聚合值不是逐边真值（消费方不得当成证明）。</summary>
+    public HashSet<(string Parent, string Child)> CrossMaterialEdgeAmbiguous { get; } = new();
+
+    /// <summary>
+    /// **共享供给已按父件顺序消费的数量**（0号位 v2.16 §3 台账；子需求键 → 已承诺量）。
+    ///
+    /// <para>只在父件**真实落定**后推进；失败/取消撤销（与 Q11 预留同纪律）。
+    /// 台账时间表由 `SharedSupplyLedger` 从「库存/在途等非 Task 供给 + 我方物理批」构建；
+    /// 计划消费 ≠ 实际领用，仅作计划下界与追溯依据。</para>
+    /// </summary>
+    public Dictionary<string, decimal> SharedSupplyConsumedQty { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// **按供给来源的已消费量**（0号位 v2.16 §3「按每条实际边/来源预留」）：
+    /// 键 = `(子需求键, 来源标识)`，来源标识与 `SharedSupplyLedger` 的 `SupplyEvent.SourceId` 同源
+    /// （`LINEAGE:{seq}` / `TASK:{批键}`）。总量仍以 <see cref="SharedSupplyConsumedQty"/> 为准做前缀。
+    /// </summary>
+    public Dictionary<(string ChildKey, string SourceId), decimal> SharedSupplyConsumedBySource { get; } =
+        new();
+
+    /// <summary>
+    /// **逐父边已提交的共享供给消费量**（0号位 v2.19 §2.2「分清计划预留/候选临时预留/真实成功提交」）：
+    /// 键 = `(父需求键, 子需求键)`，值 = 该父件**真实落定后实际提交**的消费量。
+    ///
+    /// <para>用途：业务顺序前缀只累计**前序父件已真正提交**的量，不把「前序父件失败/撤销的计划需求」
+    /// 继续计入，避免把释放掉的份额算成仍被占用；也不把后序父件的技术落定先后变成业务优先级。</para>
+    /// </summary>
+    public Dictionary<(string Parent, string Child), decimal> SharedSupplyCommittedByEdge { get; } =
+        new();
+
+    /// <summary>
+    /// **逐父件 + 逐供给来源的已提交量**（0号位 v2.22 §2.1「优先稀疏来源账」）。
+    /// 键 = `(父需求键, 子需求键, 来源标识)`，来源标识与 `SharedSupplyLedger.SupplyEvent.SourceId` 同源。
+    ///
+    /// <para><b>为什么单列一本</b>：<see cref="SharedSupplyConsumedBySource"/> 只按 `(子, 来源)` 记，
+    /// **不知道哪一笔属于哪个父件**。P5 求「扣掉其它父件后本父还剩多少」时只能按 FIFO 猜——
+    /// 而释放会形成**来源空洞**（A 让出 T1 的 40，B 仍占 T1 20 + T2 20），FIFO 会把 B 的两笔
+    /// 重排成「B 独占 T1 40」，从而把 A 的空洞填掉、把本可 T1 齐套的父件推到 T2
+    /// （0号位 v2.22 §2.1 点名的「虚假提前或过度等待」）。</para>
+    ///
+    /// <para><b>写入纪律</b>：与 <see cref="SharedSupplyConsumedBySource"/> **同点写入、同点撤销**；
+    /// 为空或与总量对不上时，消费方一律退回原口径，不据此虚假提前。</para>
+    /// </summary>
+    public Dictionary<(string Parent, string Child, string SourceId), decimal> SharedSupplyCommittedByParentSource { get; } =
+        new();
+
+    /// <summary>
+    /// 一条**真实跨物料边**（`MaterialRequirementLink` 的可观测字段全集）。
+    /// <para>用 <c>record</c> 的值相等语义做「完全同字段 ⇒ 同一条边的重复传输」判定。
+    /// ⚠ 该结构**不是**权威边身份：`MaterialRequirementLink` 没有 `BindingKey` 字段，
+    /// 两条全字段相同的行也可能是两次真实相同分配 —— 故只用于去重，不用于宣称唯一。</para>
+    /// </summary>
+    public sealed record CrossMaterialEdge
+    {
+        public string ParentKey { get; init; } = string.Empty;
+        public string ChildKey { get; init; } = string.Empty;
+        public string ChildDemandKey { get; init; } = string.Empty;
+        public int ConsumerMaterialId { get; init; }
+        public int ProducerMaterialId { get; init; }
+        public decimal RequiredQty { get; init; }
+        public long ProducerAllocationSequence { get; init; }
+        public decimal LagMinutes { get; init; }
+    }
+
+    /// <summary>
     /// 跨物料 BOM 依赖存在环。
     /// ⚠ 2026-11-14：**不再是「整域技术失败」的同义词** —— 环只让**环上那几个需求**未排，
     ///   其余需求照排（口径见 `PhaseTwoInitialScheduler` 环处理段）。
@@ -3135,6 +3259,12 @@ internal static class Phase2BlockCodes
     public const string NoSlot = "P2_NO_SLOT";
     public const string ChildUnavailable = "P2_CHILD_UNAVAILABLE";
     public const string BatchNotLanded = "P2_BATCH_NOT_LANDED";
+
+    /// <summary>
+    /// 按业务顺序累计的必要量超过**可证明的共享供给总量**（0号位 v2.19 §2.2/§2.3）：
+    /// 局部未闭合，不得回落「全量子件完工」或旧技术顺序放行。
+    /// </summary>
+    public const string SharedSupplyUnreached = "P2_SHARED_SUPPLY_UNREACHED";
 }
 
 /// <summary>Phase2 出口的证据等级取值（见 <see cref="Phase2BlockDiagnostic"/>）。</summary>

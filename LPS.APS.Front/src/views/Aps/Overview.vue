@@ -57,7 +57,12 @@ import { useRouter } from 'vue-router'
 import { useOverviewStore } from '@/store/modules/aps/overview'
 import { useDomainStore } from '@/store/modules/aps/domain'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
-import { RUN_STATUS_LABEL, RUN_STATUS_TAG, RUN_TYPE_LABEL, triggerSourceLabel } from '@/store/modules/aps/run'
+import {
+  RUN_STATUS_LABEL,
+  RUN_STATUS_TAG,
+  RUN_TYPE_LABEL,
+  triggerSourceLabel
+} from '@/store/modules/aps/run'
 import { isRouteAllowed, type ApsRouteMeta } from '@/router/guard'
 import {
   RUN_DOMAIN_ISSUE_STATUSES,
@@ -69,14 +74,7 @@ import {
   type RunType
 } from '@/api/aps-v1/types'
 
-import {
-  ElAlert,
-  ElCard,
-  ElDescriptions,
-  ElDescriptionsItem,
-  ElEmpty,
-  ElTag
-} from 'element-plus'
+import { ElAlert, ElCard, ElDescriptions, ElDescriptionsItem, ElEmpty, ElTag } from 'element-plus'
 
 const router = useRouter()
 const overviewStore = useOverviewStore()
@@ -336,7 +334,9 @@ onMounted(() => {
           <ElDescriptionsItem label="运行状态">
             <ElTag :type="runStatusTag" size="small">{{ runStatusLabel }}</ElTag>
           </ElDescriptionsItem>
-          <ElDescriptionsItem label="触发来源">{{ triggerSourceLabel(run.triggeredBy) }}</ElDescriptionsItem>
+          <ElDescriptionsItem label="触发来源">{{
+            triggerSourceLabel(run.triggeredBy)
+          }}</ElDescriptionsItem>
         </ElDescriptions>
 
         <p class="panel-hint">
@@ -491,8 +491,8 @@ onMounted(() => {
 .panel-hint {
   margin: 12px 0 8px;
   font-size: 12px;
-  color: #94a3b8;
   line-height: 1.7;
+  color: #94a3b8;
 }
 
 .empty-hint {

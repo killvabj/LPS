@@ -9,7 +9,7 @@
  *  - 物料：**下拉选**（`GET /api/governance/lookups/materials`），存的是物料**编码**
  *    （运行期 `PlanningYieldResolver.cs:78` 按 `OrdinalIgnoreCase` 等值比对 ⇒ 只能存编码）。
  *    ✅ 3号位 2026-10-26 裁定 A 确认此为 MaterialCode（原 DTO 注释「数值主键 Id」有误，后端已更正）。
- *  - 工序（大工艺）：下拉 = 部门主数据里的 stageCode 去重（与运行期
+ *  - 工序（阶段）：下拉 = 部门主数据里的 stageCode 去重（与运行期
  *    `MaterialStageDeptContext.StageCode` 同源）；后端 lookup 只返 TOP 200 条
  *    ⇒ 列表可能不全，允许手工补一个真实工序码。
  *  - 良率：0 < p <= 100（后端 `ValidateProcurementJson` 越界报 INVALID_YIELD）。
@@ -19,6 +19,8 @@
  *  - 重复（物料 + 工序）只**提示**不阻断（真闸门在后端发布校验 DUPLICATE_PLANNING_YIELD）。
  *
  * 数据流：读 store getter（编辑态缓冲）→ 改动整份数组 → store 写动作（置脏）
+ * 2026-12-03：全站「大工艺」术语统一改「阶段」（依据 用户 2026-12-03 指令）⇒ 本页 UI 文案同步；
+ *   ⚠️ **只改中文显示词**：字段（`stageCode` / `stageName`）、接口契约、字典键一律不动。
  */
 
 import { computed, onMounted, ref } from 'vue'
@@ -219,7 +221,7 @@ function onRemove(index: number): void {
           </ElSelect>
         </template>
       </ElTableColumn>
-      <ElTableColumn label="工序（大工艺）" min-width="180">
+      <ElTableColumn label="工序（阶段）" min-width="180">
         <template #default="{ row, $index }">
           <ElSelect
             :model-value="row.StageCode ?? ''"

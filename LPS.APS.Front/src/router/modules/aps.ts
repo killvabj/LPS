@@ -233,7 +233,8 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
             'aps.supervisor.workshop',
             'aps.supervisor.teamlead',
             'aps.operator.production',
-            'aps.viewer.management']
+            'aps.viewer.management'
+          ]
         }
       },
 
@@ -787,7 +788,7 @@ export const apsV1Routes: AppRouteRecordRaw[] = [
        *   - VIEWER 仅持 view，可读
        *   - aps.admin.aps 持 view + edit + publish，可维护 DRAFT + 发布
        *   - aps.admin.system 持全部
-       * 业务键（§五）：部门 / 大工艺 / 当前工序 / 设备 / 前产品 / 后产品
+       * 业务键（§五）：部门 / 阶段 / 当前工序 / 设备 / 前产品 / 后产品
        *   - 命中优先级：明确产品转换规则 > 当前工序+当前设备默认规则 > 0 分钟兜底
        *   - 同产品连续生产 = 0 分钟（除非 A→A 的 EXACT 显式配置）
        *   - 换型分钟 > 0

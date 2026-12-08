@@ -157,8 +157,13 @@ public class PhaseTwoRoutelessGateScopeTests
                 new()
                 {
                     MaterialId = M,
+                    // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
                     Stages = chain
-                        .Select(s => new StageSequenceStep { StageCode = s.Stage, StageSeq = s.Seq })
+                        .Select(s => new StageSequenceStep
+                        {
+                            StageCode = s.Stage, StageSeq = s.Seq,
+                            StageFactoryCode = "F1", StageFactoryId = 1
+                        })
                         .ToList()
                 }
             },

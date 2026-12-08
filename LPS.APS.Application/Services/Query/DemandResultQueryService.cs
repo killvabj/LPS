@@ -59,7 +59,7 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, DemandKey,
  ORDER BY LogicalDemandKey
  OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
-        var rows = await _connectionManager.QueryAsync<DemandStageTimingResultView>(
+        var rows = await _connectionManager.QueryPooledHeavyAsync<DemandStageTimingResultView>(
             sql,
             new
             {
@@ -115,7 +115,7 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, BindingKey
  ORDER BY IssueCode, LogicalDemandKey
  OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
-        var rows = await _connectionManager.QueryAsync<DemandScheduleTechnicalIssueView>(
+        var rows = await _connectionManager.QueryPooledHeavyAsync<DemandScheduleTechnicalIssueView>(
             sql,
             new
             {
@@ -145,7 +145,7 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, BindingKey
             throw new ArgumentOutOfRangeException(nameof(demandKey), "DemandKey 必填（本接口按需求键查，不做全表扫描）");
 
         // ① 时间支（A34，片级）
-        var timing = await _connectionManager.QueryAsync<DemandStageTimingResultView>(
+        var timing = await _connectionManager.QueryPooledAsync<DemandStageTimingResultView>(
             @"SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, DemandKey,
                      OrderId, OrderCanonicalId, MaterialId, DemandFactoryId, ResolvedBOMNO, RepWorksetId,
                      StageScopeType, DemandNetQty, TimingOnlyQty, ResultType,
@@ -160,7 +160,7 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, BindingKey
         var timingRows = timing.ToList();
 
         // ② 任务支（ATS → Task）。ATS 按 DemandKey 直接可查（冻结 07 §4.4b 有该列）。
-        var tasks = await _connectionManager.QueryAsync<DemandLineageTaskView>(
+        var tasks = await _connectionManager.QueryPooledAsync<DemandLineageTaskView>(
             @"SELECT a.AllocationSequence, a.TaskId, a.ShareQty,
                      t.TaskNo, t.StageCode, t.OperationCode, t.RouteCode, t.PathId,
                      t.PlannedStartTime, t.PlannedEndTime, t.MESWorkOrderNo
@@ -186,7 +186,7 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, BindingKey
         DemandLineageBomView? bom = null;
         if (orderCanonicalId.HasValue)
         {
-            bom = await _connectionManager.QueryFirstOrDefaultAsync<DemandLineageBomView>(
+            bom = await _connectionManager.QueryFirstOrDefaultPooledAsync<DemandLineageBomView>(
                 @"SELECT TOP 1 BatchNo, RequestedBOMNO, ResolvedBOMNO, RepWorksetId, LinkStatus
                     FROM dbo.OrderBomRequestLink
                    WHERE PlanVersionId = @Pv AND OrderCanonicalId = @Oc
@@ -220,10 +220,10 @@ SELECT Id, PlanVersionId, ScheduleRunId, DomainKey, LogicalDemandKey, BindingKey
             DemandNetQtySum = demandNetQtySum,
             TaskShareQty = taskShareQty,
             ArithmeticGap = gap,
-            // 供给支不可连是**冻结合同**的性质：PSA 33 列无需求身份键。原因固定成文，避免各处各说。
+            // 供给支不可连是**冻结合同**的性质：PSA 全部列无需求身份键。原因固定成文，避免各处各说。
             SupplyLinkNote =
-                "PSA（PeggingSupplyAllocation）冻结 33 列中无需求身份键 ⇒ 无法按 DemandKey 关联；"
-                + "按 (RootOrderId, MaterialId) 模糊拼接实测仅 118/51,323 命中，已禁止。"
+                "PSA（PeggingSupplyAllocation）冻结 DDL 的全部列中无需求身份键 ⇒ 无法按 DemandKey 关联；"
+                + "按 (RootOrderId, MaterialId) 模糊拼接实测仅 118/51,009 个(订单,物料)组命中，已禁止。"
                 + "供给应按 (订单, 物料) 独立视图展示。",
             EmptyStateNotes = notes
         };

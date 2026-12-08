@@ -1,0 +1,93 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="752a6513-0d23-47d4-8390-50ee5d816137" name="C02525@CN1000-7050D4HV 2026-12-04 11:46:30" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T11:46:30.6792397+08:00" queuing="2026-12-04T11:46:30.6792401+08:00" start="2026-12-04T11:46:29.8256740+08:00" finish="2026-12-04T11:46:30.6950507+08:00" />
+  <TestSettings name="default" id="acb7fa00-c401-4a96-9414-3f35f9fb0df6">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_11_46_30" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="ea858289-3020-4805-993e-9df2007ef647" testId="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同一物理批多道OP_数量不加倍" computerName="CN1000-7050D4HV" duration="00:00:00.0002422" startTime="2026-12-04T11:46:30.5978789+08:00" endTime="2026-12-04T11:46:30.5978789+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ea858289-3020-4805-993e-9df2007ef647" />
+    <UnitTestResult executionId="65b57120-c60f-4577-98ff-126076f529cf" testId="0f2d236e-7949-1fc5-09f0-6e9cef8667c9" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.子件累计不足_返回失败并给出已累计量" computerName="CN1000-7050D4HV" duration="00:00:00.0031324" startTime="2026-12-04T11:46:30.5827694+08:00" endTime="2026-12-04T11:46:30.5827698+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="65b57120-c60f-4577-98ff-126076f529cf" />
+    <UnitTestResult executionId="4676f972-1633-432e-be60-083d467dd480" testId="524c50db-9e20-441d-54b8-65ad82ef175b" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.Lag只加一次" computerName="CN1000-7050D4HV" duration="00:00:00.0105856" startTime="2026-12-04T11:46:30.5800144+08:00" endTime="2026-12-04T11:46:30.5800259+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4676f972-1633-432e-be60-083d467dd480" />
+    <UnitTestResult executionId="e5cb9ea6-43e3-4dbd-870b-3fcca93509d3" testId="f8c55ee4-7832-f9e9-b018-e6ce9e36b283" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同父同子两条边_不猜不消费" computerName="CN1000-7050D4HV" duration="00:00:00.0013571" startTime="2026-12-04T11:46:30.5841986+08:00" endTime="2026-12-04T11:46:30.5841987+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e5cb9ea6-43e3-4dbd-870b-3fcca93509d3" />
+    <UnitTestResult executionId="13454ac3-e37c-4eba-a7c6-b70e4fa9f350" testId="c6fb943a-d414-1e90-ec0e-8ecddd2bc660" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.父需一百_必须等到第二阈值时点" computerName="CN1000-7050D4HV" duration="00:00:00.0001465" startTime="2026-12-04T11:46:30.5978938+08:00" endTime="2026-12-04T11:46:30.5978939+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="13454ac3-e37c-4eba-a7c6-b70e4fa9f350" />
+    <UnitTestResult executionId="a4a400f0-add1-4255-a875-c98f9df61f4a" testId="31acbb2d-5a05-785e-7fa8-d2cdfe4bdede" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.不同Stage批_按完工顺序累计" computerName="CN1000-7050D4HV" duration="00:00:00.0001199" startTime="2026-12-04T11:46:30.5979060+08:00" endTime="2026-12-04T11:46:30.5979060+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a4a400f0-add1-4255-a875-c98f9df61f4a" />
+    <UnitTestResult executionId="447b70fc-f6a7-4c00-9ded-e624c275adee" testId="dd520058-df02-d559-7b52-cbff5aadf2e1" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各取自己阈值的时点" computerName="CN1000-7050D4HV" duration="00:00:00.0046068" startTime="2026-12-04T11:46:30.5977710+08:00" endTime="2026-12-04T11:46:30.5977711+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="447b70fc-f6a7-4c00-9ded-e624c275adee">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Values differ&#xD;
+Expected: 2026-12-07T10:00:00.0000000&#xD;
+Actual:   2026-12-07T09:00:00.0000000</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各取自己阈值的时点() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06RequiredQuantityPropagationTests.cs:line 59&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.子件累计不足_返回失败并给出已累计量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0f2d236e-7949-1fc5-09f0-6e9cef8667c9">
+      <Execution id="65b57120-c60f-4577-98ff-126076f529cf" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="子件累计不足_返回失败并给出已累计量" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.不同Stage批_按完工顺序累计" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="31acbb2d-5a05-785e-7fa8-d2cdfe4bdede">
+      <Execution id="a4a400f0-add1-4255-a875-c98f9df61f4a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="不同Stage批_按完工顺序累计" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同一物理批多道OP_数量不加倍" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0">
+      <Execution id="ea858289-3020-4805-993e-9df2007ef647" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="同一物理批多道OP_数量不加倍" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.父需一百_必须等到第二阈值时点" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c6fb943a-d414-1e90-ec0e-8ecddd2bc660">
+      <Execution id="13454ac3-e37c-4eba-a7c6-b70e4fa9f350" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="父需一百_必须等到第二阈值时点" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同父同子两条边_不猜不消费" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f8c55ee4-7832-f9e9-b018-e6ce9e36b283">
+      <Execution id="e5cb9ea6-43e3-4dbd-870b-3fcca93509d3" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="同父同子两条边_不猜不消费" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各取自己阈值的时点" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="dd520058-df02-d559-7b52-cbff5aadf2e1">
+      <Execution id="447b70fc-f6a7-4c00-9ded-e624c275adee" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="六十比四十_两父各取自己阈值的时点" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.Lag只加一次" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="524c50db-9e20-441d-54b8-65ad82ef175b">
+      <Execution id="4676f972-1633-432e-be60-083d467dd480" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="Lag只加一次" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0" executionId="ea858289-3020-4805-993e-9df2007ef647" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0f2d236e-7949-1fc5-09f0-6e9cef8667c9" executionId="65b57120-c60f-4577-98ff-126076f529cf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="524c50db-9e20-441d-54b8-65ad82ef175b" executionId="4676f972-1633-432e-be60-083d467dd480" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f8c55ee4-7832-f9e9-b018-e6ce9e36b283" executionId="e5cb9ea6-43e3-4dbd-870b-3fcca93509d3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c6fb943a-d414-1e90-ec0e-8ecddd2bc660" executionId="13454ac3-e37c-4eba-a7c6-b70e4fa9f350" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="31acbb2d-5a05-785e-7fa8-d2cdfe4bdede" executionId="a4a400f0-add1-4255-a875-c98f9df61f4a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="dd520058-df02-d559-7b52-cbff5aadf2e1" executionId="447b70fc-f6a7-4c00-9ded-e624c275adee" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="7" executed="7" passed="6" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.35]       Assert.Equal() Failure: Values differ&#xD;
+[xUnit.net 00:00:00.35]       Expected: 2026-12-07T10:00:00.0000000&#xD;
+[xUnit.net 00:00:00.35]       Actual:   2026-12-07T09:00:00.0000000&#xD;
+[xUnit.net 00:00:00.35]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.35]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06RequiredQuantityPropagationTests.cs(59,0): at LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各取自己阈值的时点()&#xD;
+[xUnit.net 00:00:00.35]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.35]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.36]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-04T11:46:30.5967860+08:00">
+        <Text>[xUnit.net 00:00:00.35]     LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各取自己阈值的时点 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

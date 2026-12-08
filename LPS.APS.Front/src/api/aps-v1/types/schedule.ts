@@ -42,7 +42,7 @@
  *     ⇒ 我方**按行渲染**，不套用键①②的分类文案（详见 `types/mes.ts`）。
  *
  * 2026-11-20：补两处后端已落码的投影键（依据 5号位-2026-11-20-复函-P01-P13收口v0.2清单十七项逐条裁决_三条可投影已落码B1F1J1_其余不可原因与后移给足-给4号位抄3号位.md
- *   §一 B1「阶段中文名 / 大工艺类目」与 §一 F1「负荷行部门三列」）：
+ *   §一 B1「阶段中文名 / 阶段类目」与 §一 F1「负荷行部门三列」）：
  *   · `TaskListItemDto` 增 `stageName` / `stageCategoryName`（源 = APS 内 `ext_MES_StageDict`，
  *     字典缺码 ⇒ 后端给 null ⇒ **整键省略 = 「未提供」**，前端不造译名）。
  *   · `ResourceLoadRowDto` 增 `productionDepartmentId` / `departmentCode` / `departmentName`
@@ -78,6 +78,32 @@
  * 2026-11-29：`GanttTaskDto` 补 `manualSlotCode`（依据 5号位-2026-11-23-复函4号位-九函批十件落码候提交
  *   §一.9 键 #5「任务行 `manualSlotCode`」——人工能力槽成资源行后，任务行自带槽编码）。
  *   ⚠️ 缺键 = 后端未下发（≠「没有人工槽」）⇒ 前端按缺键处理，不自造槽名。
+ *
+ * 2026-12-02：按 5号位-2026-12-02-复4号位抄0号位-甘特与资源负荷七项回执_R1R2R3已落码… 补 **R1/R2/R3**
+ *   三组已落码投影（r14613～r14616；dev 实测已到位）：
+ *   · **R1**（`GanttTaskDto`）：`operationName`（`t.OperationName`）、`stageName`
+ *     （`LEFT JOIN ext_MES_StageDict sd ON sd.StageCode = t.StageCode` ⇒ `sd.StageName`）。
+ *     ⚠️ 此前本文件注释写「`operationName` 已撤（Task 表无此列）」——**该结论作废**：
+ *       该列**库里一直有**（清单读面早已 select），只是本地实体镜像 `Task.cs` 落后；
+ *       甘特读面此刻才补上投影 ⇒ 前端工序名改「后端直给优先」。
+ *   · **R2**（`TaskListItemDto`）：`stageExecutionBatchKey`（`t.StageExecutionBatchDraftKey`）＋
+ *     `stageExecutionBatchQty`（`t.StageExecutionBatchQty`）——**执行批归组键与整批数量**
+ *     （同键多行＝同批多工序；本行 `quantity` ≠ 整批数量 ⇒ 拆批差异一眼可见）。
+ *   · **R3**：`GanttTaskDto` / `TaskListItemDto` 增 `rootOrderNo` ＋ `rootOrderCount`；
+ *     `TaskListItemDto` 增 `orderId`；`TaskDetailResultDto` 增 `orderNo` / `orderQuantity` /
+ *     `orderMaterialCode` / `orderMaterialName`（**订单侧四字段**，与任务侧物料分别给、不互相顶替）。
+ *     ⚠️ `rootOrderCount` 语义：**0 = 无根订单**；**1 = `rootOrderNo` 有值**；
+ *       **>1 = `rootOrderNo` 为 null（多根不择一冒充）** ⇒ 前端多根时显「N 个根订单共担」。
+ *   · ⚠️ **A5 详情端点现返 500**（dev 实测 2026-12-02：`[Order]` 无 `MaterialName` 列，
+ *     R3 的订单侧 SQL 取了该列）⇒ 详情四字段**暂取不到**；已出函 5号位（见 20261202 复函）。
+ *
+ * 2026-12-03：`TaskListItemDto` 增 **`orderNo`**（**所属订单号**）
+ *   （依据 5号位-2026-12-02《复4号位-P05任务清单keyword补订单号第四路回执…》§七）：
+ *   · 语义＝**这张任务挂在哪张订单上**（`Order.OrderNo` ← `Task.OrderId`），
+ *     与 `rootOrderNo`（**顶层/根订单号**）是**两个不同的数**
+ *     ⇒ 页面**分两列各显、不混显**（「顶层订单号」≠「所属订单号」）。
+ *   · ⚠️ **后端尚未落码**（回执原文：可在页内富化顺带补 `orderNo` 键，≤200 行/页，
+ *     **等我方一句再落**）⇒ 本前端**先按可选键登记**，缺键显「未提供」，**不造单号**。
  */
 
 import type {
@@ -205,6 +231,18 @@ export interface GanttTaskDto {
   /** 主 Order（任务主要承接的订单；U04：可能与 taskShare 中其他 Order 共担） */
   orderId: number
   orderNo?: string
+  /**
+   * 顶层订单号（**根订单**，R3；5号位 2026-12-02 r14614/r14615 已落码）。
+   *
+   * 源 = `AllocationTaskShare.RootOrderId → [Order].OrderNo`（页内富化，HASH JOIN 姿势）。
+   * ⚠️ **多根时后端给 null 且 `rootOrderCount` > 1（不择一冒充）** ⇒ 前端显「N 个根订单共担」。
+   * ⚠️ 缺键 = 该任务没有根订单（`rootOrderCount` = 0）⇒ 与「多根」是**两回事**，不可混显。
+   */
+  rootOrderNo?: string | null
+  /**
+   * 顶层订单个数（R3）：**0** = 无根订单；**1** = `rootOrderNo` 有值；**>1** = 多根（`rootOrderNo` 为 null）。
+   */
+  rootOrderCount?: number
   /** 适用 Domain（U01） */
   domainKey: DomainKey
   materialId: number
@@ -213,9 +251,16 @@ export interface GanttTaskDto {
   resourceId?: number
   operationCode: string
   operationSeq: number
+  /**
+   * 工序名（**R1 已落码**：甘特 SQL 增 `t.OperationName`，r14614/r14615）。
+   *
+   * ⚠️ 此前本字段**不在甘特读面**（前端只能用清单读面回补，覆盖率约 5%）⇒ 此刻起改**后端直给优先**。
+   * ⚠️ 该列由 2号位 `PeggingOrchestrator` 按 (MaterialId, ProductionDepartmentId, OperationCode)
+   *   三元唯一命中 `RoutingOperation` 回填，多值/未命中一律 null ⇒ **缺键 = 未判定，不猜译名**。
+   */
+  operationName?: string
   /*
    * 任务清单信息补全（5号位 2026-11-05 知会，r14043/14044）：10 个可选键，缺值整键省略。
-   * `operationName` 已撤（Task 表无此列）⇒ 工序语义按 operationCode + stageCode 呈现。
    */
   /** 生产部门 Id（Task.ProductionDepartmentId） */
   productionDepartmentId?: number
@@ -223,6 +268,13 @@ export interface GanttTaskDto {
   departmentName?: string
   /** 阶段码（Task.StageCode） */
   stageCode?: string
+  /**
+   * 阶段中文名（**R1 已落码**：`LEFT JOIN ext_MES_StageDict sd ON sd.StageCode = t.StageCode`
+   * ⇒ `sd.StageName`；与 P05 清单位 `stageName` **同源同义**）。
+   *
+   * ⚠️ 字典缺码 ⇒ 后端给 null ⇒ **整键省略 = 「未提供」** ⇒ 前端回落冻结字典 `stageLabelOf`，仍无则显原码。
+   */
+  stageName?: string | null
   /** 任务类型（Task.TaskType；现全库单值 PRODUCTION） */
   taskType?: string
   /** 路线码（Task.RouteCode；实库多为通用快照 DEFAULT，不可用作对合键） */
@@ -824,7 +876,7 @@ export interface TaskListItemDto {
    */
   stageName?: string | null
   /**
-   * 大工艺类目中文名（5号位 2026-11-20 复函 B1 / r14321）。
+   * 阶段类目中文名（5号位 2026-11-20 复函 B1 / r14321）。
    *
    * ⚠️ 源字典缺码 ⇒ null = 未提供（**不是**「无类目」）
    */
@@ -881,6 +933,44 @@ export interface TaskListItemDto {
   isCriticalPath: boolean
   /** 任务类型（现全库单值 PRODUCTION） */
   taskType: string
+  /**
+   * 所属订单 Id（**R3 已落码**；`Task.OrderId` ⇒ 内部号，**列表不显示、只作关联**）。
+   *
+   * ⚠️ 这是**订单内部 Id**，不是订单号；订单号用 `rootOrderNo`（顶层订单号）显示。
+   */
+  orderId?: number
+  /**
+   * 所属订单号（2026-12-03 登记；源 = `Task.OrderId → [Order].OrderNo`）。
+   *
+   * ⚠️ **与 `rootOrderNo`（顶层/根订单号）是两个不同的数**：
+   *   「所属订单号」＝**这张任务挂在哪张订单上**；「顶层订单号」＝**它替哪个根订单供的货**
+   *   ⇒ 页面分两列各显，**不混显**、不互相顶替。
+   * ⚠️ **后端尚未落码**（5号位 回执 §七：可在页内富化顺带补 `orderNo`，**等我方一句再落**）
+   *   ⇒ 缺键＝「未提供」，前端**不造单号**、不拿 `orderId` 顶替。
+   */
+  orderNo?: string | null
+  /**
+   * 顶层订单号（**根订单**，R3；源 = `AllocationTaskShare.RootOrderId → [Order].OrderNo`）。
+   *
+   * ⚠️ **多根时后端给 null 且 `rootOrderCount` > 1（不择一冒充）**；`rootOrderCount` = 0 = 无根订单。
+   */
+  rootOrderNo?: string | null
+  /** 顶层订单个数（R3）：0 = 无根订单；1 = `rootOrderNo` 有值；>1 = 多根（`rootOrderNo` 为 null）。 */
+  rootOrderCount?: number
+  /**
+   * 执行批归组键（**R2 已落码**；`t.StageExecutionBatchDraftKey`）。
+   *
+   * ⚠️ 同一键的**多行＝同一执行批的多道工序**（每道工序一行、共享同一个 `taskNo`）
+   *   ⇒ 「明细行看着重复」是这个口径，**不是脏数据**。
+   */
+  stageExecutionBatchKey?: string
+  /**
+   * 整批数量（**R2 已落码**；`t.StageExecutionBatchQty`）。
+   *
+   * ⚠️ 这是**整批的数量**，本行的 `quantity` 是**这一行（这一道工序）**的数量
+   *   ⇒ 一批 136 被拆成 68/68 时，两行的 `quantity` = 68 而 `stageExecutionBatchQty` = 136。
+   */
+  stageExecutionBatchQty?: number
   /** 生产指示号（= `Task.MTS_InstructionNo`；JSON 键 `mtsInstructionNo`） */
   mtsInstructionNo?: string
   /**
@@ -954,6 +1044,23 @@ export interface TaskDetailResultDto {
   dataCutoffTime?: IsoDateTime
   /** 订单份额（**逐行全量**：共享 Task 多根订单逐行给，不贴单一订单） */
   shares?: TaskShareDetailDto[]
+  /**
+   * 所属订单号（**R3 已落码**；源 = `[Order].OrderNo`，按 `Task.OrderId` 直读）。
+   *
+   * ⚠️ 这是**任务所属订单**（主订单），**不是**顶层/根订单
+   *   （顶层订单号在 `task.rootOrderNo` 与 `shares[].rootOrderNo`）⇒ 两者分别给、不互相顶替。
+   */
+  orderNo?: string | null
+  /**
+   * 订单数量（**R3 已落码**；源 = `[Order].Quantity`）。
+   *
+   * ⚠️ 这是**订单的需求净量**，与任务侧「计划数量」（`task.quantity`）是**两个数** ⇒ 不得互相顶替。
+   */
+  orderQuantity?: number | null
+  /** 订单侧物料编码（R3；源 = `[Order].MaterialCode`） */
+  orderMaterialCode?: string | null
+  /** 订单侧品名（R3；源 = `[Order].MaterialName` ⇒ 需 JOIN `Material`） */
+  orderMaterialName?: string | null
   /** 份额是否由后端下发（false = 未提供；true = 已下发，即使为空数组） */
   sharesProvided?: boolean
   /**

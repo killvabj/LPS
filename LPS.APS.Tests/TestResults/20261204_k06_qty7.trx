@@ -1,0 +1,100 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="112a92ec-ca1b-4ef6-877c-f548c2a6e78a" name="C02525@CN1000-7050D4HV 2026-12-04 12:03:16" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T12:03:16.1572126+08:00" queuing="2026-12-04T12:03:16.1572130+08:00" start="2026-12-04T12:03:15.3756995+08:00" finish="2026-12-04T12:03:16.1657871+08:00" />
+  <TestSettings name="default" id="37cae809-6922-4a3b-86fd-0d7294667c90">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_12_03_16" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="885de693-ea89-4925-923e-f57c64c33d0e" testId="0f2d236e-7949-1fc5-09f0-6e9cef8667c9" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.子件累计不足_返回失败并给出已累计量" computerName="CN1000-7050D4HV" duration="00:00:00.0007534" startTime="2026-12-04T12:03:16.1116489+08:00" endTime="2026-12-04T12:03:16.1116489+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="885de693-ea89-4925-923e-f57c64c33d0e" />
+    <UnitTestResult executionId="9edf56d3-b8a1-468e-b231-6c132e2b0087" testId="134692ec-3d21-ba5f-64c1-9c6afc0228d0" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_多消费子件无份额_回落并留痕" computerName="CN1000-7050D4HV" duration="00:00:00.0069219" startTime="2026-12-04T12:03:16.1067240+08:00" endTime="2026-12-04T12:03:16.1067241+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9edf56d3-b8a1-468e-b231-6c132e2b0087" />
+    <UnitTestResult executionId="ac6c3ee5-e1f1-4994-8c59-e701ce8dff02" testId="d667ddcd-3954-0f84-32a6-210faa0ef6ce" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.无份额证据_不冒充归属_拒绝消费" computerName="CN1000-7050D4HV" duration="00:00:00.0001808" startTime="2026-12-04T12:03:16.1282840+08:00" endTime="2026-12-04T12:03:16.1282841+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ac6c3ee5-e1f1-4994-8c59-e701ce8dff02" />
+    <UnitTestResult executionId="8275987f-0c0e-4478-8ada-6c5f2e8853a5" testId="c2c6f332-c561-e968-9fe1-732e51b4ace6" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各按自己的份额序号取时点" computerName="CN1000-7050D4HV" duration="00:00:00.0003944" startTime="2026-12-04T12:03:16.1105316+08:00" endTime="2026-12-04T12:03:16.1105317+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8275987f-0c0e-4478-8ada-6c5f2e8853a5" />
+    <UnitTestResult executionId="5a02d2c6-090c-4da9-a899-e94b1adee61e" testId="524c50db-9e20-441d-54b8-65ad82ef175b" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.Lag只加一次" computerName="CN1000-7050D4HV" duration="00:00:00.0116335" startTime="2026-12-04T12:03:16.0997408+08:00" endTime="2026-12-04T12:03:16.0997533+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5a02d2c6-090c-4da9-a899-e94b1adee61e" />
+    <UnitTestResult executionId="78228dc8-9939-467f-bca9-9ed4529ac3c2" testId="314b918f-72cc-8eb3-fd8c-c983b875e382" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_单消费子件无份额_整批归属无歧义_按整批累计" computerName="CN1000-7050D4HV" duration="00:00:00.0023920" startTime="2026-12-04T12:03:16.1092105+08:00" endTime="2026-12-04T12:03:16.1092107+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="78228dc8-9939-467f-bca9-9ed4529ac3c2" />
+    <UnitTestResult executionId="3782ffec-844c-481e-8e5d-fcd787a0424c" testId="44231aae-0bcd-3af6-e82c-b6481167b596" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_真实边与份额可用时抬高到阈值时点" computerName="CN1000-7050D4HV" duration="00:00:00.0002978" startTime="2026-12-04T12:03:16.1108253+08:00" endTime="2026-12-04T12:03:16.1108254+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3782ffec-844c-481e-8e5d-fcd787a0424c" />
+    <UnitTestResult executionId="4e325142-4a6b-4c5f-8893-c1366f3bc2e2" testId="1f0c87ed-8921-fdec-6985-16e227fe3d2e" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_逐边阈值可早于等全部子件完工" computerName="CN1000-7050D4HV" duration="00:00:00.0002784" startTime="2026-12-04T12:03:16.1282503+08:00" endTime="2026-12-04T12:03:16.1282504+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4e325142-4a6b-4c5f-8893-c1366f3bc2e2" />
+    <UnitTestResult executionId="ae933cb8-425f-41c4-81f8-9d451e5642fc" testId="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同一物理批多道OP_数量不加倍" computerName="CN1000-7050D4HV" duration="00:00:00.0002448" startTime="2026-12-04T12:03:16.1281462+08:00" endTime="2026-12-04T12:03:16.1281462+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ae933cb8-425f-41c4-81f8-9d451e5642fc" />
+    <UnitTestResult executionId="00dac72c-1a4f-494e-a5ef-eee9d83676a9" testId="f00c51b6-f513-946e-70d1-60e5db3c59f4" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同序号两份批_父需一百须等第二份" computerName="CN1000-7050D4HV" duration="00:00:00.0001907" startTime="2026-12-04T12:03:16.1118407+08:00" endTime="2026-12-04T12:03:16.1118408+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="00dac72c-1a4f-494e-a5ef-eee9d83676a9" />
+    <UnitTestResult executionId="e3a27263-11cc-468d-b00b-86ac2b29194f" testId="f8c55ee4-7832-f9e9-b018-e6ce9e36b283" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同父同子两条边_不猜不消费" computerName="CN1000-7050D4HV" duration="00:00:00.0003474" startTime="2026-12-04T12:03:16.1122563+08:00" endTime="2026-12-04T12:03:16.1122564+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e3a27263-11cc-468d-b00b-86ac2b29194f" />
+    <UnitTestResult executionId="1b2cc0ea-4fcd-4dc6-b915-47bfc1906294" testId="93a7c6ca-41fb-2861-b976-49e1da9958b2" testName="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_无份额证据_不抬高且留痕" computerName="CN1000-7050D4HV" duration="00:00:00.0008380" startTime="2026-12-04T12:03:16.1100924+08:00" endTime="2026-12-04T12:03:16.1100925+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1b2cc0ea-4fcd-4dc6-b915-47bfc1906294" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.无份额证据_不冒充归属_拒绝消费" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d667ddcd-3954-0f84-32a6-210faa0ef6ce">
+      <Execution id="ac6c3ee5-e1f1-4994-8c59-e701ce8dff02" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="无份额证据_不冒充归属_拒绝消费" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.子件累计不足_返回失败并给出已累计量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0f2d236e-7949-1fc5-09f0-6e9cef8667c9">
+      <Execution id="885de693-ea89-4925-923e-f57c64c33d0e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="子件累计不足_返回失败并给出已累计量" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.六十比四十_两父各按自己的份额序号取时点" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c2c6f332-c561-e968-9fe1-732e51b4ace6">
+      <Execution id="8275987f-0c0e-4478-8ada-6c5f2e8853a5" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="六十比四十_两父各按自己的份额序号取时点" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_真实边与份额可用时抬高到阈值时点" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="44231aae-0bcd-3af6-e82c-b6481167b596">
+      <Execution id="3782ffec-844c-481e-8e5d-fcd787a0424c" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="P4下界_真实边与份额可用时抬高到阈值时点" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同序号两份批_父需一百须等第二份" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f00c51b6-f513-946e-70d1-60e5db3c59f4">
+      <Execution id="00dac72c-1a4f-494e-a5ef-eee9d83676a9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="同序号两份批_父需一百须等第二份" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_单消费子件无份额_整批归属无歧义_按整批累计" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="314b918f-72cc-8eb3-fd8c-c983b875e382">
+      <Execution id="78228dc8-9939-467f-bca9-9ed4529ac3c2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="P4下界_单消费子件无份额_整批归属无歧义_按整批累计" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同一物理批多道OP_数量不加倍" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0">
+      <Execution id="ae933cb8-425f-41c4-81f8-9d451e5642fc" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="同一物理批多道OP_数量不加倍" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_多消费子件无份额_回落并留痕" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="134692ec-3d21-ba5f-64c1-9c6afc0228d0">
+      <Execution id="9edf56d3-b8a1-468e-b231-6c132e2b0087" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="P4下界_多消费子件无份额_回落并留痕" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.同父同子两条边_不猜不消费" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f8c55ee4-7832-f9e9-b018-e6ce9e36b283">
+      <Execution id="e3a27263-11cc-468d-b00b-86ac2b29194f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="同父同子两条边_不猜不消费" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_无份额证据_不抬高且留痕" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="93a7c6ca-41fb-2861-b976-49e1da9958b2">
+      <Execution id="1b2cc0ea-4fcd-4dc6-b915-47bfc1906294" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="P4下界_无份额证据_不抬高且留痕" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.P4下界_逐边阈值可早于等全部子件完工" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="1f0c87ed-8921-fdec-6985-16e227fe3d2e">
+      <Execution id="4e325142-4a6b-4c5f-8893-c1366f3bc2e2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="P4下界_逐边阈值可早于等全部子件完工" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests.Lag只加一次" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="524c50db-9e20-441d-54b8-65ad82ef175b">
+      <Execution id="5a02d2c6-090c-4da9-a899-e94b1adee61e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06RequiredQuantityPropagationTests" name="Lag只加一次" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="0f2d236e-7949-1fc5-09f0-6e9cef8667c9" executionId="885de693-ea89-4925-923e-f57c64c33d0e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="134692ec-3d21-ba5f-64c1-9c6afc0228d0" executionId="9edf56d3-b8a1-468e-b231-6c132e2b0087" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d667ddcd-3954-0f84-32a6-210faa0ef6ce" executionId="ac6c3ee5-e1f1-4994-8c59-e701ce8dff02" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c2c6f332-c561-e968-9fe1-732e51b4ace6" executionId="8275987f-0c0e-4478-8ada-6c5f2e8853a5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="524c50db-9e20-441d-54b8-65ad82ef175b" executionId="5a02d2c6-090c-4da9-a899-e94b1adee61e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="314b918f-72cc-8eb3-fd8c-c983b875e382" executionId="78228dc8-9939-467f-bca9-9ed4529ac3c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="44231aae-0bcd-3af6-e82c-b6481167b596" executionId="3782ffec-844c-481e-8e5d-fcd787a0424c" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1f0c87ed-8921-fdec-6985-16e227fe3d2e" executionId="4e325142-4a6b-4c5f-8893-c1366f3bc2e2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ec1b600d-b7f5-c5a9-b0d1-ec32bb852aa0" executionId="ae933cb8-425f-41c4-81f8-9d451e5642fc" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f00c51b6-f513-946e-70d1-60e5db3c59f4" executionId="00dac72c-1a4f-494e-a5ef-eee9d83676a9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f8c55ee4-7832-f9e9-b018-e6ce9e36b283" executionId="e3a27263-11cc-468d-b00b-86ac2b29194f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="93a7c6ca-41fb-2861-b976-49e1da9958b2" executionId="1b2cc0ea-4fcd-4dc6-b915-47bfc1906294" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="12" executed="12" passed="12" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.28]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.36]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

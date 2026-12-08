@@ -49,6 +49,17 @@
  *     两个错误码中文翻译、缺块 / 键存在零行分叉）；本轮只把已裁定口径钉进注释：
  *   「键删不掉」＝ **既定契约形态**（该函 §二 裁甲维持现状、§二.3 乙不采）
  *   ⇒ 页面**不提供**「删除这一块」入口；要停用某条规则请加回一行并把「生效」关掉。
+ *
+ * 2026-12-02：需求保护触发模型升级（3号位《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR ·
+ *   页面口径说明 v1.0_20261202》）：
+ *   - 触发语义 = 保护 ⇔ 订单类型 ∈ 「指定订单类型」（**必填门槛**，AND）∧ 其余触发（OR）
+ *     ⇒ 本页两处落地：
+ *     ① 「指定订单类型」行上标**「必填」**（值域仍是下拉多选：只认全称 SALES_ORDER /
+ *        PRODUCTION_INSTRUCTION，不许手填缩写）；
+ *     ② 「参数编辑」页签顶部加**非阻断提示**（门槛没选时出现，说清「怎么改」），
+ *        发布由 store 侧**发布前守卫**拦一道（保存草稿不拦）。
+ *   - 其余触发开关的悬停提示统一标注「门槛内 OR 触发之一」（见 parameterBlockFields.ts）。
+ *   - `TriggerConditionGroups`（DNF 触发组）执行侧未接线 ⇒ 前端**不展示、不生成**（本来就没有）。
  */
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -152,7 +163,8 @@ const {
   buffer,
   warehouseDictError,
   currentUnknownWarehouseCodes,
-  forkSourceUnknownCodes
+  forkSourceUnknownCodes,
+  lockThresholdMissing
 } = storeToRefs(paramStore)
 
 const detailNN = computed(() => currentDetail.value!)
@@ -1182,6 +1194,19 @@ onBeforeRouteLeave(async () => {
                   发布时会报错，建议改成字典里的真实仓库。
                 </ElAlert>
 
+                <!-- 非阻断提示：需求保护的「指定订单类型」是必填门槛，空着发布会被拦下 -->
+                <ElAlert
+                  v-if="lockThresholdMissing"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  class="tab-alert"
+                >
+                  <template #title>需求保护的「指定订单类型」还没选</template>
+                  它是保护的前置门槛：只有订单类型命中这个门槛、且剩余时间 / 延期 / VIP /
+                  成熟度里任意一项命中，需求才会被保护。发布时会被拦下，请先在「锁定策略」块里选好订单类型（没有这一项就点「新增字段」加上）。
+                </ElAlert>
+
                 <div v-for="blockKey in BLOCK_KEYS" :key="blockKey" class="block-iteration">
                   <!-- 跨厂LT 标准参数（快照顶层块 `$.CrossFactoryLeadTimeRules`：
                        2026-11-18 起是参数集版本的第 6 号内容子块，随通用版本 GET/PUT 读写；
@@ -1294,6 +1319,9 @@ onBeforeRouteLeave(async () => {
                             </ElTooltip>
                             <ElTag v-if="row.fixed" size="small" type="warning" effect="plain">
                               V1 固定
+                            </ElTag>
+                            <ElTag v-if="row.required" size="small" type="danger" effect="plain">
+                              必填
                             </ElTag>
                           </div>
                         </template>
@@ -2108,8 +2136,8 @@ onBeforeRouteLeave(async () => {
 
 /* 有说明的参数名：虚线下划线提示可悬停看取值域 */
 .param-label-hint {
-  border-bottom: 1px dashed #94a3b8;
   cursor: help;
+  border-bottom: 1px dashed #94a3b8;
 }
 
 .param-key {
@@ -2128,11 +2156,11 @@ onBeforeRouteLeave(async () => {
 }
 
 .filter-row {
+  display: flex;
   padding: 8px 12px;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2227,8 +2255,8 @@ onBeforeRouteLeave(async () => {
     }
 
     .ps-edit-btn {
-      padding: 0 4px;
       height: auto;
+      padding: 0 4px;
     }
   }
 
@@ -2312,8 +2340,8 @@ onBeforeRouteLeave(async () => {
 
 /* 锚点资源编码（专属录入项） */
 .anchor-field {
-  margin-top: 12px;
   max-width: 520px;
+  margin-top: 12px;
 
   .anchor-field-label {
     margin-bottom: 6px;
@@ -2366,19 +2394,19 @@ onBeforeRouteLeave(async () => {
 }
 
 .param-block-section {
-  margin-bottom: 20px;
   padding: 12px 14px;
+  margin-bottom: 20px;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
 
   .block-header {
     display: flex;
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+    border-bottom: 1px dashed #e2e8f0;
     align-items: center;
     gap: 12px;
-    margin-bottom: 10px;
-    padding-bottom: 8px;
-    border-bottom: 1px dashed #e2e8f0;
 
     .block-title {
       margin: 0;
@@ -2425,17 +2453,17 @@ onBeforeRouteLeave(async () => {
 
 .add-field-hint {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: -6px;
   padding-left: 90px;
+  margin-top: -6px;
   font-size: 12px;
   color: #64748b;
+  align-items: center;
+  gap: 8px;
 }
 
 .inert-note {
-  margin: 8px 0 0;
   padding-left: 90px;
+  margin: 8px 0 0;
   font-size: 12px;
   line-height: 1.6;
   color: #b45309;
@@ -2443,13 +2471,13 @@ onBeforeRouteLeave(async () => {
 
 .save-bar {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 16px;
   padding: 10px 14px;
+  margin-top: 16px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
+  align-items: center;
+  gap: 12px;
 }
 
 /* Diff */
@@ -2473,8 +2501,8 @@ onBeforeRouteLeave(async () => {
 
 /* 表头提示（生效起 / 生效止 的语义说明） */
 .th-hint {
-  border-bottom: 1px dashed #94a3b8;
   cursor: help;
+  border-bottom: 1px dashed #94a3b8;
 }
 
 .diff-old {

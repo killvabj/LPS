@@ -28,6 +28,16 @@
  *   2026-11-09 起「以 0号位 11-04 工作簿为标准」：工作簿未收录的字段不显示在维护面，
  *   见 `NOT_IN_WORKBOOK_FIELDS`（工作簿查无的采购 ETA 两项 + 需求成熟度两项，
  *   以及「默认采购提前期 / 到货可用偏移」两个专属编辑器已撤）。
+ *
+ * 2026-12-02：需求保护触发模型升级（3号位《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR ·
+ *   页面口径说明 v1.0_20261202》）：
+ *   - 触发语义改为「保护 ⇔ 订单类型 ∈ ProtectedOrderTypes（**必须门槛**，AND）∧ 其余触发（OR）」
+ *     ⇒ `Trigger.ProtectedOrderTypes` 升为**必填**（`required: true`；后端发布校验报
+ *     `INVALID_LOCK_ORDERTYPES`：`GovernanceVersionService.cs:1609-1617`）。
+ *   - 其余触发开关（`UseRemainingTimeThreshold` / `ProtectDelayed` / `ProtectVipTier` /
+ *     `ProtectMaturityStatus`）的提示语统一标注「门槛内 OR 触发之一」。
+ *   - 值域仍只认**存储全称** `SALES_ORDER` / `PRODUCTION_INSTRUCTION`（缩写 SO / WO 门槛永不命中）。
+ *   - `TriggerConditionGroups`（DNF 触发组）执行侧未接线 ⇒ 前端**不展示、不生成**（本表本来就没有它）。
  */
 
 import type { BlockKey } from './types/rule'
@@ -97,6 +107,15 @@ export interface BlockFieldDef {
   hint?: string
   /** 维护责任分类；**缺省 = A/B（用户可编辑）**。只有 C/D/E/F/H 需要显式标注 */
   maintenance?: MaintenanceClass
+  /**
+   * 是否**必填**（后端发布校验会拦的字段）。
+   *
+   * ⚠️ 2026-12-02：目前只有 `Trigger.ProtectedOrderTypes`（需求保护触发门槛）。
+   *   前端只做两件事：**行上标「必填」** ＋ **发布前守卫拦一道**；
+   *   真正的闸门在后端（`INVALID_LOCK_ORDERTYPES`），前端**不注入默认值**
+   *   （3号位 2026-10-25 §C-AN-3：不注入任何默认值，空块在用户完成真实输入前保持空）。
+   */
+  required?: boolean
 }
 
 /* ===== ① 锁定策略（LockBlock）=====
@@ -121,12 +140,24 @@ export interface BlockFieldDef {
  *     工作簿样例 `["SO"]` 是**示例值、直接发布必然不命中**（0号位 2026-11-04 处置建议明写「不用示例 SO 直接发布」）。
  */
 
+/**
+ * 需求保护触发门槛（`Lock.Trigger.ProtectedOrderTypes`）的块内路径。
+ *
+ * 3号位 2026-12-02《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR · 页面口径说明 v1.0》：
+ * 订单类型升为**必须前置门槛**（与剩余时间 / 延期 / VIP / 成熟度 这些 OR 触发项是「AND」关系）
+ * ⇒ 门槛为空时后端发布校验报 `INVALID_LOCK_ORDERTYPES` 拦下
+ * （`GovernanceVersionService.cs:1609-1617`）。
+ *
+ * ⚠️ 前端只**读**这个路径做发布前守卫，**不预填、不改写**（3号位 2026-10-25 §C-AN-3）。
+ */
+export const PROTECTED_ORDER_TYPES_PATH: readonly string[] = ['Trigger', 'ProtectedOrderTypes']
+
 const LOCK_FIELDS: BlockFieldDef[] = [
   {
     path: 'Trigger.UseRemainingTimeThreshold',
     label: '按剩余时间触发保护',
     kind: 'BOOL',
-    hint: '剩余时间小于正常提前期时触发保护'
+    hint: '门槛内 OR 触发之一：剩余时间小于正常提前期时触发保护（前提是订单类型已命中「指定订单类型」这个门槛）'
   },
   {
     path: 'Trigger.RemainingTimeThresholdHours',
@@ -134,10 +165,20 @@ const LOCK_FIELDS: BlockFieldDef[] = [
     kind: 'NUMBER',
     min: 0.01,
     step: 1,
-    hint: '开启「按剩余时间触发保护」时必须大于 0'
+    hint: '开启「按剩余时间触发保护」时必须大于 0（该开关属门槛内的 OR 触发项之一）'
   },
-  { path: 'Trigger.ProtectDelayed', label: '保护已延期需求', kind: 'BOOL' },
-  { path: 'Trigger.ProtectVipTier', label: '保护 VIP 客户', kind: 'BOOL' },
+  {
+    path: 'Trigger.ProtectDelayed',
+    label: '保护已延期需求',
+    kind: 'BOOL',
+    hint: '门槛内 OR 触发之一：需求已延期时触发保护（前提是订单类型已命中「指定订单类型」这个门槛）'
+  },
+  {
+    path: 'Trigger.ProtectVipTier',
+    label: '保护 VIP 客户',
+    kind: 'BOOL',
+    hint: '门槛内 OR 触发之一：客户等级命中「VIP 客户标识」时触发保护（前提是订单类型已命中「指定订单类型」这个门槛）'
+  },
   {
     path: 'Trigger.VipTierValue',
     label: 'VIP 客户标识',
@@ -148,13 +189,14 @@ const LOCK_FIELDS: BlockFieldDef[] = [
     path: 'Trigger.ProtectedOrderTypes',
     label: '指定订单类型',
     kind: 'TEXT_LIST',
-    hint: '订单类型多选：SALES_ORDER（客户订单）/ PRODUCTION_INSTRUCTION（生产指示）；只能从清单里选，填错永远不命中'
+    required: true,
+    hint: '必填门槛：只有订单类型属于这里列出的类型，需求才可能被保护；其余触发条件（剩余时间 / 延期 / VIP / 成熟度）是「命中任意一个即可」的 OR 关系。取值只能用全称 SALES_ORDER（客户订单）/ PRODUCTION_INSTRUCTION（生产指示），写 SO / WO 这类缩写门槛永远不命中；也不能留空，留空发布会被拦下'
   },
   {
     path: 'Trigger.ProtectMaturityStatus',
     label: '按需求成熟度触发保护',
     kind: 'BOOL',
-    hint: '成熟度命中下方清单中任一值时触发保护'
+    hint: '门槛内 OR 触发之一：成熟度命中下方清单中任一值时触发保护（前提是订单类型已命中「指定订单类型」这个门槛）'
   },
   {
     path: 'Trigger.MaturityStatusValues',

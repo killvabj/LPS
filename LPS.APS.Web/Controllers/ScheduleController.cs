@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using LPS.APS.Application.Services.Query;
 using LPS.APS.Application.Services.Query.Dto;
+using LPS.APS.BusinessRules.Services;   // PV 可见性门（Owner 12-02 裁定）
 using LPS.APS.Core.Authorization;
 using LPS.APS.Shared.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -28,13 +29,16 @@ namespace LPS.APS.Web.Controllers;
 public class ScheduleController : ControllerBase
 {
     private readonly IScheduleQueryService _queryService;
+    private readonly PlanVersionVisibilityGate _planVersionGate;
     private readonly ILogger<ScheduleController> _logger;
 
     public ScheduleController(
         IScheduleQueryService queryService,
+        PlanVersionVisibilityGate planVersionGate,
         ILogger<ScheduleController> logger)
     {
         _queryService = queryService;
+        _planVersionGate = planVersionGate;
         _logger = logger;
     }
 
@@ -96,6 +100,10 @@ public class ScheduleController : ControllerBase
                 "resourceIds 不支持数组下标写法（resourceIds[]），请使用重复键：?resourceIds=1&resourceIds=2");
         }
 
+        var blockReason = await BlockReasonAsync(planVersionId);
+        if (blockReason is not null)
+            return ApiResponse<GanttDataDto>.Fail(409, blockReason);
+
         var ganttDepts = string.IsNullOrWhiteSpace(departmentIds)
             ? null
             : departmentIds.Split(',', StringSplitOptions.RemoveEmptyEntries)
@@ -134,6 +142,10 @@ public class ScheduleController : ControllerBase
                 "resourceIds 不支持数组下标写法（resourceIds[]），请使用重复键：?resourceIds=1&resourceIds=2");
         }
 
+        var blockReason = await BlockReasonAsync(planVersionId);
+        if (blockReason is not null)
+            return ApiResponse<GanttBucketsDto>.Fail(409, blockReason);
+
         var data = await _queryService.GetGanttBucketsAsync(
             GetCurrentUserId(), planVersionId, from, to, bucket, resourceIds, cancellationToken);
         return ApiResponse<GanttBucketsDto>.Success(data);
@@ -143,7 +155,8 @@ public class ScheduleController : ControllerBase
     /// P05 任务清单（11-16 矩阵 A4，5号位）：<c>GET /api/schedule/tasks/{planVersionId}</c>——
     /// 一行=一个真实 <c>Task.Id</c>（不按 TaskNo 折叠）；<c>total</c>=服务端全量命中、<c>items</c>=本页已加载，两数分开。
     /// 筛选：<c>from/to</c>（naive 墙钟窗，NULL 计划时刻恒保留——同甘特窗口件）、<c>resourceIds</c>（重复键；
-    /// <c>resourceIds[]</c> 真 400）、<c>stageCodes</c>/<c>departmentIds</c>（逗号）、<c>keyword</c>（物料码/名/TaskNo 三路）、
+    /// <c>resourceIds[]</c> 真 400）、<c>stageCodes</c>/<c>departmentIds</c>（逗号）、
+    /// <c>keyword</c>（**四路：物料码/物料名/任务号/所属订单号**——订单号于 12-02 补，与甘特 <c>orderNo</c> 同式；<c>total</c> 同步随过滤变化）、
     /// <c>status</c>（原值等值）、<c>hasWorkOrder</c>（三态：缺省=不过滤 true=有工单 false=无工单，**只是工单号列过滤，
     /// 不是"无需MES"分类**——分类权威未建，矩阵 Q-a）。
     /// 排序：<c>sortBy=plannedStart|quantity|materialCode|taskNo|id</c>（缺省 plannedStart）+ <c>sortDir=asc|desc</c>，非法⇒真 400。
@@ -167,6 +180,8 @@ public class ScheduleController : ControllerBase
         [FromQuery] string? sortDir = null,
         [FromQuery] int pageIndex = 1,
         [FromQuery] int pageSize = 50,
+        // R3（12-03 4号位）：false ⇒ 不做 COUNT、响应 total=null（默认 true＝现行为）。
+        [FromQuery] bool withTotal = true,
         CancellationToken cancellationToken = default)
     {
         if (Request.Query.ContainsKey("resourceIds[]") || Request.Query.ContainsKey("resourceIds[0]"))
@@ -188,11 +203,16 @@ public class ScheduleController : ControllerBase
                 .Select(x => int.Parse(x.Trim())).ToList();
         }
 
+        var blockReason = await BlockReasonAsync(planVersionId);
+        if (blockReason is not null)
+            return ApiResponse<LPS.APS.Core.Dto.TaskListResultDto>.Fail(409, blockReason);
+
         var data = await _queryService.QueryTasksAsync(
             userId: GetCurrentUserId(), planVersionId: planVersionId, from: from, to: to,
             resourceIds: resourceIds, stageCodes: stages, operationCodes: ops, departmentIds: depts,
             keyword: keyword, status: status, hasWorkOrder: hasWorkOrder,
             sortBy: sortBy, sortDir: sortDir, pageIndex: pageIndex, pageSize: pageSize,
+            withTotal: withTotal,
             cancellationToken: cancellationToken);
         return ApiResponse<LPS.APS.Core.Dto.TaskListResultDto>.Success(data);
     }
@@ -240,6 +260,10 @@ public class ScheduleController : ControllerBase
                 "resourceIds 不支持数组下标写法（resourceIds[]），请使用重复键：?resourceIds=1&resourceIds=2");
         }
 
+        var blockReason = await BlockReasonAsync(planVersionId);
+        if (blockReason is not null)
+            return ApiResponse<LPS.APS.Core.Dto.ResourceLoadResultDto>.Fail(409, blockReason);
+
         var data = await _queryService.GetResourceLoadAsync(
             GetCurrentUserId(), planVersionId, from, to, resourceIds, cancellationToken);
         return ApiResponse<LPS.APS.Core.Dto.ResourceLoadResultDto>.Success(data);
@@ -254,8 +278,25 @@ public class ScheduleController : ControllerBase
         int planVersionId,
         CancellationToken cancellationToken = default)
     {
+        var blockReason = await BlockReasonAsync(planVersionId);
+        if (blockReason is not null)
+            return ApiResponse<ScheduleSummaryDto>.Fail(409, blockReason);
+
         var summary = await _queryService.GetSummaryAsync(GetCurrentUserId(), planVersionId, cancellationToken);
         return ApiResponse<ScheduleSummaryDto>.Success(summary);
+    }
+
+    /// <summary>
+    /// PV 可见性门（Owner 12-02 裁定「跑批中半成品 PV 不允许展示」；状态边界照 0号位 方案件 §5.1，
+    /// 与 order-query 四端点同一 <see cref="PlanVersionVisibilityGate"/>）。
+    /// 返回 <c>null</c>＝可读（或版本不存在，维持各端点原有 <c>versionExists</c> 语义）；
+    /// 非 null＝不可读原因，调用方以 **信封 code=409**（HTTP 200，与既有 <c>ApiResponse.Fail</c> 惯例一致）返回，
+    /// 绝不返回半截业务数据。
+    /// </summary>
+    private async Task<string?> BlockReasonAsync(int planVersionId)
+    {
+        var visibility = await _planVersionGate.CheckAsync(planVersionId);
+        return visibility.Readable ? null : (visibility.BlockReason ?? "计划版本暂不可查看");
     }
 
     /// <summary>解析当前登录用户 Id（无效时返回 0 → 范围解析为拒绝全部，安全默认）</summary>

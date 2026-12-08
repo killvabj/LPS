@@ -7,6 +7,10 @@
  *  - `GET /api/pegging-trace/summary`       汇总（总数 + 两类分布；`items` 恒空）
  *  - `GET /api/pegging-trace/unresolved`    **未闭合结果**（2026-11-30 4号位件 P07-R4；独立表）
  *  - `GET /api/pegging-trace/unresolved/count` 未闭合结果总数（同上）
+ *  - `GET /api/pegging-trace/supplies`      **供给清单（服务端归组）**（2026-12-01 R13/R15）
+ *  - `GET /api/pegging-trace/supplies/count` 供给来源总数（同上）
+ *  - `GET /api/pegging-trace/demands`       **需求级读面**（2026-12-01 R21-③；支持批量 rootOrderIds）
+ *  - `GET /api/pegging-trace/materials`     **物料候选**（2026-12-01 R18；类级 aps.plan.view）
  *
  * 职责边界：5号位只读 `PeggingSupplyAllocation`，不重算 Allocation。本页同样只读、零写调用。
  * 本模块**没有 mock 分支** —— 页面上的每个数字都必须来自真实端点。
@@ -21,15 +25,49 @@
  *   5号位 2026-11-30 4号位件 P07-R4 落码）：新增 `unresolved` / `unresolvedCount`
  *   两个方法（`GET /api/pegging-trace/unresolved` 与 `/unresolved/count`）。
  *   ⇒ 这类事实是「非正式、非承诺」结果，页面单列一个页签，**不与正式 Supply 混表**。
+ *
+ * 2026-12-01：接 **供给清单服务端归组**读面（依据 5号位 2026-12-01
+ *   《复函4号位：P07 五项回执》§一 **P07-R13** 落码）：新增 `supplies` / `suppliesCount`
+ *   两个方法（`GET /api/pegging-trace/supplies` 与 `/supplies/count`）。
+ *   ⇒ 供给清单主表改由后端归组（一行＝一个来源，覆盖全部来源），
+ *     前端**不再**用「前 200 笔窗口」在前端重算来源。
+ *   ⇒ 列表端点同时认 **`supplySourceKey`**（来源级下钻，库存类也能下钻）。
+ *
+ * 2026-12-01（本轮七）：按 5号位同日两份回执改三处读面
+ *   （依据《P07 筛选区 v1.3 与供给清单 v1.4 回执》**R15/R18/R21-③/R21-④/R22** 与
+ *    《P07 运行侧两问回执》**§三 Q3 / §四 Q6**）：
+ *   ① **`/supplies` 响应改包装对象** `{planVersionId, total, items[]}`（R15 / Q3 定稿）
+ *      ⇒ `supplies()` 统一解包成 `{ items, total }`；**dev 旧构建仍是裸数组** ⇒ 两种形状都认
+ *      （旧构建下 `total` 取不到 ⇒ 由 `suppliesCount()` 补，两者同一 WHERE）。
+ *   ② 新增 **`demands()`**（`GET /api/pegging-trace/demands`）：需求级读面，
+ *      **支持逗号多值 `rootOrderIds` 批量**（Q6：12 单一次 181ms，对照逐单 2.34s×12≈28s）。
+ *   ③ 新增 **`materials()`**（`GET /api/pegging-trace/materials`）：物料候选（R18，
+ *      类级 `aps.plan.view`、约 1.0s ⇒ **前端必须加防抖 + 最短 2 字符**）。
+ *
+ * 2026-12-02：`/supplies` 慢（22.96s）的定因与修复**对前端零改动**
+ *   （依据 5号位 2026-12-02《P07 供给清单聚合 22.96 秒定因与修复》回执）：
+ *   - 根因＝SQL 侧对**聚合列**做 `ORDER BY` 再加 `OFFSET/FETCH`（全列拖成 23s）；
+ *     去掉排序即 1.28s，加 `COUNT(*) OVER()` 即 **1.41s** ⇒ 修法＝**去 SQL 侧排序分页、
+ *     改进程内排序＋分页**（排序键 `AllocatedQtySum DESC, SupplySourceKey ASC`，与旧版一致）。
+ *   - ⇒ **契约形状不变**（`{planVersionId,total,items[]}`）、`skip`/`take` 语义不变（`take` ≤500）
+ *     ⇒ 本模块**不改**：前端**不发任何排序参数**、**不做本地排序**、**不用本地分页**
+ *     （页面顺序＝后端返回顺序＝与旧版同键同序）⇒ 前端零改动。
  */
 
 import { apsHttp } from './http'
 import type {
+  PeggingDemandListDto,
+  PeggingDemandRowDto,
+  PeggingMaterialCandidateDto,
+  PeggingMaterialQuery,
   PeggingTraceCountDto,
   PeggingTraceDto,
   PeggingTraceQuery,
   PeggingTraceSummaryDto,
   PeggingUnresolvedQuery,
+  PeggingSupplyGroupDto,
+  PeggingSupplyListDto,
+  PeggingSupplyQuery,
   UnresolvedSupplyResultDto
 } from './types'
 
@@ -99,5 +137,107 @@ export const peggingTraceApi = {
       silent: true
     })
     return r?.total ?? 0
+  },
+
+  /**
+   * **供给清单（服务端归组）**：一行＝**一个供给来源**（5号位 2026-12-01 复函 P07-R13 落码）
+   *
+   * - 端点：`GET /api/pegging-trace/supplies`（与列表**同一 WHERE 单源**，筛选参数全同）
+   * - 一行＝一个来源：有来源单据号 ⇒ `DOC:类型|厂|单号`；无 ⇒ `MAT:类型|厂|物料`
+   *   ⇒ **来源身份由后端给**，前端不自拼。
+   * - 实测（PV 999692）：来源 **53,429** 个 / 分配 **767,999** 笔（覆盖全部来源，
+   *   不再是前端窗口那几百笔的子集）。
+   *
+   * ---- 2026-12-01（本轮七）：响应形状定稿为**包装对象**（R15 / Q3）----
+   *   `{ planVersionId, total（来源数）, items: [...] }`
+   *   ⚠️ **dev 旧构建（r14568～r14571）返回裸数组** ⇒ 这里**两种形状都认**，
+   *     统一解包成 `{ items, total }`；旧构建下 `total` 为 null ⇒ 由 `suppliesCount()` 补
+   *     （两个端点同一 WHERE ⇒ 口径一致）。
+   *
+   * ⚠️ **超时放宽到 90s**（2026-12-01 dev 实测）：该端点**一次请求就要 26.4s**
+   *   （take=10 / 50 同为 26s ⇒ 耗时在**归组排序**上，不在返回行数上）。
+   *   回执称「`ORDER BY SUM(...)` 放派生表外层 ⇒ 1.05s」，dev 上并未生效（26.4s 正好
+   *   落在回执说的**同一 SELECT 内排序**那条 25.4s 慢计划上）⇒ 默认 30s 会**误判失败**
+   *   （页面表现成空表，比报错更坏）。已去函 5号位，后端修好前先放宽超时。
+   *   （5号位 2026-12-01 运行侧回执 §二：dev 重建到 ≥r14576 后同一条 SQL 生产库 1.25s。）
+   */
+  async supplies(
+    query: PeggingSupplyQuery
+  ): Promise<{ items: PeggingSupplyGroupDto[]; total: number | null }> {
+    const raw = await apsHttp.get<PeggingSupplyGroupDto[] | PeggingSupplyListDto>({
+      url: '/api/pegging-trace/supplies',
+      params: { ...query },
+      silent: true,
+      // ⚠️ 取数失败**不跳 /500**（页面自己有错误位；跳了会丢掉用户已填的筛选）
+      noErrorRedirect: true,
+      timeout: 90000
+    })
+    // 旧构建＝裸数组；新构建＝包装对象 ⇒ 两种都认
+    if (Array.isArray(raw)) return { items: raw, total: null }
+    const items = raw?.items ?? []
+    const total = typeof raw?.total === 'number' ? raw.total : null
+    return { items, total }
+  },
+
+  /** 供给清单的来源总数（与 `supplies` 同参数、同一 WHERE）
+   *  ⚠️ 同上：与列表并行发 ⇒ 同一个 90s 超时（否则列表还在跑、计数先被判失败）。
+   *  ⚠️ 新构建的 `/supplies` 响应**自带 `total`** ⇒ 这个端点只在旧构建（无 total）时兜底。 */
+  async suppliesCount(query: PeggingSupplyQuery): Promise<number> {
+    const filters: PeggingSupplyQuery = { ...query }
+    delete filters.skip
+    delete filters.take
+    const r = await apsHttp.get<PeggingTraceCountDto>({
+      url: '/api/pegging-trace/supplies/count',
+      params: { ...filters },
+      silent: true,
+      noErrorRedirect: true,
+      timeout: 90000
+    })
+    return r?.total ?? 0
+  },
+
+  /**
+   * **需求级读面**（5号位 2026-12-01 复函 **R21-③** 落码；端点 `GET /api/pegging-trace/demands`）
+   *
+   * - 一行＝**一个「根订单 × 物料」需求**；`demandQty`＝MAX、`allocatedQtySum`＝SUM、
+   *   `gapQty`＝MAX−SUM（**组级**缺口）、`coverageComplete`＝服务端按全 PV 聚合 ⇒ 真值。
+   * - **批量 `rootOrderIds`**（逗号多值；Q6）：12 单一次 **181ms**
+   *   （对照逐单 `rootOrderId` 2.34s × 12 ≈ 28s）⇒ 展开一个来源时一次调完。
+   * - ⚠️ **零承接需求读不出来**（R21-③b）：PSA 只有「已分配」的行 ⇒ 需求全域待 0号位 裁 Demand 实体。
+   */
+  async demands(
+    query: PeggingTraceQuery
+  ): Promise<{ items: PeggingDemandRowDto[]; total: number | null }> {
+    const raw = await apsHttp.get<PeggingDemandListDto | PeggingDemandRowDto[]>({
+      url: '/api/pegging-trace/demands',
+      params: { ...query },
+      silent: true,
+      // ⚠️ 端点未部署时是 404/501 ⇒ 页面要能自己降级，不能整页跳 /500
+      noErrorRedirect: true
+    })
+    if (Array.isArray(raw)) return { items: raw, total: null }
+    const items = raw?.items ?? []
+    const total = typeof raw?.total === 'number' ? raw.total : null
+    return { items, total }
+  },
+
+  /**
+   * **物料候选**（5号位 2026-12-01 复函 **R18** 落码；端点 `GET /api/pegging-trace/materials`）
+   *
+   * - `search`（模糊）＋ `limit`（后端上限 200）⇒ 返回 `code` / `name` / `uom`。
+   * - 权限**类级** `aps.plan.view` ⇒ 本页账号读得到（此前两处物料端点挂的是
+   *   `aps.setup.view` / `aps.manual_eta.view` ⇒ 候选一直是空的）。
+   * - ⚠️ `Material` LIKE 全扫约 **1.0s** ⇒ **调用方必须加防抖 + 最短 2 字符**，不许逐行调用。
+   */
+  async materials(query: PeggingMaterialQuery): Promise<PeggingMaterialCandidateDto[]> {
+    const raw = await apsHttp.get<PeggingMaterialCandidateDto[] | { items?: unknown }>({
+      url: '/api/pegging-trace/materials',
+      params: { ...query },
+      silent: true,
+      noErrorRedirect: true
+    })
+    if (Array.isArray(raw)) return raw
+    const items = (raw as { items?: unknown })?.items
+    return Array.isArray(items) ? (items as PeggingMaterialCandidateDto[]) : []
   }
 }

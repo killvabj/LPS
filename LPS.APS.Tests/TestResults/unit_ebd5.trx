@@ -1,0 +1,329 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="ce12774f-04f6-4bf0-8496-4232e8be3102" name="C02525@CN1000-7050D4HV 2026-12-07 16:08:03" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-07T16:08:03.9147447+08:00" queuing="2026-12-07T16:08:03.9147451+08:00" start="2026-12-07T16:07:53.1140000+08:00" finish="2026-12-07T16:08:03.9937630+08:00" />
+  <TestSettings name="default" id="7472769e-d2fc-4a48-99c3-ecab600bd93d">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-07_16_08_03" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="7f8e9376-00e5-4332-ab04-34c06c9f8e37" testId="d02730d1-3bf7-e7c5-bbd2-a549d0cfd4a5" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R1_Qty10_经济Min6_Max6_不再判冲突_产生合法批" computerName="CN1000-7050D4HV" duration="00:00:00.0002705" startTime="2026-12-07T16:08:03.9476696+08:00" endTime="2026-12-07T16:08:03.9476697+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7f8e9376-00e5-4332-ab04-34c06c9f8e37" />
+    <UnitTestResult executionId="622ce420-1840-49c6-bd66-9992dd56bfdd" testId="ba0818ca-f9a9-8d05-730d-cc09f0cfeec8" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.端到端_一个CDemand拆两批_两批各自完整链路" computerName="CN1000-7050D4HV" duration="00:00:00.2218042" startTime="2026-12-07T16:08:03.8129272+08:00" endTime="2026-12-07T16:08:03.8129407+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="622ce420-1840-49c6-bd66-9992dd56bfdd" />
+    <UnitTestResult executionId="9e159afd-a992-48ad-aa17-c89aafef1221" testId="3a833d6c-a3c6-88f9-fd9c-2ba805d1c6a5" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.AB连续份额_恒不拆批_硬最大也不拆" computerName="CN1000-7050D4HV" duration="00:00:00.0002018" startTime="2026-12-07T16:08:03.8991786+08:00" endTime="2026-12-07T16:08:03.8991787+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9e159afd-a992-48ad-aa17-c89aafef1221" />
+    <UnitTestResult executionId="48c76431-a8c8-48a0-8fd9-f7169f6b2893" testId="c21f3183-84cd-cab7-7d8e-e7fab387184d" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_NoDept_BuildStates真实产出_端到端为状态不可获得_不得当缺策略" computerName="CN1000-7050D4HV" duration="00:00:00.0057467" startTime="2026-12-07T16:08:03.9050485+08:00" endTime="2026-12-07T16:08:03.9050486+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="48c76431-a8c8-48a0-8fd9-f7169f6b2893" />
+    <UnitTestResult executionId="e4406398-631a-4044-8f9a-aeb543cd4988" testId="0841ca56-b2f7-214a-5b54-fef56e7a9258" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R1端到端_Qty10_经济Min6_Max6_排下2批并记软偏差" computerName="CN1000-7050D4HV" duration="00:00:00.0013667" startTime="2026-12-07T16:08:03.9472916+08:00" endTime="2026-12-07T16:08:03.9472917+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e4406398-631a-4044-8f9a-aeb543cd4988" />
+    <UnitTestResult executionId="e2385d01-b1b9-45f3-a7fa-f66dd64437be" testId="025b609a-8ed5-ad9e-4082-caf613c1e278" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.数量守恒_逐分不丢_Σ等于需求数量" computerName="CN1000-7050D4HV" duration="00:00:00.0003924" startTime="2026-12-07T16:08:03.9175857+08:00" endTime="2026-12-07T16:08:03.9175859+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e2385d01-b1b9-45f3-a7fa-f66dd64437be" />
+    <UnitTestResult executionId="50f07f53-2af8-4dc4-b5cb-9ea1e54edfc2" testId="91b04a45-6480-30cd-fbfc-eee2e780b840" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R2a端到端_经济软偏离决定择优_取Preferred附近批数" computerName="CN1000-7050D4HV" duration="00:00:00.0020117" startTime="2026-12-07T16:08:03.9524820+08:00" endTime="2026-12-07T16:08:03.9524821+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="50f07f53-2af8-4dc4-b5cb-9ea1e54edfc2" />
+    <UnitTestResult executionId="eb877742-bcd8-41b4-afb7-324702688ea0" testId="0081f733-63da-812c-53e6-e1e71bff9751" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.批键域_同Route同Path拆两批_键仍不同" computerName="CN1000-7050D4HV" duration="00:00:00.0006318" startTime="2026-12-07T16:08:03.9449871+08:00" endTime="2026-12-07T16:08:03.9449872+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="eb877742-bcd8-41b4-afb7-324702688ea0" />
+    <UnitTestResult executionId="76e3a845-0459-4a21-9f6a-60ee2c8a118f" testId="3718d6d4-a18a-c9ad-ff23-acc972e5c8fb" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_C2_键未被覆盖_判Unknown_绝不推断Missing" computerName="CN1000-7050D4HV" duration="00:00:00.0010027" startTime="2026-12-07T16:08:03.9186127+08:00" endTime="2026-12-07T16:08:03.9186128+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="76e3a845-0459-4a21-9f6a-60ee2c8a118f" />
+    <UnitTestResult executionId="5b16ec19-3744-44f4-a152-0d640bb7acbf" testId="a715c143-9d75-a006-92de-6e156beba231" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证8_重复批链_被最终硬校验拒绝" computerName="CN1000-7050D4HV" duration="00:00:00.0037886" startTime="2026-12-07T16:08:03.8972169+08:00" endTime="2026-12-07T16:08:03.8972170+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5b16ec19-3744-44f4-a152-0d640bb7acbf" />
+    <UnitTestResult executionId="14ef6e5d-0506-48ab-8bd2-280903566aa6" testId="1949e9a3-22b1-6cca-1a1c-c555f7e993a3" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.求解层_批键域锁_全体工序共键且不含RoutePath" computerName="CN1000-7050D4HV" duration="00:00:00.0020944" startTime="2026-12-07T16:08:03.8891027+08:00" endTime="2026-12-07T16:08:03.8891028+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="14ef6e5d-0506-48ab-8bd2-280903566aa6" />
+    <UnitTestResult executionId="51aed484-8956-44fe-9fc5-47cf946bd237" testId="64e2e99a-c2c0-6299-fa3a-74b404697b35" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Valid但无参数行_判Unknown_不静默成批" computerName="CN1000-7050D4HV" duration="00:00:00.0009262" startTime="2026-12-07T16:08:03.9077817+08:00" endTime="2026-12-07T16:08:03.9077819+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="51aed484-8956-44fe-9fc5-47cf946bd237" />
+    <UnitTestResult executionId="f75a4cd8-15eb-4fdf-a11e-d08ae5541548" testId="6483cc72-bb5f-ec84-73c7-13e1e8cee5bb" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Unavailable_映射Unknown_端到端Reason为状态不可获得" computerName="CN1000-7050D4HV" duration="00:00:00.0009559" startTime="2026-12-07T16:08:03.8984824+08:00" endTime="2026-12-07T16:08:03.8984829+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f75a4cd8-15eb-4fdf-a11e-d08ae5541548" />
+    <UnitTestResult executionId="9e5b4bd3-e31b-4c05-bb54-5d06ddeba02e" testId="51783f3c-07a9-d889-0cd9-1981217fb8a3" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.优化候选_基线装不下时取更大合法批数" computerName="CN1000-7050D4HV" duration="00:00:00.0024397" startTime="2026-12-07T16:08:03.8950561+08:00" endTime="2026-12-07T16:08:03.8950562+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9e5b4bd3-e31b-4c05-bb54-5d06ddeba02e" />
+    <UnitTestResult executionId="061f9e1f-fc3c-4662-a837-3cd7547589b6" testId="358d339b-2eba-008d-9134-5075025df57e" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Missing_判Missing而非Unknown_端到端Reason为缺策略" computerName="CN1000-7050D4HV" duration="00:00:00.0007591" startTime="2026-12-07T16:08:03.9500309+08:00" endTime="2026-12-07T16:08:03.9500310+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="061f9e1f-fc3c-4662-a837-3cd7547589b6" />
+    <UnitTestResult executionId="7dfcac94-7228-4f33-9980-7f6c1c3cdca2" testId="b04e8d5c-f6c9-e330-5314-cf29f6a9ebe1" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体缺席_null_保持现行口径_无命中判Unknown不判Missing" computerName="CN1000-7050D4HV" duration="00:00:00.0008333" startTime="2026-12-07T16:08:03.9095200+08:00" endTime="2026-12-07T16:08:03.9095201+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7dfcac94-7228-4f33-9980-7f6c1c3cdca2" />
+    <UnitTestResult executionId="9279ee72-c69c-4bc7-860d-ad585f441f8e" testId="0c97ca01-5496-014f-58e9-40ffe21be20e" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证9_AllowMerge开且多批_入口不得整类禁用且批身份不得被吞" computerName="CN1000-7050D4HV" duration="00:00:00.0101685" startTime="2026-12-07T16:08:03.8811241+08:00" endTime="2026-12-07T16:08:03.8811243+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9279ee72-c69c-4bc7-860d-ad585f441f8e" />
+    <UnitTestResult executionId="3e200548-f593-49e8-a17f-04be67e353d2" testId="ab433cf3-e413-d255-67ae-e7ed1889428b" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.NEW_P0_01_全部落定时_份额严格闭合到声明AllocationQty" computerName="CN1000-7050D4HV" duration="00:00:00.0042418" startTime="2026-12-07T16:08:03.9362184+08:00" endTime="2026-12-07T16:08:03.9362186+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3e200548-f593-49e8-a17f-04be67e353d2" />
+    <UnitTestResult executionId="b59dda82-a605-491a-8bfd-dc3c1cf16551" testId="3159d1b4-c23b-bd7e-e377-0b4d144e3c36" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Invalid_判Invalid而非Missing_端到端Reason为策略冲突" computerName="CN1000-7050D4HV" duration="00:00:00.0047799" startTime="2026-12-07T16:08:03.8175761+08:00" endTime="2026-12-07T16:08:03.8175763+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b59dda82-a605-491a-8bfd-dc3c1cf16551" />
+    <UnitTestResult executionId="4a2e19b4-9d80-4fe5-a4f0-b03877d4c394" testId="7539dcd2-6174-f2a4-16be-36a6bce0b9ab" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R3_nMin4_仍产出代表性候选" computerName="CN1000-7050D4HV" duration="00:00:00.0003086" startTime="2026-12-07T16:08:03.9552572+08:00" endTime="2026-12-07T16:08:03.9552573+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4a2e19b4-9d80-4fe5-a4f0-b03877d4c394" />
+    <UnitTestResult executionId="d84b3cbd-10da-4728-9fc0-e0b5d00a0c1a" testId="34bc4811-e46a-4ee9-e0ef-e2354f8eed01" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Unavailable_BuildStates真实产出_端到端为状态不可获得" computerName="CN1000-7050D4HV" duration="00:00:00.0008572" startTime="2026-12-07T16:08:03.9059962+08:00" endTime="2026-12-07T16:08:03.9059963+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d84b3cbd-10da-4728-9fc0-e0b5d00a0c1a" />
+    <UnitTestResult executionId="3bd49c1b-654d-4492-b91e-e27651252524" testId="ef9e7432-c586-661c-91db-07c9f5142960" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Valid_精确命中且参数行存在_返回策略" computerName="CN1000-7050D4HV" duration="00:00:00.0004803" startTime="2026-12-07T16:08:03.8989474+08:00" endTime="2026-12-07T16:08:03.8989475+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3bd49c1b-654d-4492-b91e-e27651252524" />
+    <UnitTestResult executionId="b3ea144f-8dd2-4153-8f94-eca1635be841" testId="2bfdcbde-c21d-697e-5e41-ed1d90387a35" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_仅精确部门生效_NULL历史行与无效配置均不得生效" computerName="CN1000-7050D4HV" duration="00:00:00.0048240" startTime="2026-12-07T16:08:03.8869559+08:00" endTime="2026-12-07T16:08:03.8869560+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b3ea144f-8dd2-4153-8f94-eca1635be841" />
+    <UnitTestResult executionId="055d1045-5558-4ce1-9ea4-4cecd21cccb0" testId="d3754c92-6daf-87dd-c4cd-6b9a8d5f5b3d" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.软偏好身份_同码跨Stage_只作用于真实承接工序" computerName="CN1000-7050D4HV" duration="00:00:00.0003089" startTime="2026-12-07T16:08:03.9488031+08:00" endTime="2026-12-07T16:08:03.9488032+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="055d1045-5558-4ce1-9ea4-4cecd21cccb0" />
+    <UnitTestResult executionId="129bc8fe-8138-4f67-b9ec-c03fda17e3c5" testId="b36b57f6-536d-0737-f594-2198f913bea7" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证7_两批全排下_逐工序数量严格闭合且无重复批链" computerName="CN1000-7050D4HV" duration="00:00:00.0015531" startTime="2026-12-07T16:08:03.8614513+08:00" endTime="2026-12-07T16:08:03.8614514+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="129bc8fe-8138-4f67-b9ec-c03fda17e3c5" />
+    <UnitTestResult executionId="7425e807-3d35-440e-9d9f-73bb747105a5" testId="d3f03f5f-456c-2c7d-20b3-400bf1c3634c" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.缺批策略_非正净产出_FailClosed_不产批" computerName="CN1000-7050D4HV" duration="00:00:00.0001761" startTime="2026-12-07T16:08:03.9188272+08:00" endTime="2026-12-07T16:08:03.9188273+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7425e807-3d35-440e-9d9f-73bb747105a5" />
+    <UnitTestResult executionId="09a16305-061f-44d3-ae02-27bb4f3ce082" testId="e889c2dc-a7e2-0b90-6768-df83e605da71" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.优化候选_有界且消费Preferred与上限" computerName="CN1000-7050D4HV" duration="00:00:00.0017996" startTime="2026-12-07T16:08:03.8950304+08:00" endTime="2026-12-07T16:08:03.8950304+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="09a16305-061f-44d3-ae02-27bb4f3ce082" />
+    <UnitTestResult executionId="a3322449-5c32-4f32-bed4-75766f76d123" testId="a65caf6a-66ef-524c-e1d1-a3fd84f3502e" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.逐批选路_两批可选不同RoutePath" computerName="CN1000-7050D4HV" duration="00:00:00.0108910" startTime="2026-12-07T16:08:03.9297679+08:00" endTime="2026-12-07T16:08:03.9297681+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a3322449-5c32-4f32-bed4-75766f76d123" />
+    <UnitTestResult executionId="655136ac-f67a-4e00-978f-d635d4c5f348" testId="0ebc70c5-10d1-d03a-3cf1-56dc6732390e" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Valid_BuildStates真实产出_经装载与消费_取到策略且来源透传" computerName="CN1000-7050D4HV" duration="00:00:00.0008293" startTime="2026-12-07T16:08:03.9458685+08:00" endTime="2026-12-07T16:08:03.9458686+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="655136ac-f67a-4e00-978f-d635d4c5f348" />
+    <UnitTestResult executionId="9df79484-65e9-4285-9e0f-7c007617a8b6" testId="e5679af6-dcf3-becf-afbc-91eefe0b065b" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量" computerName="CN1000-7050D4HV" duration="00:00:00.0107548" startTime="2026-12-07T16:08:03.8709375+08:00" endTime="2026-12-07T16:08:03.8709377+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9df79484-65e9-4285-9e0f-7c007617a8b6" />
+    <UnitTestResult executionId="30d3a304-8f51-42ad-8708-1e7801313792" testId="53afd492-f370-a86f-b827-dba78e00cb17" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体贯通_策略经SolverStrategySnapshot逐字到达约束上下文" computerName="CN1000-7050D4HV" duration="00:00:00.0006080" startTime="2026-12-07T16:08:03.9549419+08:00" endTime="2026-12-07T16:08:03.9549420+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="30d3a304-8f51-42ad-8708-1e7801313792" />
+    <UnitTestResult executionId="f29f47ea-0b70-4559-83dd-fc709c2602c2" testId="cc55467d-75e3-5c35-061d-6a3fd3c686be" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase5逐批血缘_两批不交叉且份额闭合" computerName="CN1000-7050D4HV" duration="00:00:00.0066298" startTime="2026-12-07T16:08:03.9428644+08:00" endTime="2026-12-07T16:08:03.9428646+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f29f47ea-0b70-4559-83dd-fc709c2602c2" />
+    <UnitTestResult executionId="d169946c-5a29-4237-a5e4-1336a167cc9d" testId="0bc637f7-d90d-d73a-7e2b-601effa3f81d" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R2_nMin等于nMax_仍产出代表性候选" computerName="CN1000-7050D4HV" duration="00:00:00.0003925" startTime="2026-12-07T16:08:03.9302024+08:00" endTime="2026-12-07T16:08:03.9302026+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d169946c-5a29-4237-a5e4-1336a167cc9d" />
+    <UnitTestResult executionId="d6f7e5a7-fae8-4659-b5a0-0184066257c2" testId="718d38d4-feea-9c12-6ecc-5b890b7e43bc" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.R1端到端_不允许拆批且Qty超经济Max_排下1批" computerName="CN1000-7050D4HV" duration="00:00:00.0010893" startTime="2026-12-07T16:08:03.9542920+08:00" endTime="2026-12-07T16:08:03.9542921+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d6f7e5a7-fae8-4659-b5a0-0184066257c2" />
+    <UnitTestResult executionId="cc9221a5-d9cc-4376-a337-e4f341d49cd8" testId="f6b4dc45-810b-6aa5-7e90-f10582ecc0b2" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_同物料不同部门不串策略" computerName="CN1000-7050D4HV" duration="00:00:00.0003928" startTime="2026-12-07T16:08:03.9492375+08:00" endTime="2026-12-07T16:08:03.9492376+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cc9221a5-d9cc-4376-a337-e4f341d49cd8" />
+    <UnitTestResult executionId="7feb6bc2-bc8c-441f-990c-1024abd08ce7" testId="f113c5bc-e711-6d3f-924e-4a8b950dac74" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回" computerName="CN1000-7050D4HV" duration="00:00:00.0353325" startTime="2026-12-07T16:08:03.8613018+08:00" endTime="2026-12-07T16:08:03.8613023+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7feb6bc2-bc8c-441f-990c-1024abd08ce7">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.Equal() Failure: Strings differ&#xD;
+                ↓ (pos 5)&#xD;
+Expected: "PHASE4_PARTIAL_BATCH_UNSCHEDULED"&#xD;
+Actual:   "PHASE2_INITIAL_SCHEDULE_FAILED"&#xD;
+                ↑ (pos 5)</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\ExecutionBatchDraftTests.cs:line 2024&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="99d61bf5-f02f-403e-a147-20f2640420ae" testId="0c41d2e6-9bdd-4b73-5d1a-84d28a7c8039" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.硬最小批量_既约束批数也决定是否有解" computerName="CN1000-7050D4HV" duration="00:00:00.0003819" startTime="2026-12-07T16:08:03.9504412+08:00" endTime="2026-12-07T16:08:03.9504413+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="99d61bf5-f02f-403e-a147-20f2640420ae" />
+    <UnitTestResult executionId="9ac39d49-096b-4bc8-8ab7-45d026189ab2" testId="94467426-21d6-8d69-67db-fdc502ed1592" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Missing_BuildStates真实产出_端到端为缺策略" computerName="CN1000-7050D4HV" duration="00:00:00.0006148" startTime="2026-12-07T16:08:03.9531622+08:00" endTime="2026-12-07T16:08:03.9531623+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="9ac39d49-096b-4bc8-8ab7-45d026189ab2" />
+    <UnitTestResult executionId="f84ffadb-48c6-4509-a026-fb9c3b019785" testId="0be351cd-2ae0-1675-0e22-6f55eb526f96" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.PI保守兜底_仅在无匹配且有明确PI来源时适用_其余保持FailClosed" computerName="CN1000-7050D4HV" duration="00:00:00.0075603" startTime="2026-12-07T16:08:03.9171155+08:00" endTime="2026-12-07T16:08:03.9171158+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f84ffadb-48c6-4509-a026-fb9c3b019785" />
+    <UnitTestResult executionId="dcb0584d-94b4-46af-b117-96741f4d4aa9" testId="d47a7030-b788-fb2e-3f88-1fdb07aeb485" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_C3_状态值越域_判Unknown_不按Valid放行" computerName="CN1000-7050D4HV" duration="00:00:00.0013108" startTime="2026-12-07T16:08:03.9442971+08:00" endTime="2026-12-07T16:08:03.9442972+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="dcb0584d-94b4-46af-b117-96741f4d4aa9" />
+    <UnitTestResult executionId="d2d80f90-0129-4cec-ab07-4f46667b82c1" testId="8350347e-2b1d-366c-5123-40e722cb81de" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_同Domain两物料不串策略" computerName="CN1000-7050D4HV" duration="00:00:00.0008273" startTime="2026-12-07T16:08:03.9086749+08:00" endTime="2026-12-07T16:08:03.9086751+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="d2d80f90-0129-4cec-ab07-4f46667b82c1" />
+    <UnitTestResult executionId="cb6011d2-f6ac-403b-9987-96c5629714a0" testId="ad72eee2-8602-da25-434c-006e61866689" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Invalid_BuildStates真实产出_端到端为策略冲突且不取行" computerName="CN1000-7050D4HV" duration="00:00:00.0008336" startTime="2026-12-07T16:08:03.9485007+08:00" endTime="2026-12-07T16:08:03.9485008+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cb6011d2-f6ac-403b-9987-96c5629714a0" />
+    <UnitTestResult executionId="db6bd690-e758-47b2-9338-0eb4e9b27940" testId="3d1a4ec8-aeee-2632-3e25-01714523cfcd" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证4_5_6_首批成功次批失败_部分落定合法落定_三量QS_U可读回" computerName="CN1000-7050D4HV" duration="00:00:00.0015764" startTime="2026-12-07T16:08:03.9318258+08:00" endTime="2026-12-07T16:08:03.9318260+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="db6bd690-e758-47b2-9338-0eb4e9b27940" />
+    <UnitTestResult executionId="48dc0aca-367c-4c9f-8a44-d9b72cfddc45" testId="6c6e8e84-9338-37b8-8452-83fc801da675" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.缺策略_端到端FailClosed_零FinalTask且Reason为状态不可获得" computerName="CN1000-7050D4HV" duration="00:00:00.0007898" startTime="2026-12-07T16:08:03.9067782+08:00" endTime="2026-12-07T16:08:03.9067783+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="48dc0aca-367c-4c9f-8a44-d9b72cfddc45" />
+    <UnitTestResult executionId="5bbd736d-d1b7-46db-9816-999157057a57" testId="798dc146-7e17-84e6-6e52-8e18f4654d94" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.不允许拆批_不再因Qty超经济Max判冲突_恒1批" computerName="CN1000-7050D4HV" duration="00:00:00.0001683" startTime="2026-12-07T16:08:03.8974149+08:00" endTime="2026-12-07T16:08:03.8974150+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5bbd736d-d1b7-46db-9816-999157057a57" />
+    <UnitTestResult executionId="7e6efbdd-6673-4289-8b93-8106ec6d4c09" testId="153fc0de-3356-893b-7805-5cef4832d31e" testName="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.批键域_由需求键与批序号唯一决定_与RoutePath无关" computerName="CN1000-7050D4HV" duration="00:00:00.0008982" startTime="2026-12-07T16:08:03.8820792+08:00" endTime="2026-12-07T16:08:03.8820793+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7e6efbdd-6673-4289-8b93-8106ec6d4c09" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R1端到端_Qty10_经济Min6_Max6_排下2批并记软偏差" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0841ca56-b2f7-214a-5b54-fef56e7a9258">
+      <Execution id="e4406398-631a-4044-8f9a-aeb543cd4988" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="BP_R1端到端_Qty10_经济Min6_Max6_排下2批并记软偏差" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f113c5bc-e711-6d3f-924e-4a8b950dac74">
+      <Execution id="7feb6bc2-bc8c-441f-990c-1024abd08ce7" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Invalid_判Invalid而非Missing_端到端Reason为策略冲突" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3159d1b4-c23b-bd7e-e377-0b4d144e3c36">
+      <Execution id="b59dda82-a605-491a-8bfd-dc3c1cf16551" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_Invalid_判Invalid而非Missing_端到端Reason为策略冲突" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.NEW_P0_01_全部落定时_份额严格闭合到声明AllocationQty" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ab433cf3-e413-d255-67ae-e7ed1889428b">
+      <Execution id="3e200548-f593-49e8-a17f-04be67e353d2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="NEW_P0_01_全部落定时_份额严格闭合到声明AllocationQty" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Valid_精确命中且参数行存在_返回策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ef9e7432-c586-661c-91db-07c9f5142960">
+      <Execution id="3bd49c1b-654d-4492-b91e-e27651252524" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_Valid_精确命中且参数行存在_返回策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Valid_BuildStates真实产出_经装载与消费_取到策略且来源透传" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0ebc70c5-10d1-d03a-3cf1-56dc6732390e">
+      <Execution id="655136ac-f67a-4e00-978f-d635d4c5f348" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="串测_Valid_BuildStates真实产出_经装载与消费_取到策略且来源透传" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_NoDept_BuildStates真实产出_端到端为状态不可获得_不得当缺策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c21f3183-84cd-cab7-7d8e-e7fab387184d">
+      <Execution id="48c76431-a8c8-48a0-8fd9-f7169f6b2893" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="串测_NoDept_BuildStates真实产出_端到端为状态不可获得_不得当缺策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证8_重复批链_被最终硬校验拒绝" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a715c143-9d75-a006-92de-6e156beba231">
+      <Execution id="5b16ec19-3744-44f4-a152-0d640bb7acbf" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="反证8_重复批链_被最终硬校验拒绝" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.缺批策略_非正净产出_FailClosed_不产批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d3f03f5f-456c-2c7d-20b3-400bf1c3634c">
+      <Execution id="7425e807-3d35-440e-9d9f-73bb747105a5" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="缺批策略_非正净产出_FailClosed_不产批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.端到端_一个CDemand拆两批_两批各自完整链路" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ba0818ca-f9a9-8d05-730d-cc09f0cfeec8">
+      <Execution id="622ce420-1840-49c6-bd66-9992dd56bfdd" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="端到端_一个CDemand拆两批_两批各自完整链路" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Invalid_BuildStates真实产出_端到端为策略冲突且不取行" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ad72eee2-8602-da25-434c-006e61866689">
+      <Execution id="cb6011d2-f6ac-403b-9987-96c5629714a0" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="串测_Invalid_BuildStates真实产出_端到端为策略冲突且不取行" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_仅精确部门生效_NULL历史行与无效配置均不得生效" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="2bfdcbde-c21d-697e-5e41-ed1d90387a35">
+      <Execution id="b3ea144f-8dd2-4153-8f94-eca1635be841" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="策略解析_仅精确部门生效_NULL历史行与无效配置均不得生效" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase5逐批血缘_两批不交叉且份额闭合" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="cc55467d-75e3-5c35-061d-6a3fd3c686be">
+      <Execution id="f29f47ea-0b70-4559-83dd-fc709c2602c2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="Phase5逐批血缘_两批不交叉且份额闭合" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证9_AllowMerge开且多批_入口不得整类禁用且批身份不得被吞" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0c97ca01-5496-014f-58e9-40ffe21be20e">
+      <Execution id="9279ee72-c69c-4bc7-860d-ad585f441f8e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="反证9_AllowMerge开且多批_入口不得整类禁用且批身份不得被吞" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_同物料不同部门不串策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f6b4dc45-810b-6aa5-7e90-f10582ecc0b2">
+      <Execution id="cc9221a5-d9cc-4376-a337-e4f341d49cd8" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="策略解析_同物料不同部门不串策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_C3_状态值越域_判Unknown_不按Valid放行" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d47a7030-b788-fb2e-3f88-1fdb07aeb485">
+      <Execution id="dcb0584d-94b4-46af-b117-96741f4d4aa9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_C3_状态值越域_判Unknown_不按Valid放行" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体缺席_null_保持现行口径_无命中判Unknown不判Missing" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b04e8d5c-f6c9-e330-5314-cf29f6a9ebe1">
+      <Execution id="7dfcac94-7228-4f33-9980-7f6c1c3cdca2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体缺席_null_保持现行口径_无命中判Unknown不判Missing" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Missing_BuildStates真实产出_端到端为缺策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="94467426-21d6-8d69-67db-fdc502ed1592">
+      <Execution id="9ac39d49-096b-4bc8-8ab7-45d026189ab2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="串测_Missing_BuildStates真实产出_端到端为缺策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.Phase4逐批修复_各批带本批键与本批数量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e5679af6-dcf3-becf-afbc-91eefe0b065b">
+      <Execution id="9df79484-65e9-4285-9e0f-7c007617a8b6" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="Phase4逐批修复_各批带本批键与本批数量" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体贯通_策略经SolverStrategySnapshot逐字到达约束上下文" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="53afd492-f370-a86f-b827-dba78e00cb17">
+      <Execution id="30d3a304-8f51-42ad-8708-1e7801313792" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体贯通_策略经SolverStrategySnapshot逐字到达约束上下文" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Unavailable_映射Unknown_端到端Reason为状态不可获得" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="6483cc72-bb5f-ec84-73c7-13e1e8cee5bb">
+      <Execution id="f75a4cd8-15eb-4fdf-a11e-d08ae5541548" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_Unavailable_映射Unknown_端到端Reason为状态不可获得" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.批键域_同Route同Path拆两批_键仍不同" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0081f733-63da-812c-53e6-e1e71bff9751">
+      <Execution id="eb877742-bcd8-41b4-afb7-324702688ea0" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="批键域_同Route同Path拆两批_键仍不同" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.数量守恒_逐分不丢_Σ等于需求数量" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="025b609a-8ed5-ad9e-4082-caf613c1e278">
+      <Execution id="e2385d01-b1b9-45f3-a7fa-f66dd64437be" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="数量守恒_逐分不丢_Σ等于需求数量" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.求解层_批键域锁_全体工序共键且不含RoutePath" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="1949e9a3-22b1-6cca-1a1c-c555f7e993a3">
+      <Execution id="14ef6e5d-0506-48ab-8bd2-280903566aa6" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="求解层_批键域锁_全体工序共键且不含RoutePath" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.AB连续份额_恒不拆批_硬最大也不拆" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3a833d6c-a3c6-88f9-fd9c-2ba805d1c6a5">
+      <Execution id="9e159afd-a992-48ad-aa17-c89aafef1221" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="AB连续份额_恒不拆批_硬最大也不拆" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.批键域_由需求键与批序号唯一决定_与RoutePath无关" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="153fc0de-3356-893b-7805-5cef4832d31e">
+      <Execution id="7e6efbdd-6673-4289-8b93-8106ec6d4c09" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="批键域_由需求键与批序号唯一决定_与RoutePath无关" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.缺策略_端到端FailClosed_零FinalTask且Reason为状态不可获得" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="6c6e8e84-9338-37b8-8452-83fc801da675">
+      <Execution id="48dc0aca-367c-4c9f-8a44-d9b72cfddc45" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="缺策略_端到端FailClosed_零FinalTask且Reason为状态不可获得" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R3_nMin4_仍产出代表性候选" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="7539dcd2-6174-f2a4-16be-36a6bce0b9ab">
+      <Execution id="4a2e19b4-9d80-4fe5-a4f0-b03877d4c394" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="BP_R3_nMin4_仍产出代表性候选" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.软偏好身份_同码跨Stage_只作用于真实承接工序" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d3754c92-6daf-87dd-c4cd-6b9a8d5f5b3d">
+      <Execution id="055d1045-5558-4ce1-9ea4-4cecd21cccb0" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="软偏好身份_同码跨Stage_只作用于真实承接工序" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R2_nMin等于nMax_仍产出代表性候选" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0bc637f7-d90d-d73a-7e2b-601effa3f81d">
+      <Execution id="d169946c-5a29-4237-a5e4-1336a167cc9d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="BP_R2_nMin等于nMax_仍产出代表性候选" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Missing_判Missing而非Unknown_端到端Reason为缺策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="358d339b-2eba-008d-9134-5075025df57e">
+      <Execution id="061f9e1f-fc3c-4662-a837-3cd7547589b6" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_Missing_判Missing而非Unknown_端到端Reason为缺策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_Valid但无参数行_判Unknown_不静默成批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="64e2e99a-c2c0-6299-fa3a-74b404697b35">
+      <Execution id="51aed484-8956-44fe-9fc5-47cf946bd237" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_Valid但无参数行_判Unknown_不静默成批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.PI保守兜底_仅在无匹配且有明确PI来源时适用_其余保持FailClosed" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0be351cd-2ae0-1675-0e22-6f55eb526f96">
+      <Execution id="f84ffadb-48c6-4509-a026-fb9c3b019785" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="PI保守兜底_仅在无匹配且有明确PI来源时适用_其余保持FailClosed" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.载体_C2_键未被覆盖_判Unknown_绝不推断Missing" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3718d6d4-a18a-c9ad-ff23-acc972e5c8fb">
+      <Execution id="76e3a845-0459-4a21-9f6a-60ee2c8a118f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="载体_C2_键未被覆盖_判Unknown_绝不推断Missing" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证4_5_6_首批成功次批失败_部分落定合法落定_三量QS_U可读回" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3d1a4ec8-aeee-2632-3e25-01714523cfcd">
+      <Execution id="db6bd690-e758-47b2-9338-0eb4e9b27940" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="反证4_5_6_首批成功次批失败_部分落定合法落定_三量QS_U可读回" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R1_Qty10_经济Min6_Max6_不再判冲突_产生合法批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d02730d1-3bf7-e7c5-bbd2-a549d0cfd4a5">
+      <Execution id="7f8e9376-00e5-4332-ab04-34c06c9f8e37" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="BP_R1_Qty10_经济Min6_Max6_不再判冲突_产生合法批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.逐批选路_两批可选不同RoutePath" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a65caf6a-66ef-524c-e1d1-a3fd84f3502e">
+      <Execution id="a3322449-5c32-4f32-bed4-75766f76d123" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="逐批选路_两批可选不同RoutePath" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证7_两批全排下_逐工序数量严格闭合且无重复批链" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b36b57f6-536d-0737-f594-2198f913bea7">
+      <Execution id="129bc8fe-8138-4f67-b9ec-c03fda17e3c5" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="反证7_两批全排下_逐工序数量严格闭合且无重复批链" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.BP_R2a端到端_经济软偏离决定择优_取Preferred附近批数" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="91b04a45-6480-30cd-fbfc-eee2e780b840">
+      <Execution id="50f07f53-2af8-4dc4-b5cb-9ea1e54edfc2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="BP_R2a端到端_经济软偏离决定择优_取Preferred附近批数" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.策略解析_同Domain两物料不串策略" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="8350347e-2b1d-366c-5123-40e722cb81de">
+      <Execution id="d2d80f90-0129-4cec-ab07-4f46667b82c1" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="策略解析_同Domain两物料不串策略" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.串测_Unavailable_BuildStates真实产出_端到端为状态不可获得" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="34bc4811-e46a-4ee9-e0ef-e2354f8eed01">
+      <Execution id="d84b3cbd-10da-4728-9fc0-e0b5d00a0c1a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="串测_Unavailable_BuildStates真实产出_端到端为状态不可获得" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.R1端到端_不允许拆批且Qty超经济Max_排下1批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="718d38d4-feea-9c12-6ecc-5b890b7e43bc">
+      <Execution id="d6f7e5a7-fae8-4659-b5a0-0184066257c2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="R1端到端_不允许拆批且Qty超经济Max_排下1批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.不允许拆批_不再因Qty超经济Max判冲突_恒1批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="798dc146-7e17-84e6-6e52-8e18f4654d94">
+      <Execution id="5bbd736d-d1b7-46db-9816-999157057a57" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="不允许拆批_不再因Qty超经济Max判冲突_恒1批" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.硬最小批量_既约束批数也决定是否有解" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0c41d2e6-9bdd-4b73-5d1a-84d28a7c8039">
+      <Execution id="99d61bf5-f02f-403e-a147-20f2640420ae" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="硬最小批量_既约束批数也决定是否有解" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.优化候选_有界且消费Preferred与上限" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e889c2dc-a7e2-0b90-6768-df83e605da71">
+      <Execution id="09a16305-061f-44d3-ae02-27bb4f3ce082" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="优化候选_有界且消费Preferred与上限" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.ExecutionBatchDraftTests.优化候选_基线装不下时取更大合法批数" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="51783f3c-07a9-d889-0cd9-1981217fb8a3">
+      <Execution id="9e5b4bd3-e31b-4c05-bb54-5d06ddeba02e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.ExecutionBatchDraftTests" name="优化候选_基线装不下时取更大合法批数" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="d02730d1-3bf7-e7c5-bbd2-a549d0cfd4a5" executionId="7f8e9376-00e5-4332-ab04-34c06c9f8e37" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ba0818ca-f9a9-8d05-730d-cc09f0cfeec8" executionId="622ce420-1840-49c6-bd66-9992dd56bfdd" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3a833d6c-a3c6-88f9-fd9c-2ba805d1c6a5" executionId="9e159afd-a992-48ad-aa17-c89aafef1221" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c21f3183-84cd-cab7-7d8e-e7fab387184d" executionId="48c76431-a8c8-48a0-8fd9-f7169f6b2893" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0841ca56-b2f7-214a-5b54-fef56e7a9258" executionId="e4406398-631a-4044-8f9a-aeb543cd4988" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="025b609a-8ed5-ad9e-4082-caf613c1e278" executionId="e2385d01-b1b9-45f3-a7fa-f66dd64437be" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="91b04a45-6480-30cd-fbfc-eee2e780b840" executionId="50f07f53-2af8-4dc4-b5cb-9ea1e54edfc2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0081f733-63da-812c-53e6-e1e71bff9751" executionId="eb877742-bcd8-41b4-afb7-324702688ea0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3718d6d4-a18a-c9ad-ff23-acc972e5c8fb" executionId="76e3a845-0459-4a21-9f6a-60ee2c8a118f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a715c143-9d75-a006-92de-6e156beba231" executionId="5b16ec19-3744-44f4-a152-0d640bb7acbf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1949e9a3-22b1-6cca-1a1c-c555f7e993a3" executionId="14ef6e5d-0506-48ab-8bd2-280903566aa6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="64e2e99a-c2c0-6299-fa3a-74b404697b35" executionId="51aed484-8956-44fe-9fc5-47cf946bd237" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6483cc72-bb5f-ec84-73c7-13e1e8cee5bb" executionId="f75a4cd8-15eb-4fdf-a11e-d08ae5541548" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="51783f3c-07a9-d889-0cd9-1981217fb8a3" executionId="9e5b4bd3-e31b-4c05-bb54-5d06ddeba02e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="358d339b-2eba-008d-9134-5075025df57e" executionId="061f9e1f-fc3c-4662-a837-3cd7547589b6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b04e8d5c-f6c9-e330-5314-cf29f6a9ebe1" executionId="7dfcac94-7228-4f33-9980-7f6c1c3cdca2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0c97ca01-5496-014f-58e9-40ffe21be20e" executionId="9279ee72-c69c-4bc7-860d-ad585f441f8e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ab433cf3-e413-d255-67ae-e7ed1889428b" executionId="3e200548-f593-49e8-a17f-04be67e353d2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3159d1b4-c23b-bd7e-e377-0b4d144e3c36" executionId="b59dda82-a605-491a-8bfd-dc3c1cf16551" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7539dcd2-6174-f2a4-16be-36a6bce0b9ab" executionId="4a2e19b4-9d80-4fe5-a4f0-b03877d4c394" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="34bc4811-e46a-4ee9-e0ef-e2354f8eed01" executionId="d84b3cbd-10da-4728-9fc0-e0b5d00a0c1a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ef9e7432-c586-661c-91db-07c9f5142960" executionId="3bd49c1b-654d-4492-b91e-e27651252524" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2bfdcbde-c21d-697e-5e41-ed1d90387a35" executionId="b3ea144f-8dd2-4153-8f94-eca1635be841" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d3754c92-6daf-87dd-c4cd-6b9a8d5f5b3d" executionId="055d1045-5558-4ce1-9ea4-4cecd21cccb0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b36b57f6-536d-0737-f594-2198f913bea7" executionId="129bc8fe-8138-4f67-b9ec-c03fda17e3c5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d3f03f5f-456c-2c7d-20b3-400bf1c3634c" executionId="7425e807-3d35-440e-9d9f-73bb747105a5" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e889c2dc-a7e2-0b90-6768-df83e605da71" executionId="09a16305-061f-44d3-ae02-27bb4f3ce082" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a65caf6a-66ef-524c-e1d1-a3fd84f3502e" executionId="a3322449-5c32-4f32-bed4-75766f76d123" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0ebc70c5-10d1-d03a-3cf1-56dc6732390e" executionId="655136ac-f67a-4e00-978f-d635d4c5f348" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e5679af6-dcf3-becf-afbc-91eefe0b065b" executionId="9df79484-65e9-4285-9e0f-7c007617a8b6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="53afd492-f370-a86f-b827-dba78e00cb17" executionId="30d3a304-8f51-42ad-8708-1e7801313792" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cc55467d-75e3-5c35-061d-6a3fd3c686be" executionId="f29f47ea-0b70-4559-83dd-fc709c2602c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0bc637f7-d90d-d73a-7e2b-601effa3f81d" executionId="d169946c-5a29-4237-a5e4-1336a167cc9d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="718d38d4-feea-9c12-6ecc-5b890b7e43bc" executionId="d6f7e5a7-fae8-4659-b5a0-0184066257c2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f6b4dc45-810b-6aa5-7e90-f10582ecc0b2" executionId="cc9221a5-d9cc-4376-a337-e4f341d49cd8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f113c5bc-e711-6d3f-924e-4a8b950dac74" executionId="7feb6bc2-bc8c-441f-990c-1024abd08ce7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0c41d2e6-9bdd-4b73-5d1a-84d28a7c8039" executionId="99d61bf5-f02f-403e-a147-20f2640420ae" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="94467426-21d6-8d69-67db-fdc502ed1592" executionId="9ac39d49-096b-4bc8-8ab7-45d026189ab2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0be351cd-2ae0-1675-0e22-6f55eb526f96" executionId="f84ffadb-48c6-4509-a026-fb9c3b019785" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d47a7030-b788-fb2e-3f88-1fdb07aeb485" executionId="dcb0584d-94b4-46af-b117-96741f4d4aa9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8350347e-2b1d-366c-5123-40e722cb81de" executionId="d2d80f90-0129-4cec-ab07-4f46667b82c1" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ad72eee2-8602-da25-434c-006e61866689" executionId="cb6011d2-f6ac-403b-9987-96c5629714a0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3d1a4ec8-aeee-2632-3e25-01714523cfcd" executionId="db6bd690-e758-47b2-9338-0eb4e9b27940" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6c6e8e84-9338-37b8-8452-83fc801da675" executionId="48dc0aca-367c-4c9f-8a44-d9b72cfddc45" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="798dc146-7e17-84e6-6e52-8e18f4654d94" executionId="5bbd736d-d1b7-46db-9816-999157057a57" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="153fc0de-3356-893b-7805-5cef4832d31e" executionId="7e6efbdd-6673-4289-8b93-8106ec6d4c09" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="46" executed="46" passed="45" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:09.64]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:09.84]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:09.85]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:10.15]       Assert.Equal() Failure: Strings differ&#xD;
+[xUnit.net 00:00:10.15]                       ↓ (pos 5)&#xD;
+[xUnit.net 00:00:10.15]       Expected: "PHASE4_PARTIAL_BATCH_UNSCHEDULED"&#xD;
+[xUnit.net 00:00:10.15]       Actual:   "PHASE2_INITIAL_SCHEDULE_FAILED"&#xD;
+[xUnit.net 00:00:10.15]                       ↑ (pos 5)&#xD;
+[xUnit.net 00:00:10.15]       Stack Trace:&#xD;
+[xUnit.net 00:00:10.15]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\ExecutionBatchDraftTests.cs(2024,0): at LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回()&#xD;
+[xUnit.net 00:00:10.15]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:10.25]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-07T16:08:03.8609513+08:00">
+        <Text>[xUnit.net 00:00:10.15]     LPS.APS.Tests.Unit.ExecutionBatchDraftTests.反证6_两批都失败只修好一批_部分落定合法落定_三量QS_U可读回 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

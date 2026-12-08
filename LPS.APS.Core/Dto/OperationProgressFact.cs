@@ -44,6 +44,28 @@ public sealed class OperationProgressFact
     public string RouteCode { get; init; } = string.Empty;
 
     /// <summary>
+    /// 该 MES 工单的**工序码串**（逗号分隔，如 <c>J101,J103,J104</c>）。
+    ///
+    /// 来源：`OperationProgressSnapshot.TechProcessNum` ← `T_ProduceJoinTech_Data.TechProcessNum`。
+    /// **仅加工（MACH）有值；组装分支为 NULL**（统一视图的组装分支以 `CAST(NULL ...)` 占位）。
+    /// 用途：A/B 路径身份反推——加工侧按码前缀（`J{PathId}{两位工序号}`）定位 PathId，
+    ///       不比较整串工序码（同 Path 内可能存在 J103/J102 的合并口径差异）。
+    /// 边界：为空 ⇒ 调用方走 `RouteCode`，不得据空值猜 Path。
+    /// </summary>
+    public string? TechProcessNum { get; init; }
+
+    /// <summary>
+    /// **行级**加工路径身份：由我方装载时用 `TechProcessNum` 的码前缀（`{族字母}{PathId}{两位工序号}`）
+    /// 反推出的唯一 `PathId`；无唯一结论（字段空/前缀混合/码畸形/该物料路由无同族路径行）时 = <c>null</c>。
+    ///
+    /// 用途：5号位 在计算器内按 <c>PathId == ResolvedPathId</c> 过滤 `RoutingOperation`，消除
+    ///       「同文本同名工序跨多 Path 并列」的 `AMBIGUOUS`；<c>null</c> ⇒ 消费方保持现状（不猜）。
+    /// 边界：**只看码前缀**，路线名/Stage/部门不参与身份判定；与 A/B 需求侧的 `PathId`（1号位 入口用）
+    ///       名同义不同层，勿混用。组装行（`TechProcessNum` 为 NULL）恒为 <c>null</c>。
+    /// </summary>
+    public int? ResolvedPathId { get; init; }
+
+    /// <summary>
     /// 该工单的「工单创建部门」（APS ProductionDepartment.Id，可空）
     ///
     /// 来源：OperationProgressSnapshot.ProductionDepartmentId

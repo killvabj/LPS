@@ -166,6 +166,9 @@ public class CrossMaterialTopologyTests
             IsAvailable = true
         }).ToList();
 
+        // v2.19：RequiredQty 是该父边的**承接份额**，不是子件总量。
+        // 夹具按「同一子件的消费者均分其 1 件产出」给份额，保证 Σ份额 ≤ 子件产出。
+        var parentsPerChild = links.GroupBy(l => l.Child).ToDictionary(g => g.Key, g => g.Count());
         var linkDtos = links.Select(l =>
         {
             var parent = demands.First(d => d.Key == l.Parent);
@@ -176,7 +179,7 @@ public class CrossMaterialTopologyTests
                 ProducerLogicalDemandKey = l.Child,
                 ConsumerMaterialId = parent.MaterialId,
                 ProducerMaterialId = child.MaterialId,
-                RequiredQty = 1m,
+                RequiredQty = 1m / parentsPerChild[l.Child],
                 ProducerAllocationSequence = child.MaterialId
             };
         }).ToList();

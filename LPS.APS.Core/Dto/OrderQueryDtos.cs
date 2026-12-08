@@ -58,7 +58,16 @@ public sealed class OrderListItemDto
     public int? SupplyGapCount { get; set; }
     /// <summary>供给缺口量＝Σ(DemandQty−AllocatedQty)（仅缺口行）。JSON: supplyGapQty</summary>
     public decimal? SupplyGapQty { get; set; }
-    // ⚠supplyLateCount 不出键（=未提供）：PSA.ETA 本 PV 全空（0/99,564）、需求需用日全库无源（D05-03/11-23 无源登记）——不以他值顶替。
+    /// <summary>**晚到行数**（12-07 R1 甲口径）：承接行 `ETA IS NOT NULL` 且该需求节点需用日可得
+    /// （A34 `BindingRefs[].NeedBy` 按节点键 `ORDER_{RootOrderId}_{MaterialCode}_{需求厂Id}` 取**最早值**）
+    /// 且 `ETA &gt; NeedBy` 的行数。PV 无 PSA 批⇒null。⚠️ 须与 <see cref="SupplyLateUndeterminedCount"/>
+    /// 并读：当前批 judged≈0（ETA 集中在原料层、A34 无原料行⇒不可判），**late=0 且 undet&gt;0 时页面须显"待定"**，
+    /// 不得渲染成"全量准时"。原注（ETA 全空/需用日全库无源，D05-03）自新批 999725 起前提已变：ETA 17,123/767,879、
+    /// A34 BindingRefs 50,962/50,962 全有值。JSON: supplyLateCount</summary>
+    public int? SupplyLateCount { get; set; }
+    /// <summary>晚到**不可判定行数**＝(有 ETA 但节点需用日不可得) ∪ (有用需日但行无 ETA)。
+    /// 两侧皆缺的行不入分母（如库存行无到货语义）。JSON: supplyLateUndeterminedCount</summary>
+    public int? SupplyLateUndeterminedCount { get; set; }
     /// <summary>Stage 数＝该订单物料生效 RoutingStage 阶段集去重数；无路由行⇒null=未提供（550/3,513 料实证）。JSON: stageCount</summary>
     public int? StageCount { get; set; }
     /// <summary>已排 Stage 数＝该订单 Task.StageCode 去重数（无 Task⇒0=事实）。JSON: scheduledStageCount</summary>
@@ -212,15 +221,45 @@ public sealed class OrderTaskDto
     public string TaskNo { get; init; } = string.Empty;
     public string? OperationCode { get; init; }
     public int OperationSeq { get; init; }
+    /// <summary>工序名（`Task.OperationName` 原值；O34 三元唯一命中才落，未命中=NULL）。
+    /// **不是** OperationCode 的中文名推断。</summary>
+    public string? OperationName { get; init; }
+    /// <summary>大工艺码（`Task.StageCode`，与 P02/P05 同一 `StageDict` 命名空间）。</summary>
+    public string? StageCode { get; init; }
+    /// <summary>大工艺名（`ext_MES_StageDict.StageName`，只读解析；未命中=NULL）。</summary>
+    public string? StageName { get; init; }
+    /// <summary>物料编码（`Task.MaterialId → Material.MaterialCode`）。</summary>
+    public string? MaterialCode { get; init; }
+    /// <summary>物料品名（`Material.MaterialName`）。</summary>
+    public string? MaterialName { get; init; }
+    /// <summary>设备资源码（`Task.ResourceId → Resource.ResourceCode`）。
+    /// **空=该行不是设备工序**（人工槽 S3c：合成 ResourceId 已拆回 `ResourceId=NULL`+`ManualSlotId`），
+    /// 见 <see cref="ResourceKind"/>；≠「未分配资源」。</summary>
     public string? ResourceCode { get; init; }
+    /// <summary>设备资源名（`Resource.ResourceName`）。</summary>
     public string? ResourceName { get; init; }
+    /// <summary>人工槽槽号（`Task.ManualSlotId`；设备工序=NULL）。</summary>
+    public int? ManualSlotId { get; init; }
+    /// <summary>人工槽槽码（`ManualCapacitySlot.SlotCode`）。</summary>
+    public string? ManualSlotName { get; init; }
+    /// <summary>资源配置三态：`DEVICE`（有 `ResourceId`）/`MANUAL_SLOT`（人工槽）/
+    /// `NONE`（两者皆无）。**恒有值**，供页面决定"资源列"渲染哪一列（Code 还是槽码）。</summary>
+    public string ResourceKind { get; init; } = string.Empty;
+    /// <summary>C 桶 Stage 执行批键（`Task.StageExecutionBatchDraftKey`；A/B 桶=NULL）。</summary>
+    public string? StageExecutionBatchKey { get; init; }
+    /// <summary>Stage 执行批数量（`Task.StageExecutionBatchQty`；可空列原值）。</summary>
+    public decimal? StageExecutionBatchQty { get; init; }
     public decimal Quantity { get; init; }
     public decimal? PlannedProcessQty { get; init; }
     public DateTime? PlannedStartTime { get; init; }
     public DateTime? PlannedEndTime { get; init; }
     public decimal? Duration { get; init; }
     public string Status { get; init; } = string.Empty;
+    /// <summary>关键路径（`Task.IsCriticalPath`，EX-T05 绑定链回溯产物）。
+    /// **非空 bool**：`false`=已判定且不在关键链，不是"未判定"、更不是空值。</summary>
     public bool IsCriticalPath { get; init; }
+    /// <summary>锁定（`Task.IsLocked`）。当前写侧恒 <c>false</c>（人工保护/锁定能力在 V1.1），
+    /// `false` 表示"该能力尚未启用"，不是"未锁定判定"。</summary>
     public bool IsLocked { get; init; }
     public string? MTS_InstructionNo { get; init; }
 }

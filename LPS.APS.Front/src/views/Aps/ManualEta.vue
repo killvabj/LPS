@@ -1312,7 +1312,8 @@ onMounted(() => {
                 按订单收窄的供货组合接口暂时取不到（后端可能还没部署新版本）；请核对采购订单号与行号，或清空采购订单号按关键字搜索。
               </template>
               <template v-else>
-                没查到物料：该采购订单在供货数据里没有对应的物料，请核对采购订单号与行号（这里只认采购订单号 PO，填生产指示号 PI 查不到）；也可清空采购订单号，按关键字搜索全部物料。
+                没查到物料：该采购订单在供货数据里没有对应的物料，请核对采购订单号与行号（这里只认采购订单号
+                PO，填生产指示号 PI 查不到）；也可清空采购订单号，按关键字搜索全部物料。
               </template>
             </span>
             <span
@@ -1434,15 +1435,15 @@ onMounted(() => {
 
 .kpi-item {
   display: flex;
-  align-items: center;
-  gap: 6px;
   padding: 0 16px;
-  border: none;
-  border-right: 1px solid #e2e8f0;
-  background: none;
   font: inherit;
   color: inherit;
   text-align: left;
+  background: none;
+  border: none;
+  border-right: 1px solid #e2e8f0;
+  align-items: center;
+  gap: 6px;
 
   &:last-of-type {
     border-right: none;
@@ -1490,8 +1491,8 @@ onMounted(() => {
 }
 
 .kpi-caption {
-  margin-left: auto;
   padding-left: 16px;
+  margin-left: auto;
   font-size: 12px;
   color: #94a3b8;
 }

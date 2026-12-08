@@ -52,7 +52,10 @@ public sealed class NextOperationContextDto
     public decimal SliceQty { get; init; }
 
     /// <summary>
-    /// 从哪个大工艺Stage继续
+    /// **该份额所在段**（累计片＝最后完工段）——**不是"下一步起点"**。
+    /// 下一步 Stage 看快照 `ProductionInstructionPositionSnapshot.NextStageCode`；
+    /// 本段续排工序看 <see cref="StartOperationCode"/>（null＝本段无未完工序）。
+    /// （2026-12-04 5号位 定案：两字段分工，避免把已完工段当起点重排。）
     /// </summary>
     public string StartStageCode { get; init; } = string.Empty;
 

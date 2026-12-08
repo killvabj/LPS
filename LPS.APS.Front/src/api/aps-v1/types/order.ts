@@ -43,6 +43,26 @@
  *  - `plannedCompletionSource`：页面显示短中文标签，切换仍由后端驱动（前端不改代码）。
  *  - `undeterminedOrders`：页面文案「日期/计划不可判定」→「未判定」（含义见该字段注释）。
  *
+ * 2026-12-02：`OrderPeggingDto` 补 **`supplyWarehouseName`**（依据 5号位 2026-12-01《短知会——
+ *   订单详情补 supplyWarehouseName_来源仓库为何未提供的定因与生效条件》§二/§四，r14589/r14590/r14592）。
+ *   · 纯**新增可选键**，不改既有键语义；码空或字典未命中 ⇒ 该键不出现 ⇒ 页面按 `?? 未提供` 显示。
+ *   · **生效条件**：运行侧部署 ≥ r14592 且跑出**下一轮新 PV** ⇒ 本 PV（999692）及更早仍恒「未提供」。
+ *   · ⚠️ 本 PV 上 `pegging[]` 行**当前没有任何页面在渲染** ⇒ 本轮只补契约键，页面不新建列。
+ *
+ * 2026-12-02：`OrderTaskDto` 补 **十键只读投影**（依据 5号位 2026-12-02《致4号位——订单详情 tasks 补十二键回执
+ *   —— 大工艺物料工序名执行批人工槽_资源列空之根因是人工槽无身份_关键路径与锁定是 false 而非空值》§二，
+ *   后端 r14648 `OrderQueryDtos.cs` / r14649 `OrderQueryRepository.cs`）：
+ *   - `operationName` / `stageCode` / `stageName` / `materialCode` / `materialName` /
+ *     `manualSlotId` / `manualSlotName` / `resourceKind` / `stageExecutionBatchKey` / `stageExecutionBatchQty`。
+ *   - ✅ **dev 已重建到位**（实测 2026-12-02 订单 14772064 / PV 999692，56 行）：14 键全部出现；
+ *     `resourceKind` 分布 **DEVICE 36 / MANUAL_SLOT 20**（人工槽行**不带** `resourceCode`/`resourceName`
+ *     ⇒ 这 20 行此前的「资源」格必然空白；§三.1 定因）。
+ *   - ⚠️ **`isCriticalPath` / `isLocked` 是 `false` 不是空值**（`WhenWritingNull` 只吞 null）：
+ *     `isCriticalPath`＝「已判定、不在关键链」；`isLocked`＝**写侧恒 false**（人工保护/锁定能力在 V1.1）
+ *     ⇒ 页面**禁**按空值渲染（§三.2 / §三.3）。
+ *   - ⚠️ **`resourceKind` 语义**：`DEVICE`（有设备）／`MANUAL_SLOT`（人工槽行，设备为空）
+ *     ／`NONE`（两者皆无）——用它消解「资源列该显设备名还是槽码」。
+ *
  * 2026-11-18（5号位《复函V环境-更新重启归Owner执行…》）：
  *  - `plannedCompletionSource`：**值变 ⇒ 标签必变，禁静默升级**（该函 §四 收讫条件；
  *    后端已把这条进护栏语义表第 10 行，我方两头夹）。
@@ -349,6 +369,15 @@ export interface OrderPeggingDto {
   supplyType: string
   supplyFactoryCode?: string
   supplyWarehouseCode?: string
+  /**
+   * 来源仓库**名称**（5号位 2026-12-01 短知会 §二 新增键，r14589/r14590/r14592）
+   *
+   * 源：`supplyWarehouseCode → ext_MES_ProcessCode_View.processname`（268 条字典，与供给追溯页同源同解析）。
+   * ⚠️ **码空或字典未命中 ⇒ 该键不出现**（后端 `WhenWritingNull` 语义）⇒ 前端拿到 `undefined`，
+   *   页面按 `supplyWarehouseName ?? 未提供` 显示，**禁**拿订单仓/物料仓顶替。
+   * ⚠️ **生效条件**：运行侧部署 ≥ r14592 **且**跑出下一轮新 PV ⇒ 本 PV（999692）及更早仍然未提供。
+   */
+  supplyWarehouseName?: string
   erpProperty?: string
   supplyDocumentNo?: string
   supplyDocumentType?: string
@@ -367,14 +396,49 @@ export interface OrderPeggingDto {
   supplyMode?: string
 }
 
-/** 生产任务一行（`OrderQueryDtos.cs:73-90`） */
+/**
+ * 生产任务一行（`OrderQueryDtos.cs:73-90`）
+ *
+ * 2026-12-02：补 **十键只读投影**（5号位 2026-12-02 回执 §二，后端 r14648/r14649）。
+ * 每键的「缺键 / 空值语义」按回执 §二 表逐条落地（页面按此渲染，**禁**跨语义互推）：
+ *  - `operationName`：**空 = O34 三元唯一未命中**（不是「没算」）⇒ 页面显「工序名未提供」，不拿工序码顶替。
+ *  - `stageCode`：本 PV 0/476,287 空；`stageName`：`ext_MES_StageDict` 字典未命中 = null（未命中即无中文名）。
+ *  - `materialCode` / `materialName`：`Task.MaterialId → Material` 未命中即 null（**本单 0 未命中**）。
+ *  - `manualSlotId`：**设备工序 = null**（不是 0）；`manualSlotName`＝`ManualCapacitySlot.SlotCode`（槽码）。
+ *  - `resourceKind`：**恒有值**三态 —— `DEVICE`（设备行）／`MANUAL_SLOT`（人工槽行）／`NONE`（两者皆无）。
+ *  - `stageExecutionBatchKey`：`Task.StageExecutionBatchDraftKey`（**内部归组键**，仅追溯用，页面不外露）。
+ *  - `stageExecutionBatchQty`：**整批数量**（可空列原值）⇒ 与本行 `quantity`（这一道工序的数量）**两个数**。
+ */
 export interface OrderTaskDto {
   taskId: number
   taskNo: string
   operationCode?: string
+  /** 工序名称（`Task.OperationName` 原值）；缺键 = O34 三元唯一未命中，**不是没算** */
+  operationName?: string
   operationSeq: number
+  /** 阶段码（`Task.StageCode`）；⚠️ 与工序 `operationCode` 是**两个层级**，不可混用 */
+  stageCode?: string
+  /** 阶段名（`ext_MES_StageDict.StageName` 左连）；字典未命中 ⇒ 键缺 ⇒ 回落冻结字典 `stageLabelOf` */
+  stageName?: string
+  /** 任务侧物料编码（`Task.MaterialId → Material`）；未命中 ⇒ 键缺 */
+  materialCode?: string
+  /** 任务侧物料名称；未命中 ⇒ 键缺（**禁**用订单侧物料顶替） */
+  materialName?: string
   resourceCode?: string
   resourceName?: string
+  /** 人工槽 Id（`Task.ManualSlotId`）；**设备工序 = null**（不是 0） */
+  manualSlotId?: number
+  /** 人工槽码（`ManualCapacitySlot.SlotCode`，如 `外观检查_SLOT_03`）；未命中 ⇒ 键缺 */
+  manualSlotName?: string
+  /**
+   * 资源种类（后端 SQL `CASE` 计算）：`DEVICE` 有设备／`MANUAL_SLOT` 人工槽（**设备为空**）／`NONE` 两者皆无。
+   * ⚠️ 类型上按**可选**声明：r14649 之前的 dev 重建不含此键 ⇒ 前端须容忍缺键（回落旧渲染）。
+   */
+  resourceKind?: 'DEVICE' | 'MANUAL_SLOT' | 'NONE'
+  /** 执行批归组键（`Task.StageExecutionBatchDraftKey`）；**内部键**，仅追溯/分组用，页面不外露 */
+  stageExecutionBatchKey?: string
+  /** 执行批**整批**数量（`Task.StageExecutionBatchQty`）；一批 136 拆 68/68 时本行 `quantity` = 68、此处 = 136 */
+  stageExecutionBatchQty?: number
   quantity: number
   /** 计划加工数量（含良率损耗）；U05：与 `quantity`（净产出）不混淆 */
   plannedProcessQty?: number
@@ -382,7 +446,17 @@ export interface OrderTaskDto {
   plannedEndTime?: IsoDateTime
   duration?: number
   status: string
+  /**
+   * 是否在关键链上。
+   * ⚠️ **是 `false` 不是空值**（`[Task].IsCriticalPath` 是 `bit NOT NULL`，序列化只吞 null）
+   *   ⇒ `false` 的语义是「**已判定、不在关键链**」，页面**禁**按空值渲染（显「否」）。
+   */
   isCriticalPath: boolean
+  /**
+   * 是否被锁定。
+   * ⚠️ **写侧恒 `false`**（`PeggingOrchestrator.cs` 硬编码，人工保护/锁定整体后移 V1.1）
+   *   ⇒ `false` 的语义是「**该能力未启用**」，页面显「未启用」（不是「未锁定」，免被读成「已判定未锁」）。
+   */
   isLocked: boolean
   mtS_InstructionNo?: string
 }
@@ -533,6 +607,9 @@ export interface DeliveryKpiResultDto {
    * - `avgDelayDays` = 仅延期单 Due→MaxEnd（平均延期天数）
    * - `null` = 不可算 / 口径未确认 ⇒ 页面**不显数字**。
    * ⚠️ 预跑 999473 因含 2016 年存量单把均值拉到 93.75 天；是否剔除离群待 0号位 裁。
+   * ⚠️ 2026-12-02：**订单页那三均值的「口径待确认」提示块已整块撤除**（用户指令「去掉交期三均值这块儿」，
+   *   「现在也没有值，放在这儿没啥用」）⇒ 三个键**契约保留、页面当前不消费**；
+   *   若 0号位 定了口径要重上，另开一块，**不恢复那条提示**。
    */
   avgCustomerExpectDays?: number | null
   avgApsLeadDays?: number | null

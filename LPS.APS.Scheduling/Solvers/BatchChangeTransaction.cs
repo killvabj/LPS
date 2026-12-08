@@ -67,19 +67,17 @@ internal static class BatchChangeTransaction
             return false;
         }
 
-        // ① 已证合法基线快照 —— 回滚依据
-        var snapshot = new Dictionary<int, (DateTime Start, DateTime End)>(tasks.Count);
-        for (var i = 0; i < tasks.Count; i++)
-        {
-            snapshot[i] = (tasks[i].PlannedStartTime, tasks[i].PlannedEndTime);
-        }
+        // ① 已证合法基线快照 —— **完整不可变**（对象引用；FinalTaskDraft 全属性 init-only）。
+        //   v1.31 K06-2：旧快照只含 Start/End，Restore 从当前对象克隆 ⇒ 新 Setup/身份被留在原地。
+        var baseline = tasks.ToList();
+        var snapshot = SnapshotTimes(tasks);   // 仅用于不可移动任务的时间对比
 
         var immovable = PhaseFourLocalRepair.IdentifyImmovableTasks(request, tasks);
 
         // ② 种子批：整体按既有合法找槽重排到新起点之后
         if (!TryReplan(tasks, request, constraints, immovable, seedIdx, seedBatchNewStart, out refusal))
         {
-            Restore(tasks, snapshot);
+            RestoreTasks(tasks, baseline);
             return false;
         }
 
@@ -107,7 +105,7 @@ internal static class BatchChangeTransaction
             if (++rounds > MaxPropagationRounds)
             {
                 refusal = $"K06_PROPAGATION_CAPPED：传播超过 {MaxPropagationRounds} 轮，技术停止（非业务不可行证明）";
-                Restore(tasks, snapshot);
+                RestoreTasks(tasks, baseline);
                 return false;
             }
 
@@ -131,7 +129,7 @@ internal static class BatchChangeTransaction
 
                 if (!TryReplan(tasks, request, constraints, immovable, parentIdx, requiredStart, out refusal))
                 {
-                    Restore(tasks, snapshot);
+                    RestoreTasks(tasks, baseline);
                     return false;
                 }
 
@@ -142,7 +140,7 @@ internal static class BatchChangeTransaction
         // ④ **先校验整个试排视图，再提交**
         if (!ValidateAll(tasks, constraints, immovable, snapshot, out refusal))
         {
-            Restore(tasks, snapshot);
+            RestoreTasks(tasks, baseline);
             return false;
         }
 
@@ -165,8 +163,9 @@ internal static class BatchChangeTransaction
         refusal = string.Empty;
 
         var ordered = idx.OrderBy(i => tasks[i].PlannedStartTime).ToList();
-        var proposed = new List<(int Pos, DateTime Start, DateTime End, decimal? Setup, string? SetupSource)>(ordered.Count);
 
+        // **边试边写隔离视图**（v1.31 K06-3）：每个成员落位后立即写回 `tasks`，
+        // 后续成员建占用时能看到前一个的提案；失败由调用方整体回滚，不会提交半成品。
         foreach (var pos in ordered)
         {
             var task = tasks[pos];
@@ -182,7 +181,7 @@ internal static class BatchChangeTransaction
 
             if (task.ResourceId is not int rid)
             {
-                proposed.Add((pos, requiredStart, requiredStart + duration, null, null));
+                tasks[pos] = CloneWithTimes(task, requiredStart, requiredStart + duration);
                 continue;
             }
 
@@ -203,16 +202,10 @@ internal static class BatchChangeTransaction
             }
 
             var setup = TimeSpan.FromMinutes((double)found.Value.SetupMinutes);
-            proposed.Add((pos, found.Value.Slot.Start + setup, found.Value.Slot.End,
-                found.Value.SetupMinutes, SetupOptimizer.SetupOutcomeToSource(found.Value.Resolution.Outcome)));
-        }
-
-        foreach (var p in proposed)
-        {
-            var t = tasks[p.Pos];
-            tasks[p.Pos] = p.Setup is decimal sm
-                ? CloneWithTimes(t, p.Start, p.End, sm, p.SetupSource)
-                : CloneWithTimes(t, p.Start, p.End);
+            tasks[pos] = CloneWithTimes(
+                task, found.Value.Slot.Start + setup, found.Value.Slot.End,
+                found.Value.SetupMinutes,
+                SetupOptimizer.SetupOutcomeToSource(found.Value.Resolution.Outcome));
         }
         return true;
     }
@@ -287,13 +280,27 @@ internal static class BatchChangeTransaction
         return true;
     }
 
-    private static void Restore(List<FinalTaskDraft> tasks, Dictionary<int, (DateTime Start, DateTime End)> snapshot)
+    private static Dictionary<int, (DateTime Start, DateTime End)> SnapshotTimes(
+        IReadOnlyList<FinalTaskDraft> tasks)
     {
-        foreach (var kv in snapshot)
+        var map = new Dictionary<int, (DateTime, DateTime)>(tasks.Count);
+        for (var i = 0; i < tasks.Count; i++)
         {
-            var t = tasks[kv.Key];
-            tasks[kv.Key] = CloneWithTimes(t, kv.Value.Start, kv.Value.End);
+            map[i] = (tasks[i].PlannedStartTime, tasks[i].PlannedEndTime);
         }
+        return map;
+    }
+
+    /// <summary>
+    /// **整体恢复为基线对象**（含 Setup/优先级/虚拟/Stage 批量/MES 释放号等全部字段）。
+    /// <para>v1.31 K06-2：不得「克隆当前对象再改时间」——那样会把新 Setup 留在原地，
+    /// 且字段漏抄会让回滚后的状态不等于进入事务前的合法状态。</para>
+    /// </summary>
+    private static void RestoreTasks(List<FinalTaskDraft> tasks, IReadOnlyList<FinalTaskDraft> baseline)
+    {
+        var common = Math.Min(tasks.Count, baseline.Count);
+        for (var i = 0; i < common; i++) tasks[i] = baseline[i];
+        if (tasks.Count > common) tasks.RemoveRange(common, tasks.Count - common);
     }
 
     /// <summary>克隆并改时间（保留全部字段）。</summary>

@@ -131,21 +131,23 @@ public sealed class CfAMaterialTimeBasisTests
     }
 
     /// <summary>
-    /// **2026-11-20 新发现的口径缺口（先立例、后裁决，不擅自改行为）**：`SH_LINKED` 切片**拿不到硬边下界**时，
-    /// 现行代码走「契约缺失 ⇒ 不得把 planningStart 占位当可用」⇒ 取 `DateTime.MaxValue` ⇒ check#5 **删 Task**
-    /// （并沿依赖级联）。而 2号位 2026-11-20 件 §二 写的是「1号位 只能判'时间不可判'」——**两边理解不一致**。
+    /// **1-CF-B.4：`SH_LINKED` 拿不到硬边下界**（原 Skip 已解除，2026-12-04）。
     ///
-    /// 本用例按**现行为**写死断言（删 Task），并标记 Skip：0号位 裁定「删 / 不删」后要么取消 Skip、
-    /// 要么改断言 —— 避免在裁决前就用单测把某一种解释钉成"已验收口径"。
+    /// <para>0号位 既有裁定（v2.13/v1.32 及 CF-007/008）已覆盖此口径，不再属于「待裁」：
+    /// 缺硬边 ⇒ **不得把 `planningStart` 占位当可用、不得预放行/承诺**；同时
+    /// **不得丢原始需求量、不得动其它独立合法 Task**，按未闭合/未排原治理登记。
+    /// 本用例把这三件事一次钉住，故不再保留 Skip。</para>
     /// </summary>
-    [Fact(
-        DisplayName = "1-CF-B.4（待0号位裁）：SH_LINKED 无硬边 现行为=删Task(契约缺失FailClosed)",
-        Skip = "待 0号位 裁决：SH_LINKED 拿不到硬边时是「删 Task」还是「判时间不可判但不删」；裁决后取消 Skip 或改断言。")]
-    public void ShLinked_NoHardEdge_CurrentBehavior_DeletesTask()
+    [Fact(DisplayName = "1-CF-B.4：SH_LINKED 无硬边 ⇒ 目标不可执行/数量不丢/独立任务不受影响")]
+    public void ShLinked_NoHardEdge_TargetNotExecutable_DemandKept_IndependentUnaffected()
     {
-        var tasks = new List<FinalTaskDraft> { Task("PT", "P1", 10m, T0) };
-        var shares = new List<AllocationTaskShare> { Share("PT", 1, 10m) };
-        var demands = new List<LogicalProductionDemand> { Demand("P1", 10m, 1) };
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("PT", "P1", 10m, T0),   // 目标：SH_LINKED 但无硬边
+            Task("OK", "P2", 10m, T0)    // 独立合法任务：KNOWN 切片
+        };
+        var shares = new List<AllocationTaskShare> { Share("PT", 1, 10m), Share("OK", 2, 10m) };
+        var demands = new List<LogicalProductionDemand> { Demand("P1", 10m, 1), Demand("P2", 10m, 2) };
 
         var ctx = new ConstraintContext();
         ctx.MaterialAvailability[1] = new List<MaterialAvailabilitySegment>
@@ -153,10 +155,31 @@ public sealed class CfAMaterialTimeBasisTests
             // SH_LINKED：时间只是计划期起点**占位**，真实可用要由已排源 Task + Lag 推导；此处**故意不给硬边**。
             new() { Quantity = 10m, AvailableTime = T0, TimeBasis = "SH_LINKED" },
         };
+        ctx.MaterialAvailability[2] = new List<MaterialAvailabilitySegment>
+        {
+            // 独立需求的确定供给：KNOWN 真实时间，按时可用。
+            new() { Quantity = 10m, AvailableTime = T0, TimeBasis = "KNOWN" },
+        };
 
-        var _ = Run(tasks, shares, demands, ctx);
+        var (valid, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, new List<FinalTaskPeggingDraft>(),
+            new DomainSolveRequest { LogicalProductionDemands = demands },
+            ctx,
+            new HashSet<string>(),
+            new Dictionary<string, List<(string, decimal)>>());
 
-        // 现行为：无硬边 ⇒ 不把占位当可用 ⇒ 物料不足 ⇒ 删除该 Task。
-        Assert.Empty(tasks);
+        Assert.True(valid, "缺硬边不得废整域。" + err);
+
+        // ① 目标不可执行（不得把占位当可用）。
+        Assert.DoesNotContain(tasks, t => t.FinalDraftId == "PT");
+
+        // ② 独立合法任务不受影响。
+        Assert.Contains(tasks, t => t.FinalDraftId == "OK");
+
+        // ③ 需求量不丢：未排行带真实数量与可读原因（不是静默丢弃）。
+        var unscheduled = Assert.Single(materialU);
+        Assert.Equal("P1", unscheduled.DraftId);
+        Assert.Equal(10m, unscheduled.UnscheduledQty);
+        Assert.False(string.IsNullOrWhiteSpace(unscheduled.Reason));
     }
 }

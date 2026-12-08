@@ -285,13 +285,119 @@ public class CrossMaterialQuantityGateTests
         Assert.Equal(60m, consumed["c1"]);
     }
 
+    // ── ⑪ 原始需求量 60.2：不取整为 61，精确比较（v2.11 §4「Ceiling 61 vs 原 60.2」）──
+    [Fact]
+    public void 数量闸按原始六十点二比较_不取整为六十一()
+    {
+        var scheduler = new PhaseTwoInitialScheduler();
+
+        static Dictionary<string, LeadTimeOnlyAvailability> Lt(decimal qty)
+            => new(StringComparer.Ordinal)
+            {
+                ["c1"] = new LeadTimeOnlyAvailability { CompletionTime = FloorTime, CertainQty = qty }
+            };
+
+        // 可信 60.2、父需 60.2 ⇒ 可排。若把 required 上取整成 61 ⇒ 此处会被误判缺料。
+        var floor = scheduler.GetDynamicMaterialFloor(
+            "p1", GateContext(true, ("c1", 60.2m)), new Dictionary<string, DateTime>(),
+            out var unavailableExact, missingChildren: null,
+            leadTimeOnlyCompletion: Lt(60.2m),
+            demandLandedNet: new Dictionary<string, decimal>(),
+            missingByQuantity: null);
+        Assert.False(unavailableExact);
+        Assert.Equal(FloorTime, floor);
+
+        // 可信 60.19、父需 60.2 ⇒ 差 0.01 也判缺料（不得四舍五入放行）。
+        scheduler.GetDynamicMaterialFloor(
+            "p1", GateContext(true, ("c1", 60.2m)), new Dictionary<string, DateTime>(),
+            out var unavailableShort, missingChildren: null,
+            leadTimeOnlyCompletion: Lt(60.19m),
+            demandLandedNet: new Dictionary<string, decimal>(),
+            missingByQuantity: null);
+        Assert.True(unavailableShort);
+    }
+
+    // ── ⑫ 投入≠净产出：确定可用量取 NetOutputQty，不用 PlannedProcessQty（v2.11 §4）──
+    [Fact]
+    public void 确定可用量取净产出_不用投入量()
+    {
+        var request = Req(
+            demands: new[] { Demand("c1", 2001, qty: 60m, plannedQty: 100m) },   // 投入 100、净产出 60
+            facts: new[] { Fact(2001, "CN_PRE", 4m, "DEPT_EXACT") },
+            chains: new[] { Chain(2001, ("CN_PRE", 1)) });
+
+        var map = PhaseTwoInitialScheduler.BuildLeadTimeOnlyCompletion(request, BuildConstraints(request));
+
+        Assert.Equal(60m, map["c1"].CertainQty);        // 不得把投入 100 当可供给量
+
+        var scheduler = new PhaseTwoInitialScheduler();
+
+        // 父需 100 ⇒ 缺料（投入 100 不能顶净产出 60）
+        scheduler.GetDynamicMaterialFloor(
+            "p1", GateContext(true, ("c1", 100m)), new Dictionary<string, DateTime>(),
+            out var unavailable100, missingChildren: null,
+            leadTimeOnlyCompletion: map,
+            demandLandedNet: new Dictionary<string, decimal>(),
+            missingByQuantity: null);
+        Assert.True(unavailable100);
+
+        // 父需 60 ⇒ 可排
+        var floor = scheduler.GetDynamicMaterialFloor(
+            "p1", GateContext(true, ("c1", 60m)), new Dictionary<string, DateTime>(),
+            out var unavailable60, missingChildren: null,
+            leadTimeOnlyCompletion: map,
+            demandLandedNet: new Dictionary<string, decimal>(),
+            missingByQuantity: null);
+        Assert.False(unavailable60);
+        Assert.Equal(FloorTime, floor);
+    }
+
+    // ── ⑬ true 但无供给资格：时间可信 ≠ 供给承诺，不入确定下界且留痕（v2.11 §4 / S-008）──
+    [Fact]
+    public void 时间可信但供给资格未证_不入确定下界且留痕()
+    {
+        var unqualified = Req(
+            demands: new[] { Demand("c1", 2001, qty: 60m) },
+            facts: new[] { Fact(2001, "CN_PRE", 4m, "DEPT_EXACT") },
+            chains: new[] { Chain(2001, ("CN_PRE", 1)) },
+            lineage: new[]
+            {
+                new AllocationLineage { AllocationSequence = 1, DemandKey = "c1", SupplyType = "" }
+            });
+
+        var constraints = BuildConstraints(unqualified);
+        var map = PhaseTwoInitialScheduler.BuildLeadTimeOnlyCompletion(unqualified, constraints);
+
+        Assert.Empty(map);   // 时间 true 也不得进确定通道
+        Assert.Contains(constraints.TraceNotes, n =>
+            n.ReasonCode == "LT_SUPPLY_IDENTITY_UNKNOWN" && n.Key == "c1");
+
+        // 正对照：SupplyType 真实 ⇒ 入表并带净产出量
+        var qualified = Req(
+            demands: new[] { Demand("c1", 2001, qty: 60m) },
+            facts: new[] { Fact(2001, "CN_PRE", 4m, "DEPT_EXACT") },
+            chains: new[] { Chain(2001, ("CN_PRE", 1)) },
+            lineage: new[]
+            {
+                new AllocationLineage
+                {
+                    AllocationSequence = 1, DemandKey = "c1", SupplyType = "PRODUCTION_INSTRUCTION"
+                }
+            });
+
+        var qualifiedMap = PhaseTwoInitialScheduler.BuildLeadTimeOnlyCompletion(
+            qualified, BuildConstraints(qualified));
+        Assert.Equal(60m, qualifiedMap["c1"].CertainQty);
+    }
+
     // ─────────────────────────── 夹具 ───────────────────────────
 
     private static DomainSolveRequest Req(
         IReadOnlyList<LogicalProductionDemand> demands,
         IReadOnlyList<StageLeadTimeFact> facts,
         IReadOnlyList<StageSequenceChain> chains,
-        IReadOnlyList<RoutingOperation>? ops = null)
+        IReadOnlyList<RoutingOperation>? ops = null,
+        IReadOnlyList<AllocationLineage>? lineage = null)
     {
         var contexts = facts
             .Select(f => new MaterialStageDepartmentContextDto
@@ -311,6 +417,7 @@ public class CrossMaterialQuantityGateTests
             StageSequenceChains = chains,
             RoutingOperations = ops ?? Array.Empty<RoutingOperation>(),
             MaterialStageDepartmentContexts = contexts,
+            AllocationLineage = lineage ?? Array.Empty<AllocationLineage>(),
             DepartmentWorkWindows = new[]
             {
                 new DepartmentWorkWindow
@@ -324,21 +431,29 @@ public class CrossMaterialQuantityGateTests
         };
     }
 
-    private static LogicalProductionDemand Demand(string key, int materialId, decimal qty)
+    private static LogicalProductionDemand Demand(
+        string key, int materialId, decimal qty, decimal? plannedQty = null)
         => new()
         {
             LogicalDemandKey = key,
             MaterialId = materialId,
             AllocationSequence = 1,
             NetOutputQty = qty,
-            PlannedProcessQty = qty
+            PlannedProcessQty = plannedQty ?? qty
         };
 
     private static StageSequenceChain Chain(int materialId, params (string Stage, int Seq)[] steps)
         => new()
         {
             MaterialId = materialId,
-            Stages = steps.Select(s => new StageSequenceStep { StageCode = s.Stage, StageSeq = s.Seq }).ToList()
+            // 0号位 v2.11 §2：取窗厂只认链上权威 `StageFactoryId`（部门表不再补厂）⇒ 夹具补全。
+            Stages = steps
+                .Select(s => new StageSequenceStep
+                {
+                    StageCode = s.Stage, StageSeq = s.Seq,
+                    StageFactoryCode = "F0", StageFactoryId = FixtureFactoryId
+                })
+                .ToList()
         };
 
     private static StageLeadTimeFact Fact(int materialId, string stageCode, decimal hours, string level)

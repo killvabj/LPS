@@ -207,6 +207,65 @@
             通过 IDemandProtectionAppService 中转（5号位只做权限/Scope校验与中转）
             </summary>
         </member>
+        <member name="T:LPS.APS.Web.Controllers.DemandResultController">
+             <summary>
+             需求结果只读接口（A34/A35 两张结果表；**由 5号位 做前端对接，我方只出服务**）。
+            
+             路由规范：
+               GET /api/demand-result/stage-timing?planVersionId=…      - A34 需求级时间结果
+               GET /api/demand-result/technical-issues?planVersionId=…  - A35 需求级技术异常
+            
+             【职责边界】
+             - 只读：不重算 Pegging、不写库、不改 PV/Run 状态；
+             - 返回的是**计划结果事实**：`TIMING_ONLY` 不是 Task、不是承诺供给（`CompletionTimeCertain`
+               只表示时间依据可信，true 也只是非承诺的时间下界）；
+             - `PlanVersionId` 必填——跨 PV 取数会把不同 Run 的时间混在一起；
+             - 分页：`HasMore/NextSkip` 必须透传给调用方，**不得把一页当全部**（内部 5,000 硬上限，多探测 1 行）。
+            
+             【数据范围】按 `DataScopeTypes.Domain` 裁剪；全局范围传 null（全量），**无授权域传空集 ⇒ 查不到任何行**。
+             </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.DemandResultController.QueryStageTiming(System.Int32,System.String,System.Nullable{System.Int32},System.String,System.String,System.Boolean,System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            A34：需求级时间结果（「这个需求哪天能交」）。
+            </summary>
+            <param name="planVersionId">必填。</param>
+            <param name="logicalDemandKey">可选：精确到某个需求。</param>
+            <param name="materialId">可选。</param>
+            <param name="resultType">可选：`TASK_WITH_TIMING` / `TIMING_ONLY`。</param>
+            <param name="timeStatus">可选：`CALCULATED` / `UNCERTAIN` / `UNAVAILABLE`。</param>
+            <param name="usableOnly">true ⇒ 只返回时间可信的行（`CompletionTimeCertain=1`）。</param>
+            <param name="skip">分页起点。</param>
+            <param name="take">本页条数（默认 500，硬上限 5,000）。</param>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.DemandResultController.QueryLineage(System.Int32,System.String,System.Threading.CancellationToken)">
+             <summary>
+             **需求血缘**（0号位 2026-12-02 v1.1 §三：对 5 交付正式 Query）。
+             GET /api/demand-result/lineage?planVersionId=…&amp;demandKey=…
+            
+             <para>返回该需求的三支：时间（A34，片级）／任务边（ATS→Task）／BOM 锚点（OBRL）。</para>
+             <para><b>供给支恒不可连</b>：`PeggingSupplyAllocation` 冻结结构无需求身份键 ⇒ 返回
+             `SupplyLinked=false` 与原因；**本接口不按 (订单,物料) 模糊拼接**，也不声称是「完整树」。</para>
+             <para>查不到该需求 ⇒ 404 语义（`Success=false`），与「存在但两支为空」区分。</para>
+             </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.DemandResultController.QueryTechnicalIssues(System.Int32,System.String,System.String,System.Nullable{System.Int32},System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            A35：需求级技术异常（「为什么排不出来」；不是业务延期原因）。
+            </summary>
+            <param name="planVersionId">必填。</param>
+            <param name="logicalDemandKey">可选。</param>
+            <param name="issueCode">可选：技术码（如 `MATERIAL_IDENTITY_AMBIGUOUS_CAST_MACH`）。</param>
+            <param name="materialId">可选。</param>
+            <param name="skip">分页起点。</param>
+            <param name="take">本页条数（默认 500，硬上限 5,000）。</param>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.DemandResultController.ResolveDomainsAsync(System.Threading.CancellationToken)">
+            <summary>
+            数据范围：全局 ⇒ null（不裁剪）；非全局 ⇒ 该用户的域值集合（可能是空集 ⇒ 查不到行）。
+            与 `ExplanationController` 等只读接口同一口径，不把「未授权」当「全部」。
+            </summary>
+        </member>
         <member name="T:LPS.APS.Web.Controllers.DomainStatusController">
              <summary>
              排程域状态查询控制器（G8：5号位业务接口接入层）
@@ -268,12 +327,20 @@
             查询Explanation汇总（含按ReasonCode分组统计）
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ExplanationController.GetDemandReconciliation(System.Int32,System.Nullable{System.Int32},System.Nullable{System.Int64},System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ExplanationController.GetCount(System.Int32,System.String,System.Nullable{System.Int64},System.Nullable{System.Int64},System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Threading.CancellationToken)">
             <summary>
             Demand 数量对账读模型（**FULL-06**，0号位 11-09 任务书 §2.A）：
             `GET /api/explanation/demand-reconciliation?planVersionId=…`
             同 Run／同 PlanVersion／同 Demand 的 Q/S/U **原值**+事实类型三族（判据=UnscheduledSource，非 ObjectType）；
             读侧不重算、不掩盖 S&gt;Q（211 行现值如实透出，修数=2号位 FULL-01）。
+            </summary>
+            <summary>
+            R3（11-29 4号位件）：对账单**筛选后总数**——与列表同一 WHERE 单源；供页面「已加载 M / 共 N」。
+            GET /api/explanation/demand-reconciliation/count?planVersionId=…
+            </summary>
+            <summary>
+            ①（11-30 4号位件）：解释异常**筛选后总数**（含 orderId）——与列表同一 WHERE 单源；供「本单异常 N 条 → P08」。
+            GET /api/explanation/count?planVersionId=…&amp;orderId=…
             </summary>
         </member>
         <member name="T:LPS.APS.Web.Controllers.GovernanceController">
@@ -905,7 +972,7 @@
         <member name="M:LPS.APS.Web.Controllers.OrderQueryController.ParseCsv(System.String)">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.QueryOrders(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.Int32,System.Int32,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.QueryOrders(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.Int32,System.Int32,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询订单列表
             </summary>
@@ -915,7 +982,7 @@
             查询订单详情（含Pegging承接+生产计划）
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetOrderTree(System.Int64,System.Int32,System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetStagePlan(System.Int64,System.Int32,System.Threading.CancellationToken)">
             <summary>
             订单完整树（**B3/B4，11-17**）：`GET /api/order-query/{orderId}/tree?planVersionId=…`——
             P02 行展开与 P03 独立深链**共用本端点**（同一树同一数据同一 PV，v0.2 §5 禁第二套）。
@@ -927,7 +994,13 @@
             <c>stageTimingNote</c> 恒"未提供"（Q03 待 2号位，禁前端造节点）；NeedBy 列 PSA 不存在=如实缺位。
             越权/不存在分态：<c>scopeDenied=true</c>（域外/工厂外，403 语义走信封位不吞 404）vs <c>found=false</c>。
             </summary>
+            <summary>
+            ④（11-30 4号位件）：Stage 级计划行——后端聚合（min/max 计划起止、单据原号多值、任务数、排程情况），
+            前端不得把 Task 聚合成 Stage（稿第 170 行绝对边界）。
+            GET /api/order-query/{orderId}/stage-plan?planVersionId=…
+            </summary>
         </member>
+        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.OrderQueryController.GetBomStructure(System.Int64,System.Int32,System.Int32,System.Int32,System.Threading.CancellationToken)" -->
         <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetOrderPool(System.Int32,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             P09 选单池（**C2，11-18**）：`GET /api/order-query/pool?planVersionId=&amp;participation=&amp;keyword=&amp;orderType=&amp;pageIndex=&amp;pageSize=`——
@@ -940,13 +1013,13 @@
             PV 非 ACTIVE⇒注记位 `noActiveNote`（选单以 ACTIVE 为参照）；域越权=`scopeDenied`。场景10 整域重排不走选单（本端点与之无关）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetSummary(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetSummary(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
             <summary>
             查询订单汇总 KPI（供 Order.vue 顶部；R3，11-12 4号位件：**接受与列表同名同义的全部筛选参数**，
             谓词与列表类级单源 ⇒ KPI 与列表 total 同口径；**不传筛选=与旧行为逐字一致**，总览页共用不受影响）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetDeliveryKpi(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetDeliveryKpi(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.Threading.CancellationToken)">
             <summary>
             P02 交付 KPI（**B2，11-17；0号位 Q-c 裁后读模型**）：`GET /api/order-query/delivery-kpi?planVersionId=…`——
             与列表/summary **同名同义全部筛选参数**（统计随筛选走、点卡筛回同一集合）＋同 Scope 越权校验（403 同规）。
@@ -957,7 +1030,7 @@
             FG/WIP 分区当前缺源（`fgWipDimensionAvailable=false`）、目标值 `targetPercent=null`（待 3号位 合同核对）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetFacets(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.OrderQueryController.GetFacets(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.Threading.CancellationToken)">
             <summary>
             订单口径可选值+条数（R4，11-12 新增）：`GET /api/order-query/facets?planVersionId=…`，
             与列表同筛选参数（不含排序）+同范围收窄；六维各 {value,count} 按 count 降序截 200。
@@ -1023,14 +1096,53 @@
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询Pegging分配列表。
             commitmentStatus 支持 'UNKNOWN'（=未标注，匹配 NULL，与汇总同口径）；
             ⚠️ orderNo 依赖 RootOrderNo/CurrentOrderNo——dev 现全 NULL（写入侧归 2号位），实际筛选用 <c>rootOrderId</c>（100% 非空）。
             </summary>
         </member>
-        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)" -->
+        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)" -->
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QuerySupplies(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            **P07-R13（11-30/12-01 4号位件）：供给清单服务端归组**。
+            `GET /api/pegging-trace/supplies?planVersionId=&lt;与列表同源的全部筛选参数&gt;&amp;take=`
+            一行＝一个供给来源（身份＝`DOC:类型|厂|单号` 或 `MAT:类型|厂|物料`，与列表行 `supplySourceKey` **同一表达式**），
+            给：覆盖物料集合／被承接量合计／承接笔数／需求条数／顶层订单数（SO·PI 分列）／最早可用时间／承诺性集合／跨厂标。
+            与列表**同一 WHERE**（筛选参数全同源）⇒ 来源集合覆盖筛选后全部来源，不再是前端窗口子集。
+            ⚠ `allocatedQtySum` 是**已被承接的量**，不是该来源的可用量（供给侧可用量口径待 0 裁）。
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.CountSupplies(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)">
+            <summary>P07-R13：来源总数（与 `supplies` 同一 WHERE 与同一来源身份表达式）。</summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryDemands(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            **P07-R21-③（12-01 v1.4）：需求级读面**——`GET /api/pegging-trace/demands?&lt;与列表同源筛选参数&gt;`
+            一行＝一个「根订单 × 物料」需求：`demandQty`(=MAX，不可求和)、`allocatedQtySum`、`gapQty`(=MAX−Σ，组级)、
+            `allocationCount`、`coverageComplete=true`（全 PV 同条件聚合，非窗口截断）。
+            ⚠ **零承接的需求不在此面**（PSA 只有已分配行）；需求全域需 0 号位 先裁 Demand 实体。
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryMaterials(System.String,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            **P07-R18（12-01 v1.3）：物料候选**——`GET /api/pegging-trace/materials?search=&amp;limit=`
+            编码＋品名＋单位，模糊匹配，`limit≤200`；类级权限 `aps.plan.view`（与 P07 同）。只读、不落值。
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryUnresolved(System.Int32,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            **P07-R4（11-30 4号位件）：未闭合结果读面（独立表，不并入主列表）**。
+            `GET /api/pegging-trace/unresolved?planVersionId=&amp;materialCode=&amp;category=&amp;skip=&amp;take=`
+            源=`APS_UnresolvedCrossFactorySupplyResult`（只读；22 列，含分类/三量/证据码/承诺性/实际SH·PI 号）；
+            数据范围=**目标厂**（`TargetFactoryId → Factory.Code` IN 授权集，空集 fail-closed）。
+            实测：7 PV 共 2,165 行、分类唯一 `SH_MISSING`、承诺性 `NOT_COMMITTED`；**PV 999679 = 0 行（明确零）**。
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.CountUnresolved(System.Int32,System.String,System.String,System.Threading.CancellationToken)">
+            <summary>P07-R4：未闭合结果总数（与 <see cref="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryUnresolved(System.Int32,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)"/> 同名同义参数、同一 WHERE）。</summary>
+        </member>
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QueryByOrder(System.Int64,System.Int32,System.Threading.CancellationToken)">
             <summary>
             按订单查询Pegging分配（11-14：补数据范围收窄，同列表单源——此前按 orderId 可绕 Scope）。
@@ -1071,6 +1183,13 @@
         <member name="M:LPS.APS.Web.Controllers.PiPositionController.GetByProductionInstruction(System.String,System.Int32,System.Threading.CancellationToken)">
             <summary>
             查询单个生产指令的所有 Position（单 PI 详情）
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.PiPositionController.GetTotal(System.String,System.Int32,System.Threading.CancellationToken)">
+            <summary>
+            **P07（12-01 4号位件）：单 PI 位置总量**——`GET /api/pi-position/{productionInstructionNo}/total?planVersionId=`
+            返回该 PI 在位置快照中的 `totalQuantity`（各 Position 行 Quantity 之和）+ 行数 + 按类型分组。
+            **不是 PSA 供给量**（PSA 无 PI 类供给行）；页面按「PI 位置总量」语义展示。「剩余总量」的正式口径待 0 裁。
             </summary>
         </member>
         <member name="T:LPS.APS.Web.Controllers.ProcurementManualEtaController">
@@ -1458,12 +1577,13 @@
             <c>resourceIds</c> 与明细体同款拦截：只认重复键，<c>resourceIds[]</c> 真 400。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ScheduleController.QueryTasks(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Boolean},System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ScheduleController.QueryTasks(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Boolean},System.String,System.String,System.Int32,System.Int32,System.Boolean,System.Threading.CancellationToken)">
             <summary>
             P05 任务清单（11-16 矩阵 A4，5号位）：<c>GET /api/schedule/tasks/{planVersionId}</c>——
             一行=一个真实 <c>Task.Id</c>（不按 TaskNo 折叠）；<c>total</c>=服务端全量命中、<c>items</c>=本页已加载，两数分开。
             筛选：<c>from/to</c>（naive 墙钟窗，NULL 计划时刻恒保留——同甘特窗口件）、<c>resourceIds</c>（重复键；
-            <c>resourceIds[]</c> 真 400）、<c>stageCodes</c>/<c>departmentIds</c>（逗号）、<c>keyword</c>（物料码/名/TaskNo 三路）、
+            <c>resourceIds[]</c> 真 400）、<c>stageCodes</c>/<c>departmentIds</c>（逗号）、
+            <c>keyword</c>（**四路：物料码/物料名/任务号/所属订单号**——订单号于 12-02 补，与甘特 <c>orderNo</c> 同式；<c>total</c> 同步随过滤变化）、
             <c>status</c>（原值等值）、<c>hasWorkOrder</c>（三态：缺省=不过滤 true=有工单 false=无工单，**只是工单号列过滤，
             不是"无需MES"分类**——分类权威未建，矩阵 Q-a）。
             排序：<c>sortBy=plannedStart|quantity|materialCode|taskNo|id</c>（缺省 plannedStart）+ <c>sortDir=asc|desc</c>，非法⇒真 400。
@@ -1496,6 +1616,15 @@
         <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetSummary(System.Int32,System.Threading.CancellationToken)">
             <summary>
             获取指定计划版本的排程概要 KPI（越权返回空）
+            </summary>
+        </member>
+        <member name="M:LPS.APS.Web.Controllers.ScheduleController.BlockReasonAsync(System.Int32)">
+            <summary>
+            PV 可见性门（Owner 12-02 裁定「跑批中半成品 PV 不允许展示」；状态边界照 0号位 方案件 §5.1，
+            与 order-query 四端点同一 <see cref="T:LPS.APS.BusinessRules.Services.PlanVersionVisibilityGate"/>）。
+            返回 <c>null</c>＝可读（或版本不存在，维持各端点原有 <c>versionExists</c> 语义）；
+            非 null＝不可读原因，调用方以 **信封 code=409**（HTTP 200，与既有 <c>ApiResponse.Fail</c> 惯例一致）返回，
+            绝不返回半截业务数据。
             </summary>
         </member>
         <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetCurrentUserId">

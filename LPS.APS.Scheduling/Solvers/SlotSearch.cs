@@ -73,7 +73,13 @@ internal enum SlotOutcome
     CrossWindowSemanticsUnverified,
 
     /// <summary>**已证不足**：累计可用工时本身就不够（含跨窗也不够）。</summary>
-    InsufficientWork
+    InsufficientWork,
+
+    /// <summary>
+    /// **两侧 Setup 不可证**：几何上有槽，但前/后邻接产品未知（不是「确无邻接」）
+    /// ⇒ 不得当作 `Legal` 提交（v1.31 §6：未收敛/未知不能提交）。
+    /// </summary>
+    SetupUnverified
 }
 
 /// <summary>一个可评价的合法候选槽（**不是**"最优"；由调用方按冻结四层目标择优）。</summary>
@@ -108,7 +114,13 @@ internal sealed class SlotCandidate
     public string? SetupBeforeTrace { get; init; }
     public string? SetupAfterTrace { get; init; }
 
-    /// <summary>是否把两侧 Setup 计入本候选的占用时长（有界迭代收敛时为 true）。</summary>
+    /// <summary>
+    /// 两侧 Setup 是否**已评价且已在占用上留出合法空间**：
+    /// 前侧在本候选起点之前留出（`[Start − SetupBefore, Start]`），后侧属于**后继**的前置占用
+    /// （`[End, End + SetupAfter]` 必须落在后继起点之前）。
+    /// <para>false = 未评价 / 任一侧产品未知 / 空间不足 ⇒ 调用方**不得**视为合法提交依据。</para>
+    /// <para>注意：**不再**把两侧 Setup 都加进本 Task 的加工时长（v1.31 §6 已证错误）。</para>
+    /// </summary>
     public bool SetupIncludedInDuration { get; init; }
 }
 
@@ -158,7 +170,11 @@ internal sealed class SlotResult
 /// </summary>
 internal static class SlotSearch
 {
-    /// <summary>每台资源最多返回的候选数（技术预算；只影响"给出几个候选"，不影响合法性）。</summary>
+    /// <summary>
+    /// **每个方向**最多返回的候选数（技术预算；只影响"给出几个候选"，不影响合法性）。
+    /// <para>`AnchorBothSides` 时正排、倒排**各自**保留至多该数量（v1.31 §6：不得因正向占满
+    /// 而把倒排晚槽截掉），总数最多为其 2 倍。</para>
+    /// </summary>
     internal const int DefaultMaxCandidatesPerResource = 2;
 
     /// <summary>执行一次找槽：对**每台候选资源**各自给结论，不做跨资源选择（旧签名：占用不带身份，不评价 Setup）。</summary>
@@ -236,11 +252,14 @@ internal static class SlotSearch
     }
 
     /// <summary>
-    /// 两侧 Setup 有界迭代（≤3 轮）：找槽位置与 Setup 分钟相互依赖。
-    ///
-    /// <para>第 1 轮按纯工时找候选 ⇒ 据此评价两侧 Setup ⇒ 把 Setup 计入时长重找；
-    /// 两侧 Setup 与上一轮相同即收敛（<see cref="SlotCandidate.SetupIncludedInDuration"/>=true）。
-    /// 3 轮仍未收敛 ⇒ 返回最后候选，标记未计入并在证据里写明，**不静默假装已计入**。</para>
+    /// **逐候选**评价两侧 Setup（v1.31 §6）：
+    /// <list type="number">
+    ///   <item>几何候选先按**纯加工时长**产出（不再把 Setup 预先塞进时长）；</item>
+    ///   <item>每个候选各自评价前/后邻接（不得拿第一个候选的 Setup 套给全部候选）；</item>
+    ///   <item>前侧 Setup 占本候选之前 `[Start − before, Start]`，不足则把加工起点后移；
+    ///         后侧 Setup 属**后继** `[End, End + after]`，必须在后继起点前留出，**不计入本 Task 工时**；</item>
+    ///   <item>任一侧产品未知（不是「确无邻接」）⇒ 候选不可证，不提交为 `Legal`。</item>
+    /// </list>
     /// </summary>
     private static SlotResourceResult FindOnResourceWithSetup(
         SlotRequest request, int rid, List<TimeWindow> cal, List<SlotOccupancyEntry> entries,
@@ -248,62 +267,147 @@ internal static class SlotSearch
         Func<int, string?>? previousTaskOf, Func<int, string?>? nextTaskOf)
     {
         var occ = entries.Select(x => x.Window).ToList();
-        var durationHours = request.DurationHours;
-        decimal? prevBefore = null, prevAfter = null;
-        SlotResourceResult? last = null;
 
-        for (var iter = 0; iter < 3; iter++)
+        // ① 纯加工时长的几何候选（不评价 Setup）
+        var geometric = FindOnResourceCore(request, rid, cal, entries, occ, request.DurationHours,
+            request.Direction, setupContext: null, previousTaskOf: null, nextTaskOf: null);
+
+        if (geometric.Outcome != SlotOutcome.Legal || geometric.Candidates.Count == 0)
         {
-            last = FindOnResourceCore(request, rid, cal, entries, occ, durationHours,
-                request.Direction, setup, previousTaskOf, nextTaskOf);
-
-            if (last.Outcome != SlotOutcome.Legal || last.Candidates.Count == 0)
-            {
-                // 非 Legal：Setup 迭代无意义，原样返回（结论类别不受 Setup 影响）
-                return last;
-            }
-
-            var c = last.Candidates[0];
-            var newBefore = c.SetupBeforeMinutes;
-            var newAfter = c.SetupAfterMinutes;
-
-            if (newBefore == prevBefore && newAfter == prevAfter)
-            {
-                return WithSetupIncluded(last);
-            }
-
-            prevBefore = newBefore;
-            prevAfter = newAfter;
-            durationHours = request.DurationHours + ((newBefore ?? 0m) + (newAfter ?? 0m)) / 60m;
+            return geometric;
         }
 
-        return last!;
+        var free = Subtract(Merge(cal), Merge(occ), request.SearchStart, request.SearchEnd);
+        var duration = TimeSpan.FromHours((double)request.DurationHours);
+        var accepted = new List<SlotCandidate>();
+        var rejectedKnown = new List<string>();
+        var unverified = new List<string>();
+
+        foreach (var raw in geometric.Candidates)
+        {
+            var gapIndex = free.FindIndex(f => f.Start <= raw.Start && f.End >= raw.End);
+            if (gapIndex < 0)
+            {
+                rejectedKnown.Add($"{raw.Start:O} 所在空闲片已变化");
+                continue;
+            }
+            var g = free[gapIndex];
+
+            var evaluated = EvaluateSetup(setup, rid, raw, entries);
+            var beforeKnown = evaluated.SetupBeforeMinutes.HasValue;
+            var afterKnown = evaluated.SetupAfterMinutes.HasValue;
+
+            // 前侧 Setup 空间：不得侵入前一块占用，且不得早于搜索起点。
+            var earliestProcessing = (g.Start > request.EarliestStart ? g.Start : request.EarliestStart)
+                                     .AddMinutes((double)(evaluated.SetupBeforeMinutes ?? 0m));
+            var start = raw.Start > earliestProcessing ? raw.Start : earliestProcessing;
+            var end = start + duration;
+
+            if (end > g.End || end > request.LatestEnd)
+            {
+                rejectedKnown.Add($"{raw.Start:O}：前侧 Setup 后加工窗越出空闲片");
+                continue;
+            }
+
+            // 起点被后移 ⇒ 前后邻接可能变化，必须**重新评价**该候选（不沿用旧值）。
+            var cand = start == raw.Start
+                ? evaluated
+                : EvaluateSetup(setup, rid, Rebase(raw, start, end), entries);
+            beforeKnown = cand.SetupBeforeMinutes.HasValue;
+            afterKnown = cand.SetupAfterMinutes.HasValue;
+
+            // 后侧 Setup：属后继的前置占用，必须在后继起点前留出空间。
+            if (cand.SetupAfterMinutes is decimal after && after > 0m)
+            {
+                var next = entries
+                    .Where(e => e.Window.Start >= end)
+                    .OrderBy(e => e.Window.Start)
+                    .FirstOrDefault();
+                if (next is not null && next.Window.Start < end.AddMinutes((double)after))
+                {
+                    rejectedKnown.Add($"{raw.Start:O}：后侧 Setup {after:G29}min 与后继占用冲突");
+                    continue;
+                }
+            }
+
+            if (!beforeKnown || !afterKnown)
+            {
+                unverified.Add($"{cand.Start:O}");
+                continue;
+            }
+
+            accepted.Add(Clone(cand, start, end, setupIncluded: true));
+        }
+
+        if (accepted.Count > 0)
+        {
+            return new SlotResourceResult
+            {
+                ResourceId = rid,
+                Outcome = SlotOutcome.Legal,
+                Candidates = accepted,
+                FreeHours = geometric.FreeHours,
+                Evidence = geometric.Evidence
+                           + $"；两侧 Setup 逐候选评价：接受 {accepted.Count} 个"
+                           + (rejectedKnown.Count > 0 ? $"，空间不足 {rejectedKnown.Count} 个" : string.Empty)
+                           + (unverified.Count > 0 ? $"，邻接未知未提交 {unverified.Count} 个" : string.Empty)
+            };
+        }
+
+        if (unverified.Count > 0)
+        {
+            return new SlotResourceResult
+            {
+                ResourceId = rid,
+                Outcome = SlotOutcome.SetupUnverified,
+                Candidates = Array.Empty<SlotCandidate>(),
+                FreeHours = geometric.FreeHours,
+                Evidence = geometric.Evidence
+                           + "；几何槽存在，但前后邻接产品未知 ⇒ 两侧 Setup 不可证，不提交为合法"
+            };
+        }
+
+        return new SlotResourceResult
+        {
+            ResourceId = rid,
+            Outcome = SlotOutcome.OccupiedNoGap,
+            Candidates = Array.Empty<SlotCandidate>(),
+            FreeHours = geometric.FreeHours,
+            Evidence = geometric.Evidence
+                       + "；几何槽存在，但两侧 Setup 无合法空间 ⇒ 当前安排冲突"
+        };
     }
 
-    /// <summary>把候选标记为「两侧 Setup 已计入时长」（不改其它值）。</summary>
-    private static SlotResourceResult WithSetupIncluded(SlotResourceResult r)
+    /// <summary>按新起点重建候选（保留其余字段），用于起点后移后的重新评价。</summary>
+    private static SlotCandidate Rebase(SlotCandidate c, DateTime start, DateTime end)
         => new()
         {
-            ResourceId = r.ResourceId,
-            Outcome = r.Outcome,
-            Candidates = r.Candidates.Select(c => new SlotCandidate
-            {
-                ResourceId = c.ResourceId,
-                Start = c.Start,
-                End = c.End,
-                WindowsUsed = c.WindowsUsed,
-                IsCrossWindow = c.IsCrossWindow,
-                PreviousTaskId = c.PreviousTaskId,
-                NextTaskId = c.NextTaskId,
-                SetupEvaluated = c.SetupEvaluated,
-                SetupBeforeMinutes = c.SetupBeforeMinutes,
-                SetupAfterMinutes = c.SetupAfterMinutes,
-                SetupBeforeTrace = c.SetupBeforeTrace,
-                SetupAfterTrace = c.SetupAfterTrace,
-                SetupIncludedInDuration = true
-            }).ToList(),
-            FreeHours = r.FreeHours,
-            Evidence = r.Evidence + "；两侧 Setup 已计入时长（有界迭代收敛）"
+            ResourceId = c.ResourceId,
+            Start = start,
+            End = end,
+            WindowsUsed = new[] { (start, end, (decimal)(end - start).TotalHours) },
+            IsCrossWindow = c.IsCrossWindow,
+            PreviousTaskId = c.PreviousTaskId,
+            NextTaskId = c.NextTaskId
+        };
+
+    /// <summary>复制候选并写入最终起止/两侧 Setup 是否已留出空间。</summary>
+    private static SlotCandidate Clone(SlotCandidate c, DateTime start, DateTime end, bool setupIncluded)
+        => new()
+        {
+            ResourceId = c.ResourceId,
+            Start = start,
+            End = end,
+            WindowsUsed = new[] { (start, end, (decimal)(end - start).TotalHours) },
+            IsCrossWindow = c.IsCrossWindow,
+            PreviousTaskId = c.PreviousTaskId,
+            NextTaskId = c.NextTaskId,
+            SetupEvaluated = c.SetupEvaluated,
+            SetupBeforeMinutes = c.SetupBeforeMinutes,
+            SetupAfterMinutes = c.SetupAfterMinutes,
+            SetupBeforeTrace = c.SetupBeforeTrace,
+            SetupAfterTrace = c.SetupAfterTrace,
+            SetupIncludedInDuration = setupIncluded
         };
 
     /// <summary>单资源找槽核心：按给定时长与方向找候选，可评价两侧 Setup。</summary>
@@ -323,18 +427,20 @@ internal static class SlotSearch
             ? new[] { SlotDirection.Forward, SlotDirection.Backward }
             : new[] { direction };
 
+        // 每个方向**独立**配额：AnchorBothSides 时正/倒各保留到上限，
+        // 不再「正向占满 ⇒ 倒排晚槽被截掉」「全局按 Start 排序截断」（v1.31 §6）。
+        var perDirectionQuota = Math.Max(1, request.MaxCandidatesPerResource);
         var candidates = new List<SlotCandidate>();
         foreach (var d in directions)
         {
-            CollectSingleWindowCandidates(request, rid, free, durationHours, d, candidates);
+            CollectSingleWindowCandidates(request, rid, free, durationHours, d, candidates, perDirectionQuota);
         }
 
-        // 去重（正倒两向可能给出相同槽），并按方向排序；再按预算截断
+        // 去重（正倒两向可能给出相同槽），保留两个方向的实际候选，不按 Start 全局截断。
         candidates = candidates
             .GroupBy(c => (c.Start, c.End))
             .Select(g => g.First())
             .OrderBy(c => c.Start)
-            .Take(request.MaxCandidatesPerResource)
             .ToList();
 
         // 两侧 Setup 重评价（上下文给出时）
@@ -436,8 +542,9 @@ internal static class SlotSearch
     /// <summary>按方向收集单窗候选（正排从最早往后；倒排从最晚往前）。</summary>
     private static void CollectSingleWindowCandidates(
         SlotRequest request, int rid, List<TimeWindow> free, decimal durationHours,
-        SlotDirection direction, List<SlotCandidate> into)
+        SlotDirection direction, List<SlotCandidate> into, int quota)
     {
+        var added = 0;
         foreach (var f in direction == SlotDirection.Forward ? free : Enumerable.Reverse(free).ToList())
         {
             if ((decimal)(f.End - f.Start).TotalHours < durationHours) continue;
@@ -460,13 +567,17 @@ internal static class SlotSearch
                     new[] { (start, end, durationHours) }));
             }
 
-            if (into.Count >= request.MaxCandidatesPerResource) break;
+            added++;
+            if (added >= quota) break;
         }
     }
 
     /// <summary>
     /// 两侧 Setup 重评价：前侧 = 候选起点前最近占用 → 本产品；后侧 = 本产品 → 候选终点后最近占用。
-    /// 邻接产品未知（<c>MaterialId == null</c>）⇒ 该侧不判定（null），不冒充 0。
+    ///
+    /// <para>**严格区分「确无邻接」与「邻接产品未知」**（v1.31 §6）：
+    /// 无任何占用块 ⇒ InitialState（合法）；有占用块但 `MaterialId == null` ⇒ 该侧 **null**（不可证），
+    /// 不得按 0 处理。后侧确实无后继 ⇒ 0（后侧不产生 Setup），与未知区分。</para>
     /// </summary>
     private static SlotCandidate EvaluateSetup(
         SlotSetupContext ctx, int rid, SlotCandidate c, List<SlotOccupancyEntry> entries)
@@ -480,17 +591,51 @@ internal static class SlotSearch
             .OrderBy(e => e.Window.Start)
             .FirstOrDefault();
 
-        // 前侧：prev 未知（含「确实没有前块」）⇒ ResolveSetupCore 的 fromMaterialId=null 走 InitialState
-        var before = SetupOptimizer.ResolveSetupCore(
-            ctx.OperationCode, ctx.ProductionDepartmentId, ctx.StageCode, rid,
-            prev?.MaterialId, ctx.ToMaterialId, ctx.ExactRules, ctx.DefaultRules);
-
-        SetupOptimizer.SetupResolution? after = null;
-        if (next?.MaterialId is int nextMat)
+        decimal? beforeMinutes;
+        string beforeTrace;
+        if (prev is null)
         {
-            after = SetupOptimizer.ResolveSetupCore(
+            // 确实没有前邻 ⇒ InitialState 是合法事实，不是「未知」。
+            var initial = SetupOptimizer.ResolveSetupCore(
+                ctx.OperationCode, ctx.ProductionDepartmentId, ctx.StageCode, rid,
+                null, ctx.ToMaterialId, ctx.ExactRules, ctx.DefaultRules);
+            beforeMinutes = initial.SetupMinutes;
+            beforeTrace = DescribeSetup(initial) + "（确无前邻：InitialState）";
+        }
+        else if (prev.MaterialId is int prevMat)
+        {
+            var before = SetupOptimizer.ResolveSetupCore(
+                ctx.OperationCode, ctx.ProductionDepartmentId, ctx.StageCode, rid,
+                prevMat, ctx.ToMaterialId, ctx.ExactRules, ctx.DefaultRules);
+            beforeMinutes = before.SetupMinutes;
+            beforeTrace = DescribeSetup(before);
+        }
+        else
+        {
+            beforeMinutes = null;
+            beforeTrace = "PREV_MATERIAL_UNKNOWN（前侧有占用但产品未知：不判定，不得当作 InitialState=0）";
+        }
+
+        decimal? afterMinutes;
+        string afterTrace;
+        if (next is null)
+        {
+            // 确实没有后继 ⇒ 后侧不产生 Setup（合法 0，与未知区分）。
+            afterMinutes = 0m;
+            afterTrace = "NO_SUCCESSOR（确无后继：后侧不产生 Setup）";
+        }
+        else if (next.MaterialId is int nextMat)
+        {
+            var after = SetupOptimizer.ResolveSetupCore(
                 ctx.OperationCode, ctx.ProductionDepartmentId, ctx.StageCode, rid,
                 ctx.ToMaterialId, nextMat, ctx.ExactRules, ctx.DefaultRules);
+            afterMinutes = after.SetupMinutes;
+            afterTrace = DescribeSetup(after);
+        }
+        else
+        {
+            afterMinutes = null;
+            afterTrace = "NEXT_MATERIAL_UNKNOWN（后侧有占用但产品未知：不判定）";
         }
 
         return new SlotCandidate
@@ -503,10 +648,10 @@ internal static class SlotSearch
             PreviousTaskId = prev?.TaskId ?? c.PreviousTaskId,
             NextTaskId = next?.TaskId ?? c.NextTaskId,
             SetupEvaluated = true,
-            SetupBeforeMinutes = before.SetupMinutes,
-            SetupAfterMinutes = after?.SetupMinutes,
-            SetupBeforeTrace = DescribeSetup(before),
-            SetupAfterTrace = after is { } a ? DescribeSetup(a) : "NEXT_MATERIAL_UNKNOWN（后侧产品未知，不判定）",
+            SetupBeforeMinutes = beforeMinutes,
+            SetupAfterMinutes = afterMinutes,
+            SetupBeforeTrace = beforeTrace,
+            SetupAfterTrace = afterTrace,
             SetupIncludedInDuration = false
         };
     }

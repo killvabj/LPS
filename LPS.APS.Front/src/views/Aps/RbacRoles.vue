@@ -570,17 +570,20 @@ async function handleAssignScopeSubmit(ids: number[]): Promise<void> {
 .rbac-roles {
   padding: 16px;
 }
+
 .rbac-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;
 }
+
 .rbac-title {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
 }
+
 .rbac-filters {
   display: flex;
   gap: 12px;
@@ -588,6 +591,7 @@ async function handleAssignScopeSubmit(ids: number[]): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
 }
+
 .rbac-filter-switch {
   display: inline-flex;
   align-items: center;
@@ -595,9 +599,11 @@ async function handleAssignScopeSubmit(ids: number[]): Promise<void> {
   font-size: 13px;
   color: var(--el-text-color-regular);
 }
+
 .rbac-action-wrap {
   display: inline-block;
 }
+
 .rbac-pagination {
   margin-top: 16px;
   justify-content: flex-end;

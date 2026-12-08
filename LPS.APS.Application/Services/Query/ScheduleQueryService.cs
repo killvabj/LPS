@@ -90,7 +90,7 @@ public class ScheduleQueryService : IScheduleQueryService
 
         sql += " ORDER BY pv.CreatedAt DESC";
 
-        var rows = await _connectionManager.QueryAsync<PlanVersionSummaryDto>(
+        var rows = await _connectionManager.QueryPooledHeavyAsync<PlanVersionSummaryDto>(
             sql, parameters, db: DatabaseId.APS);
 
         return rows.ToList();
@@ -111,7 +111,7 @@ public class ScheduleQueryService : IScheduleQueryService
             : "SELECT COUNT(*) FROM PlanVersion pv WHERE pv.ArchivedAt IS NULL AND pv.DomainKey IN @ScopeDomainKeys";
 
         object parameters = allowed is null ? new { } : new { ScopeDomainKeys = allowed.ToList() };
-        return await _connectionManager.QueryFirstOrDefaultAsync<int>(
+        return await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
             sql, parameters, db: DatabaseId.APS);
     }
 
@@ -161,7 +161,15 @@ public class ScheduleQueryService : IScheduleQueryService
                 AND (@HasOperations = 0 OR t.OperationCode IN @OperationCodes)
                 AND (@HasDepts = 0 OR t.ProductionDepartmentId IN @DepartmentIds)
                 AND (@Status IS NULL OR t.Status = @Status)
-                AND (@Kw IS NULL OR m.MaterialCode LIKE @Kw OR m.MaterialName LIKE @Kw OR t.TaskNo LIKE @Kw)
+                -- P05 R1（12-02 4号位件）：keyword 补**订单号**第四路——与 P04 甘特 `GanttUserFilterTail`
+                -- 逐字同式（EXISTS + og.PlanVersionId=@Id 收窄本 PV 订单集），保证「同一事实两种表达、筛选口径不分叉」。
+                -- 口径=**所属订单**（t.OrderId→[Order].OrderNo）；**不是**顶层/根订单（根订单是多对一扇出，见 R2 回执）。
+                -- 写法选 EXISTS 而非 LEFT JOIN：真库实测（PV999692、476,287 行）LEFT JOIN+LIKE 计数 5.3s vs
+                -- EXISTS 4.0s；且 EXISTS 与甘特同一段文本形状，COUNT 无新增 JOIN 扇出风险。
+                AND (@Kw IS NULL OR m.MaterialCode LIKE @Kw OR m.MaterialName LIKE @Kw OR t.TaskNo LIKE @Kw
+                     OR EXISTS (SELECT 1 FROM [Order] og
+                                WHERE og.PlanVersionId = @Id AND og.Id = t.OrderId
+                                  AND og.OrderNo LIKE @Kw))
                 AND (@MesMode = 0
                      OR (@MesMode = 1 AND t.MESWorkOrderNo IS NOT NULL AND t.MESWorkOrderNo <> '')
                      OR (@MesMode = 2 AND (t.MESWorkOrderNo IS NULL OR t.MESWorkOrderNo = '')))";
@@ -211,6 +219,7 @@ public class ScheduleQueryService : IScheduleQueryService
         string? sortDir = null,
         int pageIndex = 1,
         int pageSize = 50,
+        bool withTotal = true,
         CancellationToken cancellationToken = default)
     {
         // 参数即纪律（sortBy 家族同 manual-eta/order：非法⇒ArgumentException⇒GlobalExceptionFilter 真400，
@@ -230,7 +239,7 @@ public class ScheduleQueryService : IScheduleQueryService
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
-        var header = await _connectionManager.QueryFirstOrDefaultAsync<PlanVersionHeaderRow>(
+        var header = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<PlanVersionHeaderRow>(
             "SELECT TOP 1 Id, DomainKey, Status FROM PlanVersion WHERE Id = @Id",
             new { Id = planVersionId }, db: DatabaseId.APS);
         if (header is null || header.Id == 0)
@@ -263,32 +272,62 @@ public class ScheduleQueryService : IScheduleQueryService
         var where = $@"
                 WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{DepartmentPredicate("t")}{TaskListFilterTail}";
 
-        var total = await _connectionManager.QueryFirstOrDefaultAsync<int>(
-            "SELECT COUNT(*)" + TaskListFrom + where, parameters, db: DatabaseId.APS);
-
         // N1（11-17 4号位 v1.1 件·我方 bug，认账）：sortBy=id 时 tiebreaker 再挂 t.Id
         // ⇒ SQL Server 错误 169「在排序依据列表中多次指定了某一列」⇒ 500。四键正常恰因它们≠tiebreaker。
         // t.Id 本身即全序主键，重复追加无意义 ⇒ 该键单列收尾；其余键维持 tiebreaker 全序。
         var tiebreak = string.Equals(sortExpr, "t.Id", StringComparison.OrdinalIgnoreCase)
             ? "" : ", ISNULL(t.ResourceId, -1), t.Id";
-        var items = (await _connectionManager.QueryAsync<LPS.APS.Core.Dto.TaskListItemDto>(
+
+        // 12-03：COUNT 与本页查询互不依赖 ⇒ 并发发起（串行和约 1.0s → 墙钟≈最慢一条）。
+        // R3（12-03 4号位）：`withTotal=false` ⇒ **不发 COUNT**，响应 total=null（参数口子先留着，前端暂不开）。
+        var totalTask = withTotal
+            ? _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
+                "SELECT COUNT(*)" + TaskListFrom + where, parameters, db: DatabaseId.APS)
+            : null;
+        var itemsTask = _connectionManager.QueryPooledHeavyAsync<LPS.APS.Core.Dto.TaskListItemDto>(
             TaskListSelect + TaskListFrom + where
             + $"\n                ORDER BY {sortExpr} {dir}{tiebreak}"
             + "\n                OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
-            parameters, db: DatabaseId.APS)).ToList();
+            parameters, db: DatabaseId.APS);
+        if (totalTask is not null)
+            await Task.WhenAll(totalTask, itemsTask);
+        else
+            await itemsTask;
+        int? total = totalTask is null ? null : await totalTask;
+        var items = (await itemsTask).ToList();
 
         // R3（12-02 4号位件）：**根订单号**页内富化（同甘特口径：唯一根给值，多根/无份额=null+count）。
         // 单页 ≤200 行 ⇒ STRING_SPLIT + HASH JOIN（沿用甘特 A2/N2 同一姿势，避免逐行 seek）。
         if (items.Count > 0)
         {
+            // R1（12-03 4号位）：**所属订单号**页内富化（按行 orderId 批量反查 `[Order].OrderNo`）。
+            // ⚠ 与根订单号（`AllocationTaskShare.RootOrderId → [Order].OrderNo`）是**两个不同的数**：
+            //   本处只补「任务所属订单」；`rootOrderNo` 仍由下面那段按份额行给唯一根/多根 null。
             var rootIds = string.Join(",", items.Select(x => x.TaskId));
-            var rootRows = await _connectionManager.QueryAsync<TaskRootOrderRow>(
+            var orderIds = string.Join(",", items.Where(x => x.OrderId is > 0)
+                .Select(x => x.OrderId!.Value).Distinct());
+
+            var rootTask = _connectionManager.QueryPooledHeavyAsync<TaskRootOrderRow>(
                 @"SELECT s.TaskId, o.OrderNo
                     FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
                     JOIN AllocationTaskShare s ON s.TaskId = v.TaskId
                     LEFT JOIN [Order] o ON o.Id = s.RootOrderId AND o.PlanVersionId = s.PlanVersionId
                     OPTION (HASH JOIN)",
                 new { Ids = rootIds }, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+            var orderNoTask = orderIds.Length == 0
+                ? null
+                : _connectionManager.QueryPooledHeavyAsync<TaskOrderNoRow>(
+                    @"SELECT o.Id AS OrderId, o.OrderNo
+                        FROM (SELECT CAST(value AS bigint) AS OrderId FROM STRING_SPLIT(@Ids, ',')) v
+                        JOIN [Order] o ON o.Id = v.OrderId AND o.PlanVersionId = @Pv
+                        OPTION (HASH JOIN)",
+                    new { Ids = orderIds, Pv = planVersionId },
+                    CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+
+            if (orderNoTask is null) await rootTask;
+            else await Task.WhenAll(rootTask, orderNoTask);
+
+            var rootRows = await rootTask;
             var rootByTask = rootRows.GroupBy(r => r.TaskId).ToDictionary(g => g.Key, g => g.ToList());
             foreach (var item in items)
             {
@@ -296,6 +335,21 @@ public class ScheduleQueryService : IScheduleQueryService
                 item.RootOrderCount = rows.Count;
                 var nos = rows.Select(x => x.OrderNo).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
                 item.RootOrderNo = nos.Count == 1 ? nos[0] : null;
+            }
+
+            if (orderNoTask is not null)
+            {
+                var orderNoById = (await orderNoTask)
+                    .GroupBy(r => r.OrderId).ToDictionary(g => g.Key, g => g.First().OrderNo);
+                foreach (var item in items)
+                {
+                    if (item.OrderId is > 0
+                        && orderNoById.TryGetValue(item.OrderId!.Value, out var no)
+                        && !string.IsNullOrWhiteSpace(no))
+                    {
+                        item.OrderNo = no;
+                    }
+                }
             }
         }
         return new LPS.APS.Core.Dto.TaskListResultDto
@@ -314,7 +368,7 @@ public class ScheduleQueryService : IScheduleQueryService
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
         // ① 身份头（不带部门谓词的单 PK 查）——先分"不存在"与"越权"两态，不得混报。
-        var ident = await _connectionManager.QueryFirstOrDefaultAsync<TaskIdentRow>(
+        var ident = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<TaskIdentRow>(
             @"SELECT TOP 1 t.Id, pv.DomainKey, pv.Id AS PlanVersionId
               FROM [Task] t
               INNER JOIN PlanVersion pv ON pv.Id = t.PlanVersionId
@@ -327,7 +381,7 @@ public class ScheduleQueryService : IScheduleQueryService
 
         // ② 全行（带部门谓词——本部门外的 Task 不可经详情旁路读到）。
         var parameters = WithDepartmentScope(new { TaskId = taskId }, departmentCodes);
-        var row = await _connectionManager.QueryFirstOrDefaultAsync<TaskDetailRow>(
+        var row = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<TaskDetailRow>(
             TaskListSelect + @",
                     pv.VersionCode, pv.Status AS PlanVersionStatus, sr.DataCutoffTime,
                     sr.Id AS SourceRunId, sr.RunType AS SourceRunType, sr.TriggeredBy AS RunTriggeredBy
@@ -347,7 +401,7 @@ public class ScheduleQueryService : IScheduleQueryService
 
         // ③ 份额：同 PV 全量给（共享 Task 多根订单逐行——v0.2 §P06"不得贴单一订单为唯一来源"）；
         //    根订单号=同 PV [Order] 反查（D05-12：RootOrderNo 列空，此路径实测 100% 命中）。
-        var shares = (await _connectionManager.QueryAsync<LPS.APS.Core.Dto.TaskShareDto>(
+        var shares = (await _connectionManager.QueryPooledHeavyAsync<LPS.APS.Core.Dto.TaskShareDto>(
             @"SELECT s.AllocationSequence, s.DemandType, s.DemandKey, s.RootOrderId,
                      o.OrderNo AS RootOrderNo, s.ShareQty
               FROM AllocationTaskShare s
@@ -368,7 +422,7 @@ public class ScheduleQueryService : IScheduleQueryService
         //   原查询 SELECT MaterialName FROM [Order] 直接列名无效 ⇒ A5 详情全量 500（我方落码未预跑该 SQL，纪律违反已记档）。
         //   改法＝4号位 §2.3 建议：LEFT JOIN Material 取品名，零 DDL。
         var orderSide = row.OrderId is > 0
-            ? await _connectionManager.QueryFirstOrDefaultAsync<OrderSideRow>(
+            ? await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<OrderSideRow>(
                 @"SELECT TOP 1 o.OrderNo, o.Quantity, o.MaterialCode, m.MaterialName
                   FROM [Order] o
                   LEFT JOIN Material m ON m.Id = o.MaterialId
@@ -431,6 +485,13 @@ public class ScheduleQueryService : IScheduleQueryService
         public string? OrderNo { get; set; }
     }
 
+    /// <summary>所属订单号投影（内部件）：`Task.OrderId → [Order].OrderNo`。</summary>
+    private sealed class TaskOrderNoRow
+    {
+        public long OrderId { get; set; }
+        public string? OrderNo { get; set; }
+    }
+
     /// <summary>详情身份头投影（内部件）。</summary>
     private sealed class TaskIdentRow
     {
@@ -480,7 +541,7 @@ public class ScheduleQueryService : IScheduleQueryService
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
-        var header = await _connectionManager.QueryFirstOrDefaultAsync<ResourceLoadPvHeader>(
+        var header = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<ResourceLoadPvHeader>(
             @"SELECT TOP 1 pv.Id, pv.DomainKey, pv.Status AS PlanVersionStatus, sr.DataCutoffTime
               FROM PlanVersion pv
               LEFT JOIN ScheduleRun sr ON sr.Id = pv.SourceScheduleRunId
@@ -502,7 +563,7 @@ public class ScheduleQueryService : IScheduleQueryService
             // （此前直调可拿设备编码/名称＝存在性小泄漏，UI 不可达但端点应收口；Global 不收窄）。
             if (departmentCodes is { Count: > 0 })
             {
-                var authorized = (await _connectionManager.QueryAsync<int>(
+                var authorized = (await _connectionManager.QueryPooledHeavyAsync<int>(
                     @"SELECT DISTINCT t.ResourceId
                       FROM [Task] t
                       WHERE t.PlanVersionId = @Id
@@ -517,7 +578,7 @@ public class ScheduleQueryService : IScheduleQueryService
         }
         else
         {
-            var discovered = (await _connectionManager.QueryAsync<int>(
+            var discovered = (await _connectionManager.QueryPooledHeavyAsync<int>(
                 @"SELECT DISTINCT TOP (201) t.ResourceId
                   FROM [Task] t
                   WHERE t.PlanVersionId = @Id
@@ -572,7 +633,7 @@ GROUP BY tk.ResourceId, days.d, tk.ProductionDepartmentId, pd2.DeptCode, pd2.Dep
 ORDER BY tk.ResourceId, days.d, tk.ProductionDepartmentId
 OPTION (MAXRECURSION 40)";
 
-        var slices = (await _connectionManager.QueryAsync<ResourceLoadSliceRow>(
+        var slices = (await _connectionManager.QueryPooledHeavyAsync<ResourceLoadSliceRow>(
             sliceSql,
             new
             {
@@ -629,7 +690,7 @@ OPTION (MAXRECURSION 40)";
         // PL2 甲：同键多部门切片先分组（逐行合并工时/任务数＋执行部门数组）
         var sliceMap = slices.GroupBy(s => (s.ResourceId, DateOnly.FromDateTime(s.BusinessDate)))
             .ToDictionary(g => g.Key, g => g.ToList());
-        var resMeta = (await _connectionManager.QueryAsync<ResourceLoadResMeta>(
+        var resMeta = (await _connectionManager.QueryPooledHeavyAsync<ResourceLoadResMeta>(
             @"SELECT r.Id AS ResourceId, r.ResourceCode, r.ResourceName,
                      r.ProductionDepartmentId, pd.DeptCode AS DepartmentCode, pd.DeptName AS DepartmentName
               FROM Resource r
@@ -774,7 +835,7 @@ OPTION (MAXRECURSION 40)";
         var hasCursor = afterTaskId.HasValue;
 
         // 1. 版本信息（含 DomainKey 做范围校验；同时取 Status / BasePlanVersionId 供前端区分版本类型）
-        var version = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string VersionCode, string DomainKey, DateTime PlanHorizonStart, DateTime PlanHorizonEnd, string Status, int? BasePlanVersionId)>(
+        var version = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string VersionCode, string DomainKey, DateTime PlanHorizonStart, DateTime PlanHorizonEnd, string Status, int? BasePlanVersionId)>(
             @"SELECT pv.Id, pv.VersionCode, pv.DomainKey, pv.PlanHorizonStart, pv.PlanHorizonEnd,
                      pv.Status,
                      CASE WHEN pv.VersionCategory = 'CANDIDATE' OR pv.Status = 'ARCHIVED'
@@ -807,7 +868,9 @@ OPTION (MAXRECURSION 40)";
         // 2. 资源行（仅返回该版本里被 Task 使用到的资源，减少前端噪声）
         //    F-G4：资源 DomainKey 不再以 FACTORY_{id} 命名规则推导，改用 PlanVersion.DomainKey（版本唯一权威域）
         //    factoryName / productionDepartmentName / stage 由域主数据 JOIN 投影
-        var resources = await _connectionManager.QueryAsync<GanttResourceDto>(
+        // 12-03（甘特三发并发定因）：以下三条**互不依赖**，池化后各走各的连接 ⇒ 并发发起，
+        // 墙钟≈最慢一条，而不是三条相加（串行和约 1.7s）。异常由 Task.WhenAll 统一抛出。
+        var resourcesTask = _connectionManager.QueryPooledHeavyAsync<GanttResourceDto>(
             $@"SELECT DISTINCT
                 r.Id AS ResourceId,
                 r.ResourceCode,
@@ -856,7 +919,7 @@ OPTION (MAXRECURSION 40)";
         //              （4号位 2026-10-17 R2/R3/R4/R6 已落实；R5 DelayReasons 待事实粒度对齐）
         // 3b. 过滤口径总数（同谓词 COUNT、不带游标）——分页器/护栏用；
         //     实测 121 万行域 COUNT 毫秒级（IX_Task_Query 首列 PlanVersionId）。
-        var totalCount = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+        var totalCountTask = _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
             $@"SELECT COUNT(*)
                 FROM [Task] t
                 WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{DepartmentPredicate("t")}{GanttUserFilterTail}",
@@ -874,7 +937,7 @@ OPTION (MAXRECURSION 40)";
             }, departmentCodes),
             db: DatabaseId.APS);
 
-        var tasks = await _connectionManager.QueryAsync<GanttTaskDto>(
+        var tasksTask = _connectionManager.QueryPooledHeavyAsync<GanttTaskDto>(
             $@"SELECT TOP (@Fetch)
                 t.Id                AS TaskId,
                 t.TaskNo,
@@ -976,6 +1039,12 @@ OPTION (MAXRECURSION 40)";
             }, departmentCodes),
             db: DatabaseId.APS);
 
+        // 12-03：三条独立只读查询并发（资源行/过滤总数/任务条）——池化连接各走各的，不再按 SQL 串行。
+        await Task.WhenAll(resourcesTask, totalCountTask, tasksTask);
+        var resources = await resourcesTask;
+        var totalCount = await totalCountTask;
+        var tasks = await tasksTask;
+
         // 溢出裁剪：SQL 多取了 1 行——>limit 即还有下一页，裁掉探针行并回游标
         var fetched = tasks.ToList();
         var hasMore = fetched.Count > effectiveLimit;
@@ -992,7 +1061,8 @@ OPTION (MAXRECURSION 40)";
             var pageIds = string.Join(",", taskList.Select(t => t.TaskId));
 
             // 显式 HASH JOIN（实测 1.3s→0.12s）：IN(子查询) 会让 8,000 个 id 逐个 seek，改成等值连接强制一次扫描
-            var shareRows = await _connectionManager.QueryAsync<GanttShareRow>(
+            // 12-03：三条页内富化互不依赖（份额/下发/原因），并发发起（串行和约 1.2s → 墙钟≈最慢一条）。
+            var shareTask = _connectionManager.QueryPooledHeavyAsync<GanttShareRow>(
                 @"SELECT s.TaskId, s.RootOrderId AS OrderId, o.OrderNo, s.ShareQty
                     FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
                     JOIN AllocationTaskShare s ON s.TaskId = v.TaskId
@@ -1001,13 +1071,32 @@ OPTION (MAXRECURSION 40)";
                     OPTION (HASH JOIN)",
                 new { Ids = pageIds }, db: DatabaseId.APS);
 
-            var dispatchRows = await _connectionManager.QueryAsync<TaskDispatchRow>(
+            var dispatchTask = _connectionManager.QueryPooledHeavyAsync<TaskDispatchRow>(
                 @"SELECT d.SourceTaskId, d.DispatchStatus
                     FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
                     JOIN TaskDispatch d ON d.SourceTaskId = v.TaskId
                     OPTION (RECOMPILE)",
                 new { Ids = pageIds },
                 CommandType.Text, DatabaseId.APS, commandTimeout: 30);
+
+            var reasonTask = _connectionManager.QueryPooledHeavyAsync<GanttReasonRow>(
+                @"SELECT f.TaskId, f.ReasonCode, f.Severity, f.ImpactHours, f.ObjectType
+                    FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
+                    JOIN ScheduleExplanationFact f ON f.TaskId = v.TaskId
+                    -- 11-05 Q2-a 裁定：放宽为「挂在 Task 上的事实」= TASK 级 ∪ ORDER 级带 TaskId
+                    -- （2号位现况把任务号顺挂在 ORDER 级事实：ORDER 589 行含 11 行 TaskId）。
+                    -- 这不是新造第二套事实——同表同行原样透传，仅把行级事实层级 objectType 如实带给前端标注；
+                    -- F1(01:1927) 的「主要原因」本就是订单语义口径，订单级原因挂任务位不越义。DOMAIN 级无 TaskId 天然不入。
+                    WHERE f.ObjectType IN ('TASK', 'ORDER')
+                    ORDER BY f.TaskId, f.Severity, f.ReasonCode
+                    OPTION (HASH JOIN)",
+                new { Ids = pageIds }, db: DatabaseId.APS);
+
+            await Task.WhenAll(shareTask, dispatchTask, reasonTask);
+            var shareRows = await shareTask;
+            var dispatchRows = await dispatchTask;
+            var reasonRows = await reasonTask;
+
             var dispatchById = dispatchRows
                 .GroupBy(d => d.SourceTaskId).ToDictionary(g => g.Key, g => g.Last().DispatchStatus);
 
@@ -1026,19 +1115,6 @@ OPTION (MAXRECURSION 40)";
                         ShareRatio = sum == 0 ? 0 : x.ShareQty / sum
                     }).ToList();
                 });
-
-            var reasonRows = await _connectionManager.QueryAsync<GanttReasonRow>(
-                @"SELECT f.TaskId, f.ReasonCode, f.Severity, f.ImpactHours, f.ObjectType
-                    FROM (SELECT CAST(value AS bigint) AS TaskId FROM STRING_SPLIT(@Ids, ',')) v
-                    JOIN ScheduleExplanationFact f ON f.TaskId = v.TaskId
-                    -- 11-05 Q2-a 裁定：放宽为「挂在 Task 上的事实」= TASK 级 ∪ ORDER 级带 TaskId
-                    -- （2号位现况把任务号顺挂在 ORDER 级事实：ORDER 589 行含 11 行 TaskId）。
-                    -- 这不是新造第二套事实——同表同行原样透传，仅把行级事实层级 objectType 如实带给前端标注；
-                    -- F1(01:1927) 的「主要原因」本就是订单语义口径，订单级原因挂任务位不越义。DOMAIN 级无 TaskId 天然不入。
-                    WHERE f.ObjectType IN ('TASK', 'ORDER')
-                    ORDER BY f.TaskId, f.Severity, f.ReasonCode
-                    OPTION (HASH JOIN)",
-                new { Ids = pageIds }, db: DatabaseId.APS);
 
             // IssueCategory/Description/RelatedObjectRef 三键在 ScheduleExplanationFact 无载体（只存在于 EvidenceJson），
             // 本期不给（缺键），不以空串占位（4号位 字段饥饿函 A9）。
@@ -1073,7 +1149,7 @@ OPTION (MAXRECURSION 40)";
         IReadOnlyList<GanttResourceDto> slotRows = Array.Empty<GanttResourceDto>();
         if (!hasResources)
         {
-            slotRows = (await _connectionManager.QueryAsync<GanttResourceDto>(
+            slotRows = (await _connectionManager.QueryPooledHeavyAsync<GanttResourceDto>(
                 $@"SELECT DISTINCT
                     -ms.ManualSlotId AS ResourceId,
                     ms.SlotCode AS ResourceCode,
@@ -1116,7 +1192,7 @@ OPTION (MAXRECURSION 40)";
             var resIds = resourceList.Where(r => r.ResourceId > 0).Select(r => r.ResourceId).ToList();
             if (resIds.Count > 0)
             {
-                var offRows = (await _connectionManager.QueryAsync<ResourceOffWindowRow>(
+                var offRows = (await _connectionManager.QueryPooledHeavyAsync<ResourceOffWindowRow>(
                     @"SELECT rc.ResourceId, rc.StartTime AS [From], rc.EndTime AS [To], rc.Remark AS Reason
                         FROM ResourceCalendarSlot rc
                        WHERE rc.AvailableFlag = 0
@@ -1201,7 +1277,7 @@ OPTION (MAXRECURSION 40)";
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
         var hasResources = resourceIds is { Count: > 0 };
 
-        var version = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string VersionCode, string DomainKey)>(
+        var version = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string VersionCode, string DomainKey)>(
             "SELECT pv.Id, pv.VersionCode, pv.DomainKey FROM PlanVersion pv WHERE pv.Id = @Id",
             new { Id = planVersionId },
             db: DatabaseId.APS);
@@ -1214,7 +1290,7 @@ OPTION (MAXRECURSION 40)";
                                          VersionExists = true, ScopeDenied = true, IsEmpty = true,
                                          Bucket = requested, BucketWidth = requested };
 
-        var totalTasks = await _connectionManager.QueryFirstOrDefaultAsync<int>(
+        var totalTasks = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
             $@"SELECT COUNT(*)
                 FROM [Task] t
                 WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{DepartmentPredicate("t")}",
@@ -1238,7 +1314,7 @@ OPTION (MAXRECURSION 40)";
         while (true)
         {
             var bucketStartExpr = $"CASE WHEN t.PlannedStartTime IS NULL THEN CAST(NULL AS datetime2) ELSE {BucketExpr(effective, clamped)} END";
-            rows = (await _connectionManager.QueryAsync<GanttBucketRowDto>(
+            rows = (await _connectionManager.QueryPooledHeavyAsync<GanttBucketRowDto>(
                 $@"SELECT g.ResourceId,
                           r.ResourceCode,
                           r.ResourceName,
@@ -1308,7 +1384,7 @@ OPTION (MAXRECURSION 40)";
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
-        var versionKey = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string DomainKey)>(
+        var versionKey = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string DomainKey)>(
             "SELECT Id, DomainKey FROM PlanVersion WHERE Id = @Id",
             new { Id = planVersionId },
             db: DatabaseId.APS);
@@ -1325,7 +1401,7 @@ OPTION (MAXRECURSION 40)";
             return new ScheduleSummaryDto { PlanVersionId = planVersionId, VersionExists = true, ScopeDenied = true };
         }
 
-        var summary = await _connectionManager.QueryFirstOrDefaultAsync<ScheduleSummaryDto>(
+        var summary = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<ScheduleSummaryDto>(
             $@"SELECT
                 pv.Id                AS PlanVersionId,
                 pv.VersionCode,
@@ -1394,7 +1470,7 @@ OPTION (MAXRECURSION 40)";
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
         // 1. 双版本概要 + 存在性/状态校验（缺失 → 404；候选非 CANDIDATE → 400）
-        var versions = (await _connectionManager.QueryAsync<PlanVersionBriefDto>(
+        var versions = (await _connectionManager.QueryPooledHeavyAsync<PlanVersionBriefDto>(
             @"SELECT Id AS PlanVersionId, VersionCode, VersionCategory, Status, ComputedAt
               FROM PlanVersion
               WHERE Id IN (@CandidateId, @BaseId)",
@@ -1412,7 +1488,7 @@ OPTION (MAXRECURSION 40)";
         }
 
         // F-G4：业务范围校验（越权视为不存在 → 404，不泄露版本存在性）
-        var domainKeys = (await _connectionManager.QueryAsync<(int Id, string DomainKey)>(
+        var domainKeys = (await _connectionManager.QueryPooledHeavyAsync<(int Id, string DomainKey)>(
             "SELECT Id, DomainKey FROM PlanVersion WHERE Id IN (@CandidateId, @BaseId)",
             new { CandidateId = candidatePlanVersionId, BaseId = basePlanVersionId },
             db: DatabaseId.APS)).ToList();
@@ -1549,7 +1625,7 @@ OPTION (MAXRECURSION 40)";
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
-        var run = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string Status)>(
+        var run = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string Status)>(
             "SELECT Id, Status FROM ScheduleRun WHERE Id = @Id",
             new { Id = candidateRunId },
             db: DatabaseId.APS);
@@ -1557,7 +1633,7 @@ OPTION (MAXRECURSION 40)";
         if (run.Id == 0)
             throw new KeyNotFoundException($"候选运行不存在：{candidateRunId}");
 
-        var pv = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string DomainKey, string CreatedBy, DateTime CreatedAt)>(
+        var pv = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string DomainKey, string CreatedBy, DateTime CreatedAt)>(
             @"SELECT Id, DomainKey, CreatedBy, CreatedAt
               FROM PlanVersion
               WHERE SourceScheduleRunId = @RunId AND VersionCategory = 'CANDIDATE'",
@@ -1567,7 +1643,7 @@ OPTION (MAXRECURSION 40)";
         if (pv.Id == 0 || !IsDomainAllowed(allowed, pv.DomainKey))
             throw new KeyNotFoundException($"候选运行不存在或超出当前用户业务范围：{candidateRunId}");
 
-        var counts = await _connectionManager.QueryFirstOrDefaultAsync<(int OrderCount, int TaskCount)>(
+        var counts = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int OrderCount, int TaskCount)>(
             $@"SELECT
                 -- 订单数是版本级事实，不随部门范围收窄；任务数按可见 Task 集合计
                 (SELECT COUNT(*) FROM [Order] WHERE PlanVersionId = @PvId) AS OrderCount,
@@ -1595,7 +1671,7 @@ OPTION (MAXRECURSION 40)";
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
 
-        var run = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, int? BasePlanVersionId)>(
+        var run = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, int? BasePlanVersionId)>(
             "SELECT Id, BasePlanVersionId FROM ScheduleRun WHERE Id = @Id",
             new { Id = candidateRunId },
             db: DatabaseId.APS);
@@ -1603,7 +1679,7 @@ OPTION (MAXRECURSION 40)";
         if (run.Id == 0)
             throw new KeyNotFoundException($"候选运行不存在：{candidateRunId}");
 
-        var pv = await _connectionManager.QueryFirstOrDefaultAsync<(int Id, string DomainKey)>(
+        var pv = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<(int Id, string DomainKey)>(
             "SELECT Id, DomainKey FROM PlanVersion WHERE SourceScheduleRunId = @RunId AND VersionCategory = 'CANDIDATE'",
             new { RunId = candidateRunId },
             db: DatabaseId.APS);
@@ -1616,7 +1692,7 @@ OPTION (MAXRECURSION 40)";
 
         var parameters = WithDepartmentScope(new { CandidateId = pv.Id, BaseId = baseId }, departmentCodes);
 
-        var addedOrders = (await _connectionManager.QueryAsync<int?>(
+        var addedOrders = (await _connectionManager.QueryPooledHeavyAsync<int?>(
             $@"SELECT DISTINCT t_c.OrderId
                FROM [Task] t_c
                WHERE t_c.PlanVersionId = @CandidateId{DepartmentPredicate("t_c")}
@@ -1626,7 +1702,7 @@ OPTION (MAXRECURSION 40)";
             parameters, db: DatabaseId.APS))
             .Where(x => x.HasValue).Select(x => x!.Value).ToList();
 
-        var removedOrders = (await _connectionManager.QueryAsync<int?>(
+        var removedOrders = (await _connectionManager.QueryPooledHeavyAsync<int?>(
             $@"SELECT DISTINCT t_b.OrderId
                FROM [Task] t_b
                WHERE t_b.PlanVersionId = @BaseId{DepartmentPredicate("t_b")}
@@ -1636,7 +1712,7 @@ OPTION (MAXRECURSION 40)";
             parameters, db: DatabaseId.APS))
             .Where(x => x.HasValue).Select(x => x!.Value).ToList();
 
-        var changedTasks = (await _connectionManager.QueryAsync<ChangedTaskDto>(
+        var changedTasks = (await _connectionManager.QueryPooledHeavyAsync<ChangedTaskDto>(
             $@"SELECT
                  t_c.OrderId, t_c.MaterialId, t_c.OperationSeq, t_c.OperationCode,
                  t_c.RouteCode, t_c.PathId, t_c.ResourceId,
@@ -1780,7 +1856,7 @@ OPTION (MAXRECURSION 40)";
 
     /// <summary>标量 COUNT 查询（只读 APS_Production；T=int 无约束时 T? 仅为注解，须显式 int? 类型参数才能 ?? 0 兜底）</summary>
     private async Task<int> CountScalarAsync(string sql, object parameters)
-        => await _connectionManager.QueryFirstOrDefaultAsync<int?>(sql, parameters, db: DatabaseId.APS) ?? 0;
+        => await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int?>(sql, parameters, db: DatabaseId.APS) ?? 0;
 
     /// <summary>TaskDispatch 页内富化行（B2② 下发状态；非契约 DTO）</summary>
     private sealed class TaskDispatchRow

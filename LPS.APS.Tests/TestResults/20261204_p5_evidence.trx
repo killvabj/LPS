@@ -1,0 +1,178 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="287f4bd5-5f21-4383-943a-913daeb917ee" name="C02525@CN1000-7050D4HV 2026-12-04 08:08:43" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T08:08:43.2065608+08:00" queuing="2026-12-04T08:08:43.2065615+08:00" start="2026-12-04T08:08:42.4322489+08:00" finish="2026-12-04T08:08:43.2551539+08:00" />
+  <TestSettings name="default" id="9df3bbbd-916f-4f2d-b449-951b32ed7670">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_08_08_43" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="7be4656e-620a-46ae-a26a-300ccb3a962a" testId="e04a60f6-de4d-a623-4e41-6162e92c9db4" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.子件仅LT且有可信StageTiming_父件仍须后移" computerName="CN1000-7050D4HV" duration="00:00:00.0328673" startTime="2026-12-04T08:08:43.2134958+08:00" endTime="2026-12-04T08:08:43.2134961+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7be4656e-620a-46ae-a26a-300ccb3a962a" />
+    <UnitTestResult executionId="5f9469b3-7d16-41be-bfc3-c864bb3b829d" testId="f60d3170-c305-3115-7d98-db6b36f1fb0c" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.三层祖先_祖父随父件后移" computerName="CN1000-7050D4HV" duration="00:00:00.0246011" startTime="2026-12-04T08:08:43.1489409+08:00" endTime="2026-12-04T08:08:43.1489522+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5f9469b3-7d16-41be-bfc3-c864bb3b829d" />
+    <UnitTestResult executionId="48490243-25fc-462b-bac1-be190070ca43" testId="fac14c51-de89-ec0e-fee1-fd5fc4b461c3" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.多阻挡短窗_6分钟父件用中间空档不误拒" computerName="CN1000-7050D4HV" duration="00:00:00.0040004" startTime="2026-12-04T08:08:43.1525341+08:00" endTime="2026-12-04T08:08:43.1525342+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="48490243-25fc-462b-bac1-be190070ca43" />
+    <UnitTestResult executionId="5e446e8d-5ef4-468d-b43c-eb3fb65b7b1f" testId="0e8c5074-bba3-8885-995b-15d52088f9f2" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.共享第三方占用_父件避开" computerName="CN1000-7050D4HV" duration="00:00:00.0003735" startTime="2026-12-04T08:08:43.2165791+08:00" endTime="2026-12-04T08:08:43.2165792+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5e446e8d-5ef4-468d-b43c-eb3fb65b7b1f" />
+    <UnitTestResult executionId="2e0e6a72-7a10-45df-b40d-aae9c8c8b7ae" testId="754aa458-8180-09bd-0ec3-69ce6a2089aa" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.锁定身份时段数量_全部保持" computerName="CN1000-7050D4HV" duration="00:00:00.0022112" startTime="2026-12-04T08:08:43.1756244+08:00" endTime="2026-12-04T08:08:43.1756244+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2e0e6a72-7a10-45df-b40d-aae9c8c8b7ae" />
+    <UnitTestResult executionId="5ecb247a-b981-40d5-8942-2c3c924b45d3" testId="b71dceef-02d1-1173-22c8-b807aab75d35" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.两父同资源同下界_先后落位不得重叠" computerName="CN1000-7050D4HV" duration="00:00:00.0004692" startTime="2026-12-04T08:08:43.1554311+08:00" endTime="2026-12-04T08:08:43.1554312+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5ecb247a-b981-40d5-8942-2c3c924b45d3" />
+    <UnitTestResult executionId="6e8c6b6f-fe27-43c1-8838-72b65cc29ff4" testId="7ed52efc-0793-882d-f846-b51524529c23" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.外域固定块_父件不覆盖" computerName="CN1000-7050D4HV" duration="00:00:00.0007291" startTime="2026-12-04T08:08:43.1537326+08:00" endTime="2026-12-04T08:08:43.1537327+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6e8c6b6f-fe27-43c1-8838-72b65cc29ff4" />
+    <UnitTestResult executionId="cda2313c-0243-45f7-9258-82817e38021a" testId="77c3ee92-3193-fb57-58ee-fcd19c7d5de7" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.无资源日历_不修且时间不变" computerName="CN1000-7050D4HV" duration="00:00:00.0016641" startTime="2026-12-04T08:08:43.1755678+08:00" endTime="2026-12-04T08:08:43.1755678+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cda2313c-0243-45f7-9258-82817e38021a" />
+    <UnitTestResult executionId="3ca81bee-af74-4538-8710-d7c086c70487" testId="85a941db-8bca-d294-f7ac-6429b0df8dda" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.日历键存在但为空_不伪造" computerName="CN1000-7050D4HV" duration="00:00:00.0002499" startTime="2026-12-04T08:08:43.1560653+08:00" endTime="2026-12-04T08:08:43.1560654+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="3ca81bee-af74-4538-8710-d7c086c70487" />
+    <UnitTestResult executionId="856a90f6-46ce-4736-83b9-608194867768" testId="34992c03-2776-2085-55e1-b3c2b30b755a" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.同需求独立工序_按DAG并行不被单cursor串行" computerName="CN1000-7050D4HV" duration="00:00:00.0006561" startTime="2026-12-04T08:08:43.2161938+08:00" endTime="2026-12-04T08:08:43.2161939+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="856a90f6-46ce-4736-83b9-608194867768" />
+    <UnitTestResult executionId="2bc9df74-6aef-44ae-b849-bc7a47af5036" testId="cab7d563-29aa-b75c-c8ac-eaa8e071d0fa" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.多阻挡_逐个让位不重叠" computerName="CN1000-7050D4HV" duration="00:00:00.0004874" startTime="2026-12-04T08:08:43.1755992+08:00" endTime="2026-12-04T08:08:43.1755992+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2bc9df74-6aef-44ae-b849-bc7a47af5036" />
+    <UnitTestResult executionId="dccd8e24-a612-4994-a833-edc6db8db179" testId="a1fc555c-72ff-0510-c985-4d512643bed5" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.父件不可移动_不修" computerName="CN1000-7050D4HV" duration="00:00:00.0003384" startTime="2026-12-04T08:08:43.2139389+08:00" endTime="2026-12-04T08:08:43.2139390+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="dccd8e24-a612-4994-a833-edc6db8db179" />
+    <UnitTestResult executionId="18a03a50-c49d-432e-9241-194906e89dc7" testId="e677a3e4-5794-0098-e30a-84c73abd97cc" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.共享批已后移_父件按新完工时间排" computerName="CN1000-7050D4HV" duration="00:00:00.0004104" startTime="2026-12-04T08:08:43.1755348+08:00" endTime="2026-12-04T08:08:43.1755348+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="18a03a50-c49d-432e-9241-194906e89dc7" />
+    <UnitTestResult executionId="cdc58f98-aa25-4b29-9ae0-94a79f6ac913" testId="a99de369-6e2e-f869-923b-3707c343e0ce" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.跨窗任务_合法跨窗修复" computerName="CN1000-7050D4HV" duration="00:00:00.0004185" startTime="2026-12-04T08:08:43.1528974+08:00" endTime="2026-12-04T08:08:43.1528975+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cdc58f98-aa25-4b29-9ae0-94a79f6ac913" />
+    <UnitTestResult executionId="ce31ab60-7c73-40ba-afef-893117ac0596" testId="10e26347-22b6-b649-beb2-25e0553c9001" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.已满足约束_一个Task都不动" computerName="CN1000-7050D4HV" duration="00:00:00.0062058" startTime="2026-12-04T08:08:43.1799776+08:00" endTime="2026-12-04T08:08:43.1799780+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ce31ab60-7c73-40ba-afef-893117ac0596" />
+    <UnitTestResult executionId="df54f9b1-1192-4792-ae10-81cf4db278d2" testId="f1f721da-b953-5d99-e3a5-f14a9ba27c0a" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.子件完工晚于当日WORK_不得排到非工作时间" computerName="CN1000-7050D4HV" duration="00:00:00.0004613" startTime="2026-12-04T08:08:43.1805479+08:00" endTime="2026-12-04T08:08:43.1805480+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="df54f9b1-1192-4792-ae10-81cf4db278d2" />
+    <UnitTestResult executionId="09cd7175-cec5-4010-a060-e87e5d46435f" testId="4a82ffca-8e0e-4584-26ab-fc5b8dbc7985" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.克隆不漏字段_关键路径与Duration保留" computerName="CN1000-7050D4HV" duration="00:00:00.0015188" startTime="2026-12-04T08:08:43.2154857+08:00" endTime="2026-12-04T08:08:43.2154858+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="09cd7175-cec5-4010-a060-e87e5d46435f" />
+    <UnitTestResult executionId="e6d01a2e-3819-4fb3-a23d-bed6e1e1471d" testId="e7565c1a-94f7-9f19-ccb5-196121b14b64" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.技术预算退出_留痕且不伪造成功" computerName="CN1000-7050D4HV" duration="00:00:00.0091640" startTime="2026-12-04T08:08:43.1754371+08:00" endTime="2026-12-04T08:08:43.1754372+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e6d01a2e-3819-4fb3-a23d-bed6e1e1471d" />
+    <UnitTestResult executionId="c1668fb9-36c5-4e60-a432-0c5093e70ff6" testId="3ad3c7f2-69ff-5118-3d6a-9845aa2ac5fd" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.候选失败_全部回滚不留半成品" computerName="CN1000-7050D4HV" duration="00:00:00.0004432" startTime="2026-12-04T08:08:43.1756368+08:00" endTime="2026-12-04T08:08:43.1756368+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c1668fb9-36c5-4e60-a432-0c5093e70ff6" />
+    <UnitTestResult executionId="90f10fc4-470b-4972-b871-777e020e3a2f" testId="49a425cb-c800-ec5b-f6b1-893f819a52a3" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.需跨窗时_不得伪造非法时间" computerName="CN1000-7050D4HV" duration="00:00:00.0003819" startTime="2026-12-04T08:08:43.1558568+08:00" endTime="2026-12-04T08:08:43.1558569+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="90f10fc4-470b-4972-b871-777e020e3a2f" />
+    <UnitTestResult executionId="7c1b6bb5-594d-4da4-9688-ebf1d7662e1d" testId="4b799cfb-5834-70fa-f91d-9e4ac3499b5a" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.同需求并行工序_不被机械串行" computerName="CN1000-7050D4HV" duration="00:00:00.0006418" startTime="2026-12-04T08:08:43.1544051+08:00" endTime="2026-12-04T08:08:43.1544052+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="7c1b6bb5-594d-4da4-9688-ebf1d7662e1d" />
+    <UnitTestResult executionId="dbbbb9bf-cb61-4235-b5de-3c9bb18af13f" testId="3d7d0424-498e-cc8b-c307-3336bc44ffe5" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.带Lag_父件开工含lag" computerName="CN1000-7050D4HV" duration="00:00:00.0009279" startTime="2026-12-04T08:08:43.1756117+08:00" endTime="2026-12-04T08:08:43.1756117+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="dbbbb9bf-cb61-4235-b5de-3c9bb18af13f" />
+    <UnitTestResult executionId="87e003c0-ef39-4f20-8584-303d2730ed00" testId="1b267e4c-c6e9-d635-1615-49bb0c790b56" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.Setup两侧_Setup与加工都在WORK内" computerName="CN1000-7050D4HV" duration="00:00:00.0003859" startTime="2026-12-04T08:08:43.1755862+08:00" endTime="2026-12-04T08:08:43.1755862+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="87e003c0-ef39-4f20-8584-303d2730ed00" />
+    <UnitTestResult executionId="44b7903d-5be8-4ef3-a04f-aba5b36ca82a" testId="6e3ec7f9-105d-2ce4-4ffb-32d0353150c4" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.父件早于子件完工_按日历找到合法槽后移" computerName="CN1000-7050D4HV" duration="00:00:00.0004404" startTime="2026-12-04T08:08:43.1549232+08:00" endTime="2026-12-04T08:08:43.1549233+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="44b7903d-5be8-4ef3-a04f-aba5b36ca82a" />
+    <UnitTestResult executionId="4f2bf655-d530-49bd-95af-9e224d6d5085" testId="9ae5484a-bf32-05df-4a30-69280ae88038" testName="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.重排后产品时间线同步_按新位置取前产品" computerName="CN1000-7050D4HV" duration="00:00:00.0015845" startTime="2026-12-04T08:08:43.1755510+08:00" endTime="2026-12-04T08:08:43.1755510+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4f2bf655-d530-49bd-95af-9e224d6d5085" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.带Lag_父件开工含lag" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3d7d0424-498e-cc8b-c307-3336bc44ffe5">
+      <Execution id="dbbbb9bf-cb61-4235-b5de-3c9bb18af13f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="带Lag_父件开工含lag" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.同需求并行工序_不被机械串行" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="4b799cfb-5834-70fa-f91d-9e4ac3499b5a">
+      <Execution id="7c1b6bb5-594d-4da4-9688-ebf1d7662e1d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="同需求并行工序_不被机械串行" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.重排后产品时间线同步_按新位置取前产品" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="9ae5484a-bf32-05df-4a30-69280ae88038">
+      <Execution id="4f2bf655-d530-49bd-95af-9e224d6d5085" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="重排后产品时间线同步_按新位置取前产品" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.克隆不漏字段_关键路径与Duration保留" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="4a82ffca-8e0e-4584-26ab-fc5b8dbc7985">
+      <Execution id="09cd7175-cec5-4010-a060-e87e5d46435f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="克隆不漏字段_关键路径与Duration保留" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.需跨窗时_不得伪造非法时间" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="49a425cb-c800-ec5b-f6b1-893f819a52a3">
+      <Execution id="90f10fc4-470b-4972-b871-777e020e3a2f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="需跨窗时_不得伪造非法时间" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.无资源日历_不修且时间不变" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="77c3ee92-3193-fb57-58ee-fcd19c7d5de7">
+      <Execution id="cda2313c-0243-45f7-9258-82817e38021a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="无资源日历_不修且时间不变" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.外域固定块_父件不覆盖" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="7ed52efc-0793-882d-f846-b51524529c23">
+      <Execution id="6e8c6b6f-fe27-43c1-8838-72b65cc29ff4" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="外域固定块_父件不覆盖" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.子件仅LT且有可信StageTiming_父件仍须后移" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e04a60f6-de4d-a623-4e41-6162e92c9db4">
+      <Execution id="7be4656e-620a-46ae-a26a-300ccb3a962a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="子件仅LT且有可信StageTiming_父件仍须后移" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.子件完工晚于当日WORK_不得排到非工作时间" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f1f721da-b953-5d99-e3a5-f14a9ba27c0a">
+      <Execution id="df54f9b1-1192-4792-ae10-81cf4db278d2" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="子件完工晚于当日WORK_不得排到非工作时间" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.跨窗任务_合法跨窗修复" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a99de369-6e2e-f869-923b-3707c343e0ce">
+      <Execution id="cdc58f98-aa25-4b29-9ae0-94a79f6ac913" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="跨窗任务_合法跨窗修复" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.Setup两侧_Setup与加工都在WORK内" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="1b267e4c-c6e9-d635-1615-49bb0c790b56">
+      <Execution id="87e003c0-ef39-4f20-8584-303d2730ed00" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="Setup两侧_Setup与加工都在WORK内" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.同需求独立工序_按DAG并行不被单cursor串行" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="34992c03-2776-2085-55e1-b3c2b30b755a">
+      <Execution id="856a90f6-46ce-4736-83b9-608194867768" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="同需求独立工序_按DAG并行不被单cursor串行" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.两父同资源同下界_先后落位不得重叠" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b71dceef-02d1-1173-22c8-b807aab75d35">
+      <Execution id="5ecb247a-b981-40d5-8942-2c3c924b45d3" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="两父同资源同下界_先后落位不得重叠" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.父件不可移动_不修" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a1fc555c-72ff-0510-c985-4d512643bed5">
+      <Execution id="dccd8e24-a612-4994-a833-edc6db8db179" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="父件不可移动_不修" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.已满足约束_一个Task都不动" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="10e26347-22b6-b649-beb2-25e0553c9001">
+      <Execution id="ce31ab60-7c73-40ba-afef-893117ac0596" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="已满足约束_一个Task都不动" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.日历键存在但为空_不伪造" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="85a941db-8bca-d294-f7ac-6429b0df8dda">
+      <Execution id="3ca81bee-af74-4538-8710-d7c086c70487" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="日历键存在但为空_不伪造" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.多阻挡_逐个让位不重叠" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="cab7d563-29aa-b75c-c8ac-eaa8e071d0fa">
+      <Execution id="2bc9df74-6aef-44ae-b849-bc7a47af5036" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="多阻挡_逐个让位不重叠" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.候选失败_全部回滚不留半成品" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3ad3c7f2-69ff-5118-3d6a-9845aa2ac5fd">
+      <Execution id="c1668fb9-36c5-4e60-a432-0c5093e70ff6" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="候选失败_全部回滚不留半成品" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.技术预算退出_留痕且不伪造成功" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e7565c1a-94f7-9f19-ccb5-196121b14b64">
+      <Execution id="e6d01a2e-3819-4fb3-a23d-bed6e1e1471d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="技术预算退出_留痕且不伪造成功" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.三层祖先_祖父随父件后移" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="f60d3170-c305-3115-7d98-db6b36f1fb0c">
+      <Execution id="5f9469b3-7d16-41be-bfc3-c864bb3b829d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="三层祖先_祖父随父件后移" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.共享批已后移_父件按新完工时间排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="e677a3e4-5794-0098-e30a-84c73abd97cc">
+      <Execution id="18a03a50-c49d-432e-9241-194906e89dc7" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="共享批已后移_父件按新完工时间排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.共享第三方占用_父件避开" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0e8c5074-bba3-8885-995b-15d52088f9f2">
+      <Execution id="5e446e8d-5ef4-468d-b43c-eb3fb65b7b1f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="共享第三方占用_父件避开" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.父件早于子件完工_按日历找到合法槽后移" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="6e3ec7f9-105d-2ce4-4ffb-32d0353150c4">
+      <Execution id="44b7903d-5be8-4ef3-a04f-aba5b36ca82a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="父件早于子件完工_按日历找到合法槽后移" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.锁定身份时段数量_全部保持" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="754aa458-8180-09bd-0ec3-69ce6a2089aa">
+      <Execution id="2e0e6a72-7a10-45df-b40d-aae9c8c8b7ae" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="锁定身份时段数量_全部保持" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests.多阻挡短窗_6分钟父件用中间空档不误拒" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fac14c51-de89-ec0e-fee1-fd5fc4b461c3">
+      <Execution id="48490243-25fc-462b-bac1-be190070ca43" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.CrossMaterialInversionRepairTests" name="多阻挡短窗_6分钟父件用中间空档不误拒" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="e04a60f6-de4d-a623-4e41-6162e92c9db4" executionId="7be4656e-620a-46ae-a26a-300ccb3a962a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f60d3170-c305-3115-7d98-db6b36f1fb0c" executionId="5f9469b3-7d16-41be-bfc3-c864bb3b829d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fac14c51-de89-ec0e-fee1-fd5fc4b461c3" executionId="48490243-25fc-462b-bac1-be190070ca43" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0e8c5074-bba3-8885-995b-15d52088f9f2" executionId="5e446e8d-5ef4-468d-b43c-eb3fb65b7b1f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="754aa458-8180-09bd-0ec3-69ce6a2089aa" executionId="2e0e6a72-7a10-45df-b40d-aae9c8c8b7ae" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b71dceef-02d1-1173-22c8-b807aab75d35" executionId="5ecb247a-b981-40d5-8942-2c3c924b45d3" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="7ed52efc-0793-882d-f846-b51524529c23" executionId="6e8c6b6f-fe27-43c1-8838-72b65cc29ff4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="77c3ee92-3193-fb57-58ee-fcd19c7d5de7" executionId="cda2313c-0243-45f7-9258-82817e38021a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="85a941db-8bca-d294-f7ac-6429b0df8dda" executionId="3ca81bee-af74-4538-8710-d7c086c70487" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="34992c03-2776-2085-55e1-b3c2b30b755a" executionId="856a90f6-46ce-4736-83b9-608194867768" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cab7d563-29aa-b75c-c8ac-eaa8e071d0fa" executionId="2bc9df74-6aef-44ae-b849-bc7a47af5036" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a1fc555c-72ff-0510-c985-4d512643bed5" executionId="dccd8e24-a612-4994-a833-edc6db8db179" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e677a3e4-5794-0098-e30a-84c73abd97cc" executionId="18a03a50-c49d-432e-9241-194906e89dc7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a99de369-6e2e-f869-923b-3707c343e0ce" executionId="cdc58f98-aa25-4b29-9ae0-94a79f6ac913" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="10e26347-22b6-b649-beb2-25e0553c9001" executionId="ce31ab60-7c73-40ba-afef-893117ac0596" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="f1f721da-b953-5d99-e3a5-f14a9ba27c0a" executionId="df54f9b1-1192-4792-ae10-81cf4db278d2" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="4a82ffca-8e0e-4584-26ab-fc5b8dbc7985" executionId="09cd7175-cec5-4010-a060-e87e5d46435f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="e7565c1a-94f7-9f19-ccb5-196121b14b64" executionId="e6d01a2e-3819-4fb3-a23d-bed6e1e1471d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3ad3c7f2-69ff-5118-3d6a-9845aa2ac5fd" executionId="c1668fb9-36c5-4e60-a432-0c5093e70ff6" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="49a425cb-c800-ec5b-f6b1-893f819a52a3" executionId="90f10fc4-470b-4972-b871-777e020e3a2f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="4b799cfb-5834-70fa-f91d-9e4ac3499b5a" executionId="7c1b6bb5-594d-4da4-9688-ebf1d7662e1d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3d7d0424-498e-cc8b-c307-3336bc44ffe5" executionId="dbbbb9bf-cb61-4235-b5de-3c9bb18af13f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1b267e4c-c6e9-d635-1615-49bb0c790b56" executionId="87e003c0-ef39-4f20-8584-303d2730ed00" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="6e3ec7f9-105d-2ce4-4ffb-32d0353150c4" executionId="44b7903d-5be8-4ef3-a04f-aba5b36ca82a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="9ae5484a-bf32-05df-4a30-69280ae88038" executionId="4f2bf655-d530-49bd-95af-9e224d6d5085" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="25" executed="25" passed="25" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.43]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

@@ -6,6 +6,8 @@
  *      → `List<PiPositionDto>`（裸数组，**不返回 total**）
  *  - `GET /api/pi-position/summary?planVersionId=` → `PiPositionSummaryDto`
  *  - `GET /api/pi-position/{productionInstructionNo}?planVersionId=` → `List<PiPositionDto>`（该 PI 的全部位置行）
+ *  - `GET /api/pi-position/{productionInstructionNo}/total?planVersionId=` → `PiPositionTotalDto`
+ *      （5号位 2026-12-01 复函 §二 新落码：单 PI 位置总量）
  *
  * 三个端点 `planVersionId` 均必填（缺则 HTTP 200 + code 400「planVersionId is required」）。
  *
@@ -120,8 +122,7 @@ export interface PiPositionSummaryDto {
 
 /** 列表查询条件 —— 五个查询参数全部对应 `PiPositionController.Query` 的真实签名 */
 export interface PiPositionQuery {
-  /** 必填 */
-  planVersionId: number
+  /** 必填 */ planVersionId: number
   productionInstructionNo?: string
   materialCode?: string
   positionType?: string
@@ -135,4 +136,25 @@ export interface PiPositionQuery {
    * `<=0` → 100（默认值）。实测 take=501/1000 均返 500。前端仍自夹 ≤500（双保险）。
    */
   take?: number
+}
+
+/**
+ * **单 PI「位置总量」**（5号位 2026-12-01 复函 §二 新端点落码）
+ *
+ * 端点：`GET /api/pi-position/{productionInstructionNo}/total?planVersionId=`
+ *
+ * ⚠️ **口径**：该 PI 在 `ProductionInstructionPositionSnapshot` 中**全部 Position 行的
+ *   `Quantity` 之和**；**不是 PSA 供给量**（PSA 没有 PI 类供给行）
+ *   ⇒ 页面按「PI 位置总量」语义展示，**不与供给清单的「可承接量」混为一谈**。
+ * ⚠️ 「精确到某个 Position」仍用原 `/{piNo}` 端点逐行看。
+ * 预跑：`16397033`@999679 → **1 行 / 200.0000**（`FIRST_STAGE_PENDING`）。
+ */
+export interface PiPositionTotalDto {
+  productionInstructionNo: string
+  /** 全部位置行的数量之和 */
+  totalQuantity: number
+  /** 位置行条数 */
+  positionCount: number
+  /** 这一 PI 出现过的位置类型（原值） */
+  positionTypes?: string[] | null
 }

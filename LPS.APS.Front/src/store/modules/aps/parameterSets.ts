@@ -69,6 +69,14 @@
  *     只能加回一行并把『生效』关掉」＝ 采纳 4号位 甲案，**即定稿**（该函 §2.2 第 3 条）。
  *     ⚠️ 提示归提示，**保存期仍不拦**（拦截在「校验 / 发布」这一步）。
  *   ⚠️ 若再遇用户「想删掉这一块」诉求：按「加回一行＋关生效」口径引导，**不另建表达**（该函 §四）。
+ *
+ * 2026-12-02：需求保护触发模型升级（3号位《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR ·
+ *   页面口径说明 v1.0_20261202》）：
+ *   - `Lock.Trigger.ProtectedOrderTypes` 升为**必填门槛**（订单类型命中门槛 AND 其余触发 OR）
+ *     ⇒ 后端校验/发布期报 `INVALID_LOCK_ORDERTYPES`（`GovernanceVersionService.cs:1609-1617`）。
+ *   - 本 store 加**发布前守卫**（说人话，先拦一道）：门槛为空 ⇒ 不发；
+ *     **保存草稿不拦**（与跨厂LT 同纪律：后端保存期透传），拦截落在「校验 / 发布」。
+ *   - ⚠️ 只**读**当前值，**不预填、不改写**（3号位 2026-10-25 §C-AN-3：不注入任何默认值）。
  */
 
 import { defineStore } from 'pinia'
@@ -140,6 +148,7 @@ import {
   type CrossFactoryLeadTimeItem
 } from '@/api/aps-v1/crossFactoryLeadTime'
 import { mockActor } from '@/api/aps-v1/rule'
+import { PROTECTED_ORDER_TYPES_PATH } from '@/api/aps-v1/parameterBlockFields'
 import { normalizeRuleStatus } from '@/api/aps-v1/types/common'
 import { anchorHintMessage as buildAnchorHintMessage } from '@/api/aps-v1/validationMessages'
 import { useApsAuthStore } from './auth'
@@ -496,6 +505,30 @@ export const useParameterSetsStore = defineStore('aps.parameterSets', () => {
     const ss = buffer.value.workingBlocks?.solverStrategy
     return !!ss && Object.keys(ss).length > 0
   })
+
+  /**
+   * 需求保护触发门槛（`Lock.Trigger.ProtectedOrderTypes`）当前值（编辑态）。
+   *
+   * 3号位 2026-12-02《需求保护触发模型升级 · Lock 门槛必填与关键触发 OR · 页面口径说明 v1.0_20261202》：
+   * 订单类型是**必须前置门槛**（与剩余时间 / 延期 / VIP / 成熟度这些 OR 触发项是 AND 关系）
+   * ⇒ 门槛为空 ⇒ 没有任何订单类型能被保护 ⇒ 后端校验/发布期报 `INVALID_LOCK_ORDERTYPES` 拦下
+   * （`GovernanceVersionService.cs:1609-1617`）。
+   *
+   * ⚠️ 只**读**、不改写、不预填（3号位 2026-10-25 §C-AN-3：不注入任何默认值）。
+   */
+  const protectedOrderTypes = computed<string[]>(() =>
+    readStringArray(buffer.value.workingBlocks, 'lock', PROTECTED_ORDER_TYPES_PATH)
+  )
+
+  /**
+   * 触发门槛未配置（门槛为空 / 键没配）⇒ 发布会被后端拦下。
+   *
+   * ⚠️ 不区分「锁定策略块整块没配」与「配了但门槛没选」两种空法：
+   *   后端两种都拦（整块没配报 `EMPTY_PARAMETER`「LockJson 不能为空」，
+   *   门槛没选报 `INVALID_LOCK_ORDERTYPES`）⇒ 前端统一拦在「指定订单类型」这一件事上，
+   *   文案说「怎么改」，不抢后端 EMPTY_PARAMETER 的话（后端那条仍会出现在校验结果里）。
+   */
+  const lockThresholdMissing = computed<boolean>(() => protectedOrderTypes.value.length === 0)
 
   // ===== actions =====
   async function loadList(): Promise<void> {
@@ -1277,6 +1310,16 @@ export const useParameterSetsStore = defineStore('aps.parameterSets', () => {
       error.value = '当前没有草稿版本可发布'
       return false
     }
+    // 需求保护触发门槛（3号位 2026-12-02）：`Lock.Trigger.ProtectedOrderTypes` 必填 ——
+    // 订单类型是**必须前置门槛**（AND），其余触发（剩余时间/延期/VIP/成熟度）是 OR
+    // ⇒ 门槛为空 = 没有任何订单类型能被保护，后端校验/发布期报 `INVALID_LOCK_ORDERTYPES` 拦下
+    // （`GovernanceVersionService.cs:1609-1617`）⇒ 这里先拦一道并说人话。
+    // ⚠️ **保存草稿不拦**（与跨厂LT 同纪律：后端保存期透传），拦截落在「校验 / 发布」。
+    if (lockThresholdMissing.value) {
+      error.value =
+        '需求保护的「指定订单类型」还没选（必填门槛）：只有订单类型命中这个门槛，且剩余时间 / 延期 / VIP / 成熟度里任意一项命中，才会保护。到「锁定策略」块里选好订单类型（没有这一项就点「新增字段」加上）再发布。'
+      return false
+    }
     actionRunning.value = true
     error.value = null
     try {
@@ -1502,6 +1545,7 @@ export const useParameterSetsStore = defineStore('aps.parameterSets', () => {
     anchorHintMessage,
     anchorResourceCode,
     solverStrategyHasContent,
+    lockThresholdMissing,
     warehouseDictCodes,
     warehouseNameMap,
     supplyWarehousePriority,

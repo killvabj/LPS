@@ -153,7 +153,9 @@ public class CrossMaterialPhase4RepairFloorTests
                     ProducerLogicalDemandKey = "C1",
                     ConsumerMaterialId = ParentMaterialId,
                     ProducerMaterialId = ChildMaterialId,
-                    RequiredQty = 1m,
+                    // 0号位 v2.16 §3：父件下界按「必要量阈值」——本用例要验证「修复后的子件完成
+                    // 必须回灌」，故父件必要量取子件全量 2（两批都到才开工），保留原因果链。
+                    RequiredQty = 2m,
                     ProducerAllocationSequence = 1L
                 }
             },

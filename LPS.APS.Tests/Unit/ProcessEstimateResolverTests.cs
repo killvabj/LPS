@@ -20,8 +20,18 @@ public class ProcessEstimateResolverTests
     private static DomainSolveRequest Req(params ProcessEstimateInput[] rows)
         => new() { ProcessEstimates = rows };
 
-    private static ProcessEstimateInput Row(string key, string stage, params ProcessEstimateOpInput[] ops)
+    private static ProcessEstimateInput Row(
+        string key, string stage, params ProcessEstimateOpInput[] ops)
         => new() { LogicalDemandKey = key, StageCode = stage, Ops = ops };
+
+    private static ProcessEstimateInput RowWithIdentity(
+        string key, string stage, long allocSeq, string? sliceKey, params ProcessEstimateOpInput[] ops)
+        => new()
+        {
+            LogicalDemandKey = key, StageCode = stage,
+            AllocationSequence = allocSeq, SliceKey = sliceKey,
+            Ops = ops
+        };
 
     [Fact]
     public void 逐OP求和_先求和后除一次60()
@@ -139,6 +149,66 @@ public class ProcessEstimateResolverTests
         var est = Assert.Single(ProcessEstimateResolver.ResolveForDemand(req, "d1"));
         Assert.True(est.HasAverageSource);
         Assert.Equal(2m, est.Minutes);
+    }
+
+    // ── 2026-12-03（v1.31 I-08）：多 Slice / 互斥 Path / 重复行 ──
+
+    [Fact]
+    public void 多Slice不同身份_各自产出不累加()
+    {
+        var req = Req(
+            RowWithIdentity("d1", "CN_MACH", 1, "D1#S1", Op(1m, 600m)),
+            RowWithIdentity("d1", "CN_MACH", 2, "D1#S2", Op(1m, 1200m)));
+
+        var rows = ProcessEstimateResolver.ResolveForDemand(req, "d1");
+
+        Assert.Equal(2, rows.Count);                                      // 两个 Slice 各一条
+        Assert.Equal(10m, rows.Single(r => r.SliceKey == "D1#S1").Minutes);
+        Assert.Equal(20m, rows.Single(r => r.SliceKey == "D1#S2").Minutes);
+        Assert.Equal(1L, rows.Single(r => r.SliceKey == "D1#S1").AllocationSequence);
+        Assert.Equal(2L, rows.Single(r => r.SliceKey == "D1#S2").AllocationSequence);
+    }
+
+    [Fact]
+    public void 互斥Path_各自候选不合并()
+    {
+        var req = Req(
+            RowWithIdentity("d1", "CN_MACH", 1, "D1#S1",
+                new ProcessEstimateOpInput
+                {
+                    OperationName = "X", RemainingQty = 1m, DurationSeconds = 600m,
+                    Source = ProcessEstimateOpSource.RealOp, RouteCode = "RT-1", PathId = 1
+                }),
+            RowWithIdentity("d1", "CN_MACH", 1, "D1#S1",
+                new ProcessEstimateOpInput
+                {
+                    OperationName = "X", RemainingQty = 1m, DurationSeconds = 1200m,
+                    Source = ProcessEstimateOpSource.RealOp, RouteCode = "RT-2", PathId = 2
+                }));
+
+        var rows = ProcessEstimateResolver.ResolveForDemand(req, "d1");
+
+        Assert.Equal(2, rows.Count);                                      // 互斥 Path 各一条，不相加
+        Assert.Equal(10m, rows.Single(r => r.PathId == 1).Minutes);
+        Assert.Equal(20m, rows.Single(r => r.PathId == 2).Minutes);
+        Assert.Equal("RT-1", rows.Single(r => r.PathId == 1).RouteCode);
+        Assert.Equal("RT-2", rows.Single(r => r.PathId == 2).RouteCode);
+    }
+
+    [Fact]
+    public void 同一身份重复行_拒绝不取首行也不相加()
+    {
+        var rej = new List<ProcessEstimateResolver.Rejection>();
+        var req = Req(
+            RowWithIdentity("d1", "CN_MACH", 1, "D1#S1", Op(1m, 600m)),
+            RowWithIdentity("d1", "CN_MACH", 1, "D1#S1", Op(1m, 600m)));   // 同一身份重复
+
+        var rows = ProcessEstimateResolver.ResolveForDemand(req, "d1", rej);
+
+        var only = Assert.Single(rows);                                   // 只产一条，且不是两条相加的 20
+        Assert.Equal(10m, only.Minutes);
+        var duplicate = Assert.Single(rej);
+        Assert.Equal("DUPLICATE_ESTIMATE_ROW", duplicate.Reason);
     }
 
     [Fact]

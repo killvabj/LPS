@@ -186,13 +186,16 @@ public class AllocationShareInvariantTests
     // ── E-12「仅计时」需求单列（1号位 2026-11-29 §二 四条判据）────────────────────────
 
     private static DemandCompletionFact TimingOnlyCompletion(string key, long alloc, DateTime? completion = null,
-        bool withSegments = true) => new()
+        bool withSegments = true, bool? certain = true) => new()
     {
         LogicalDemandKey = key,
         MaterialId = 1,
         AllocationSequence = alloc,
         CompletionTime = completion ?? new DateTime(2026, 11, 29, 12, 0, 0),
         AvailableTime = completion ?? new DateTime(2026, 11, 29, 12, 0, 0),
+        // 2026-12-03（1号位 回执 §四 / S-008）：合法仅计时的前提是**时间可信**；
+        //   默认按 R09-② 之后的真实载荷（三态转满、不再为 null）给 true。
+        CompletionTimeCertain = certain,
         StageTimings = withSegments
             ? new[]
             {
@@ -225,6 +228,27 @@ public class AllocationShareInvariantTests
         BuildOrchestrator()
             .Invoking(o => o.ValidateAllocationShareInvariants(solve, voucher, map))
             .Should().NotThrow("「仅计时」需求的净量按需求单列，不参与 S+U=Q 闭合");
+    }
+
+    [Fact]
+    public void 仅计时有段但时间不可信_必须仍判Inv2违例()
+    {
+        var solve = new DomainSolveResult
+        {
+            AllocationShares = new[]
+            {
+                new AllocationTaskShare { FinalDraftId = "D1", AllocationSequence = 1, ComponentQty = 10m }
+            },
+            DemandCompletions = new[] { TimingOnlyCompletion("K2", 2, certain: false) }
+        };
+
+        var voucher = Voucher(Demand("K1", 1, 10m), Demand("K2", 2, 10m));
+        var map = new Dictionary<string, long> { ["D1"] = 100 };
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => BuildOrchestrator().ValidateAllocationShareInvariants(solve, voucher, map));
+        ex.Message.Should().Contain("seq=2",
+            "有段但时间不可信 ≠ 合法仅计时（S-008：false/null 不可作确定可用），净量不得从闭合目标里剔除");
     }
 
     [Fact]

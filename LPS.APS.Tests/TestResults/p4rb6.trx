@@ -1,0 +1,51 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="a9252ae3-91aa-4053-8286-261e357dbd2e" name="C02525@CN1000-7050D4HV 2026-12-04 16:23:14" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-04T16:23:14.0772941+08:00" queuing="2026-12-04T16:23:14.0772943+08:00" start="2026-12-04T16:23:13.1056294+08:00" finish="2026-12-04T16:23:14.0844940+08:00" />
+  <TestSettings name="default" id="5540c7a5-8d1e-48fc-b517-f8308b92b466">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-04_16_23_14" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="2246b1cd-73e5-4ec1-b79e-2389f24cfbf4" testId="95de186f-dac0-154c-c4c6-b05e5404fea9" testName="LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests.修复预算超阈值_只留痕不砍尝试" computerName="CN1000-7050D4HV" duration="00:00:00.1922936" startTime="2026-12-04T16:23:13.9988172+08:00" endTime="2026-12-04T16:23:13.9988284+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2246b1cd-73e5-4ec1-b79e-2389f24cfbf4">
+      <Output>
+        <ErrorInfo>
+          <Message>第 3 个执行批没有被尝试（疑似被预算截断）：PHASE4_REPAIR_ATTEMPTS_EXCEEDED :: 需求 `C`（unscheduled 路径）有 2 个未落定执行批需要修复，超过 `MaxRepairAttempts=1`。处置：**全部单元照旧逐一尝试**（按硬上限截断会把剩余批留在未排 ⇒ 降目标，撞排不下红线），此处按诊断阈值留痕。若该痕反复出现，说明 `MaxRepairAttempts` 与排不下红线在设计上相抵，需 0号位 裁口径。 || PHASE4_XW_PROBE :: 跨窗兜底后仍 0 Task（批=EB|C|001）。跨窗定位 1 次：命中=0；日历走到头=1；时长未超最长窗=0；无日历/时长非正=0；阶段=P4_OP:STAGE1/OP10:eligible=1=1, P4_OP_UNRESOLVED:STAGE1/OP10=1, P4_RES_NO_SLOT:STAGE1/OP10=1 || 最接近成功：资源=1 需 900 分钟 / 已累计 480 分钟（缺口 420）；可用窗 2 个、起点前已过期窗 0 个；最长窗 240 分钟；被已有占用重置 0 次；起点=2026-12-09 00:00，日历末日=2026-12-09 17:00 || PHASE4_NO_TASK_AFTER_REPAIR :: Phase4 常规修复与跨日历窗兜底后仍 0 Task（批=EB|C|001）。Phase2 原始明细：Phase2 出口=P2_BATCH_NOT_LANDED：批方案共 2 个，第 1 个执行批未落定（其后各批按 §六 不再尝试）；批内工序级出口=Phase2 出口=P2_NO_SLOT(正排)：Stage='STAGE1' Op='OP10' 合格资源 1 个**全部**排不进；成因=①单窗装不下（交 Phase4 跨窗兜底）：1 个有系数的资源，其**最长**日历窗 240 分钟 &lt; 本工序最长需 900 分钟；Phase2 不做跨窗，跨日历窗只在 Phase4『常规修复 0 Task』后重试一次 —— 若随后仍无 Task，见 Phase4 的 `PHASE4_NO_TASK_AFTER_REPAIR` 明细；本工序找槽尝试=1 次、槽位检索=3 次（Run 累计尝试=1）；逐资源最早可容纳=1=需跨窗（需 900 分钟 &gt; 最长窗 240 分钟），日历末端 2026-12-09 17:00:00。 || P2_NO_SLOT :: 未排根因（Phase2 结构化）：第一拒绝=P2_BATCH_NOT_LANDED；最终根因=P2_NO_SLOT；级联来源=无；候选多原因=P2_NO_SLOT；技术预算退出=False；证据等级=TECHNIQUE（技术未求解，不等于业务不可行）。⚠ 技术未求解 ≠ 产能不足/业务不可行；缺证标未知。 || PHASE2_INITIAL_SCHEDULE_FAILED :: Phase2 出口=P2_BATCH_NOT_LANDED：批方案共 2 个，第 1 个执行批未落定（其后各批按 §六 不再尝试）；批内工序级出口=Phase2 出口=P2_NO_SLOT(正排)：Stage='STAGE1' Op='OP10' 合格资源 1 个**全部**排不进；成因=①单窗装不下（交 Phase4 跨窗兜底）：1 个有系数的资源，其**最长**日历窗 240 分钟 &lt; 本工序最长需 900 分钟；Phase2 不做跨窗，跨日历窗只在 Phase4『常规修复 0 Task』后重试一次 —— 若随后仍无 Task，见 Phase4 的 `PHASE4_NO_TASK_AFTER_REPAIR` 明细；本工序找槽尝试=1 次、槽位检索=3 次（Run 累计尝试=1）；逐资源最早可容纳=1=需跨窗（需 900 分钟 &gt; 最长窗 240 分钟），日历末端 2026-12-09 17:00:00。｜[根因=P2_NO_SLOT|第一拒绝=P2_BATCH_NOT_LANDED|证据=TECHNIQUE] || DEMAND_COMPLETION_TIME_UNAVAILABLE :: 该 Demand **无末端真实 Task（未排下）**，且其 `StageTimings` 为空 —— 或该物料纯无 Routing 且无任何提前期段，或该物料**有真实 Routing** 而其无 Routing Stage 提前期属**候选口径**已按第七轮 §八.3 抑制 ⇒ `CompletionTime`/`AvailableTime` 退化为 `PlanningStart`，**不是**已排/预计完工/供给可用时间，**不得**作为承诺或数量闭合依据；真实未排原因见 `UnscheduledTasks`。</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests.修复预算超阈值_只留痕不砍尝试() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\P4FailedUnitsRollbackSolveAsyncTests.cs:line 73&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests.修复预算超阈值_只留痕不砍尝试" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="95de186f-dac0-154c-c4c6-b05e5404fea9">
+      <Execution id="2246b1cd-73e5-4ec1-b79e-2389f24cfbf4" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests" name="修复预算超阈值_只留痕不砍尝试" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="95de186f-dac0-154c-c4c6-b05e5404fea9" executionId="2246b1cd-73e5-4ec1-b79e-2389f24cfbf4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.53]       第 3 个执行批没有被尝试（疑似被预算截断）：PHASE4_REPAIR_ATTEMPTS_EXCEEDED :: 需求 `C`（unscheduled 路径）有 2 个未落定执行批需要修复，超过 `MaxRepairAttempts=1`。处置：**全部单元照旧逐一尝试**（按硬上限截断会把剩余批留在未排 ⇒ 降目标，撞排不下红线），此处按诊断阈值留痕。若该痕反复出现，说明 `MaxRepairAttempts` 与排不下红线在设计上相抵，需 0号位 裁口径。 || PHASE4_XW_PROBE :: 跨窗兜底后仍 0 Task（批=EB|C|001）。跨窗定位 1 次：命中=0；日历走到头=1；时长未超最长窗=0；无日历/时长非正=0；阶段=P4_OP:STAGE1/OP10:eligible=1=1, P4_OP_UNRESOLVED:STAGE1/OP10=1, P4_RES_NO_SLOT:STAGE1/OP10=1 || 最接近成功：资源=1 需 900 分钟 / 已累计 480 分钟（缺口 420）；可用窗 2 个、起点前已过期窗 0 个；最长窗 240 分钟；被已有占用重置 0 次；起点=2026-12-09 00:00，日历末日=2026-12-09 17:00 || PHASE4_NO_TASK_AFTER_REPAIR :: Phase4 常规修复与跨日历窗兜底后仍 0 Task（批=EB|C|001）。Phase2 原始明细：Phase2 出口=P2_BATCH_NOT_LANDED：批方案共 2 个，第 1 个执行批未落定（其后各批按 §六 不再尝试）；批内工序级出口=Phase2 出口=P2_NO_SLOT(正排)：Stage='STAGE1' Op='OP10' 合格资源 1 个**全部**排不进；成因=①单窗装不下（交 Phase4 跨窗兜底）：1 个有系数的资源，其**最长**日历窗 240 分钟 &lt; 本工序最长需 900 分钟；Phase2 不做跨窗，跨日历窗只在 Phase4『常规修复 0 Task』后重试一次 —— 若随后仍无 Task，见 Phase4 的 `PHASE4_NO_TASK_AFTER_REPAIR` 明细；本工序找槽尝试=1 次、槽位检索=3 次（Run 累计尝试=1）；逐资源最早可容纳=1=需跨窗（需 900 分钟 &gt; 最长窗 240 分钟），日历末端 2026-12-09 17:00:00。 || P2_NO_SLOT :: 未排根因（Phase2 结构化）：第一拒绝=P2_BATCH_NOT_LANDED；最终根因=P2_NO_SLOT；级联来源=无；候选多原因=P2_NO_SLOT；技术预算退出=False；证据等级=TECHNIQUE（技术未求解，不等于业务不可行）。⚠ 技术未求解 ≠ 产能不足/业务不可行；缺证标未知。 || PHASE2_INITIAL_SCHEDULE_FAILED :: Phase2 出口=P2_BATCH_NOT_LANDED：批方案共 2 个，第 1 个执行批未落定（其后各批按 §六 不再尝试）；批内工序级出口=Phase2 出口=P2_NO_SLOT(正排)：Stage='STAGE1' Op='OP10' 合格资源 1 个**全部**排不进；成因=①单窗装不下（交 Phase4 跨窗兜底）：1 个有系数的资源，其**最长**日历窗 240 分钟 &lt; 本工序最长需 900 分钟；Phase2 不做跨窗，跨日历窗只在 Phase4『常规修复 0 Task』后重试一次 —— 若随后仍无 Task，见 Phase4 的 `PHASE4_NO_TASK_AFTER_REPAIR` 明细；本工序找槽尝试=1 次、槽位检索=3 次（Run 累计尝试=1）；逐资源最早可容纳=1=需跨窗（需 900 分钟 &gt; 最长窗 240 分钟），日历末端 2026-12-09 17:00:00。｜[根因=P2_NO_SLOT|第一拒绝=P2_BATCH_NOT_LANDED|证据=TECHNIQUE] || DEMAND_COMPLETION_TIME_UNAVAILABLE :: 该 Demand **无末端真实 Task（未排下）**，且其 `StageTimings` 为空 —— 或该物料纯无 Routing 且无任何提前期段，或该物料**有真实 Routing** 而其无 Routing Stage 提前期属**候选口径**已按第七轮 §八.3 抑制 ⇒ `CompletionTime`/`AvailableTime` 退化为 `PlanningStart`，**不是**已排/预计完工/供给可用时间，**不得**作为承诺或数量闭合依据；真实未排原因见 `UnscheduledTasks`。&#xD;
+[xUnit.net 00:00:00.53]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.53]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\P4FailedUnitsRollbackSolveAsyncTests.cs(73,0): at LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests.修复预算超阈值_只留痕不砍尝试()&#xD;
+[xUnit.net 00:00:00.53]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.53]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-04T16:23:13.9975050+08:00">
+        <Text>[xUnit.net 00:00:00.53]     LPS.APS.Tests.Unit.P4FailedUnitsRollbackSolveAsyncTests.修复预算超阈值_只留痕不砍尝试 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>
