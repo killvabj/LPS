@@ -1,3 +1,4 @@
+using LPS.APS.BusinessRules.Services;   // P08-Q1：A34BindingRefMapper（needby 解析单源）
 using LPS.APS.Core.Dto;
 using LPS.APS.Engine.Data;
 using System.Data;
@@ -120,6 +121,29 @@ SELECT
     o.PromisedDate    AS PromisedDate,
     p.CreatedAt";
 
+    // ── P08-Q1（12-09 4号位件）：逐笔晚到三态 ──
+    // needby 权威源＝A34 BindingRefs[].NeedBy 节点最早值（12-04 联合裁决甲口径；节点键 ORDER_{RootOrderId}_{料}_{厂Id}）。
+    // ⚠形状＝**#nb 先物化再 join**（11-07 #tc / 12-04 supplies 教训同族）：真库实测（PV 999725，A34 50,962 行）
+    //   JSON 派生表**不物化**直接 join＝优化器按行重解析（ETA 剪枝版仍 >300s 被杀）；
+    //   `INSERT #nb`（≈0.6s）后：count 233ms、命中集预取（无 ORDER BY）≈0.7s。
+    // ⚠过滤模式**不在 SQL 侧 ORDER BY/OFFSET**（v1.7 同坑：join 宽集排序=212s）——取命中集后 C# 排序分页、PK seek 回捞整行。
+    private const string NeedByPreamble = @"
+CREATE TABLE #nb(DKey nvarchar(200) NOT NULL PRIMARY KEY, NeedBy datetime2 NULL);
+INSERT #nb
+SELECT t.DemandKey, MIN(TRY_CAST(JSON_VALUE(j.value, N'$.NeedBy') AS datetime2))
+FROM APS_DemandStageTimingResult t
+CROSS APPLY OPENJSON(t.EvidenceJson, N'$.BindingRefs') j
+WHERE t.PlanVersionId = @PlanVersionId AND t.DemandKey IS NOT NULL AND t.DemandKey <> N''
+GROUP BY t.DemandKey;";
+
+    private const string NeedByJoins = @"
+LEFT JOIN Factory fnd ON fnd.Code = p.DemandFactoryCode
+LEFT JOIN #nb nb ON nb.DKey = CONCAT(N'ORDER_', p.RootOrderId, N'_', p.MaterialCode, N'_', fnd.Id)";
+
+    /// <summary>晚到三态表达式（列表投影/count 谓词**单源**）：两侧缺一=UNDETERMINED。</summary>
+    private const string LateStateExpr =
+        "(CASE WHEN p.ETA IS NULL OR nb.NeedBy IS NULL THEN N'UNDETERMINED' WHEN p.ETA > nb.NeedBy THEN N'LATE' ELSE N'ON_TIME' END)";
+
     public async Task<List<PeggingTraceDto>> QueryAsync(
         int planVersionId,
         string? materialCode = null,
@@ -137,7 +161,8 @@ SELECT
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlyList<string>? supplyWarehouseCodes = null,
         string? supplySourceKey = null,
-        IReadOnlyList<long>? rootOrderIds = null)
+        IReadOnlyList<long>? rootOrderIds = null,
+        IReadOnlyList<string>? lateStates = null)
     {
         // Dapper 列表参数只进 IN；@AllowedFactories IS NULL 标量判空会随列表一起扩成 (…) 导致 4145，用 Has 标志替代；空集 fail-closed 返空。
         if (allowedFactories is { Count: 0 })
@@ -149,10 +174,6 @@ SELECT
         var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
         var hasRootOrders = rootOrderIds is { Count: > 0 };
         var src = ParseSourceKey(supplySourceKey);
-
-        var sql = TraceSelectCols + TraceFromJoins + TraceWhereCore + TraceScopePredicate + @"
-ORDER BY p.AllocationSequence
-OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
 
         var parameters = new
         {
@@ -180,11 +201,150 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             Take = take
         };
 
+        // ── P08-Q1 过滤模式（12-09）：lateState ∈ {LATE, ON_TIME} 时走 #nb 预取两段式 ──
+        //   UNDETERMINED 不提供列表过滤（占 768k 行的绝大多数＝"常态未判定"，非异常明细；/count 支持三态），
+        //   仅请求 UNDETERMINED ⇒ 空列表＋口径见回函；混合请求按其中 LATE/ON_TIME 子集执行（如实并读由前端处理）。
+        var wantLate = lateStates?.Any(s => s.Equals("LATE", StringComparison.OrdinalIgnoreCase)) == true;
+        var wantOnTime = lateStates?.Any(s => s.Equals("ON_TIME", StringComparison.OrdinalIgnoreCase)) == true;
+        if (lateStates is { Count: > 0 } && !wantLate && !wantOnTime)
+            return new List<PeggingTraceDto>();
+        if (wantLate || wantOnTime)
+        {
+            var stateCond = wantLate && wantOnTime ? string.Empty
+                : wantLate ? @"
+    AND p.ETA > nb.NeedBy"
+                : @"
+    AND p.ETA <= nb.NeedBy";
+            var preSql = NeedByPreamble + @"
+SELECT p.Id, p.AllocationSequence, p.ETA, nb.NeedBy
+FROM PeggingSupplyAllocation p
+LEFT JOIN Factory fnd ON fnd.Code = p.DemandFactoryCode
+INNER JOIN #nb nb ON nb.DKey = CONCAT(N'ORDER_', p.RootOrderId, N'_', p.MaterialCode, N'_', fnd.Id)"
+    + TraceWhereCore + TraceScopePredicate + @"
+    AND p.ETA IS NOT NULL AND nb.NeedBy IS NOT NULL" + stateCond + @"
+;
+DROP TABLE #nb;";
+            var pre = (await _connectionManager.QueryPooledHeavyAsync<LatePreRow>(
+                preSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 40)).ToList();
+            var ordered = pre.OrderBy(r => r.AllocationSequence).ToList();   // ⚠ C# 排序（SQL 侧 join+ORDER 实测 212s）
+            var effSkip = Math.Max(0, skip);
+            var effTake = take <= 0 ? 100 : Math.Min(take, 500);
+            var page = ordered.Skip(effSkip).Take(effTake).ToList();
+            if (page.Count == 0)
+                return new List<PeggingTraceDto>();
+            var ids = page.Select(r => r.Id).ToList();
+            var byId = page.ToDictionary(r => r.Id);
+            var rows = (await _connectionManager.QueryPooledHeavyAsync<PeggingTraceDto>(
+                TraceSelectCols + TraceFromJoins + @"
+WHERE p.PlanVersionId = @PlanVersionId AND p.Id IN @Ids",
+                new { PlanVersionId = planVersionId, Ids = ids }, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
+            foreach (var r in rows)
+            {
+                if (byId.TryGetValue(r.Id, out var pr) && pr.ETA is not null && pr.NeedBy is not null)
+                {
+                    r.NeedByTime = pr.NeedBy;
+                    var late = pr.ETA > pr.NeedBy;
+                    r.LateState = late ? "LATE" : "ON_TIME";
+                    r.LateDays = late
+                        ? (int)Math.Ceiling((pr.ETA!.Value - pr.NeedBy!.Value).TotalSeconds / 86400.0) : null;
+                }
+                else r.LateState = "UNDETERMINED";   // 防御：预取行理论必两侧齐
+            }
+            await FillWarehouseNamesAsync(rows, ct);
+            return rows.OrderBy(r => r.AllocationSequence).ToList();   // IN 回捞无序，按 seq 复原
+        }
+
+        var sql = TraceSelectCols + TraceFromJoins + TraceWhereCore + TraceScopePredicate + @"
+ORDER BY p.AllocationSequence
+OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
+
         var results = (await _connectionManager.QueryAsync<PeggingTraceDto>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
         await FillWarehouseNamesAsync(results, ct);   // R22：仓名按本批 distinct 码解析（列现值全空 ⇒ 通常零查询）
+        await FillLateStatesAsync(results, planVersionId, ct);   // P08-Q1：页内 ≤500 键反查 A34 needby（失败=三列 null，不阻断）
         return results;
+    }
+
+    /// <summary>过滤模式预取行（P08-Q1）。</summary>
+    private sealed class LatePreRow
+    {
+        public long Id { get; set; }
+        public long AllocationSequence { get; set; }
+        public DateTime? ETA { get; set; }
+        public DateTime? NeedBy { get; set; }
+    }
+
+    /// <summary>
+    /// P08-Q1（12-09）：无过滤路径的逐行 needby 富化——按键反查 A34（IN 过滤先行，OPENJSON 只解析命中行），
+    /// C# 取 `BindingRefs[].NeedBy` 最早值（与 #nb 同判据、同一 Mapper 解析单源）。失败=静默降级（三列 null）。
+    /// </summary>
+    private async Task FillLateStatesAsync(List<PeggingTraceDto> rows, int planVersionId, CancellationToken ct)
+    {
+        if (rows.Count == 0) return;
+        try
+        {
+            var fac = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var f in await _connectionManager.QueryPooledAsync<TraceFactoryCodeRow>(
+                "SELECT Code, Id FROM Factory", new { }, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
+                if (!string.IsNullOrWhiteSpace(f.Code)) fac[f.Code!] = f.Id;
+
+            var keyByRow = new Dictionary<PeggingTraceDto, string>(rows.Count);
+            foreach (var r in rows)
+            {
+                if (r.MaterialCode is null || r.DemandFactoryCode is null
+                    || !fac.TryGetValue(r.DemandFactoryCode, out var fid)) continue;
+                keyByRow[r] = $"ORDER_{r.RootOrderId}_{r.MaterialCode}_{fid}";
+            }
+            if (keyByRow.Count == 0) return;
+
+            var keys = keyByRow.Values.Distinct(StringComparer.Ordinal).ToList();
+            var a34 = (await _connectionManager.QueryPooledAsync<A34NeedByRow>(
+                @"SELECT DemandKey, EvidenceJson FROM APS_DemandStageTimingResult
+                  WHERE PlanVersionId = @Pv AND DemandKey IN @Keys",
+                new { Pv = planVersionId, Keys = keys }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+
+            var needByByKey = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            foreach (var row in a34)
+            {
+                if (row.DemandKey is null) continue;
+                var (refs, invalid) = A34BindingRefMapper.ParseEvidence(row.EvidenceJson);
+                if (invalid || refs.Count == 0) continue;
+                DateTime? min = null;
+                foreach (var b in refs)
+                    if (DateTime.TryParse(b.NeedBy, null,
+                            System.Globalization.DateTimeStyles.RoundtripKind, out var nb))
+                        if (min is null || nb < min) min = nb;
+                if (min is not null) needByByKey[row.DemandKey] = min.Value;
+            }
+
+            foreach (var r in rows)
+            {
+                DateTime? needBy = keyByRow.TryGetValue(r, out var k) && needByByKey.TryGetValue(k, out var nbv) ? nbv : null;
+                r.NeedByTime = needBy;
+                if (r.ETA is null || needBy is null) { r.LateState = "UNDETERMINED"; continue; }
+                var late = r.ETA > needBy;
+                r.LateState = late ? "LATE" : "ON_TIME";
+                r.LateDays = late ? (int)Math.Ceiling((r.ETA!.Value - needBy!.Value).TotalSeconds / 86400.0) : null;
+            }
+        }
+        catch (Exception)
+        {
+            // 降级＝三列保持 null（LateState null＝"未回填"，页面按"未判定"，≠0≠无需求）——不阻断列表
+        }
+    }
+
+    private sealed class TraceFactoryCodeRow
+    {
+        public string? Code { get; set; }
+        public int Id { get; set; }
+    }
+
+    /// <summary>P08-Q1 富化用 A34 行（键+证据 JSON）。</summary>
+    private sealed class A34NeedByRow
+    {
+        public string? DemandKey { get; set; }
+        public string? EvidenceJson { get; set; }
     }
 
     /// <summary>
@@ -207,7 +367,8 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlyList<string>? supplyWarehouseCodes = null,
         string? supplySourceKey = null,
-        IReadOnlyList<long>? rootOrderIds = null)
+        IReadOnlyList<long>? rootOrderIds = null,
+        IReadOnlyList<string>? lateStates = null)
     {
         if (allowedFactories is { Count: 0 })
             return 0;
@@ -218,6 +379,47 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
         var hasWarehouses = supplyWarehouseCodes is { Count: > 0 };
         var hasRootOrders = rootOrderIds is { Count: > 0 };
         var src = ParseSourceKey(supplySourceKey);
+
+        // P08-Q1（12-09）：lateState 过滤计数（**三态全支持**，含 UNDETERMINED——列表不提供该态）；
+        //   谓词与列表预取同一 #nb 物化 + 同一 LateStateExpr（单源）；无 lateState ⇒ 原路径零改动。
+        var lateNorm = lateStates is { Count: > 0 }
+            ? lateStates.Select(s => s.Trim().ToUpperInvariant())
+                        .Where(s => s is "LATE" or "ON_TIME" or "UNDETERMINED").Distinct().ToList()
+            : null;
+        if (lateNorm is { Count: > 0 })
+        {
+            var lateSql = NeedByPreamble + "SELECT COUNT(*) FROM PeggingSupplyAllocation p" + NeedByJoins
+                + TraceWhereCore + TraceScopePredicate
+                + " AND " + LateStateExpr + @" IN @LateStates
+;
+DROP TABLE #nb;";
+            var lateParams = new
+            {
+                PlanVersionId = planVersionId,
+                MaterialCode = materialCode,
+                SupplyType = supplyType,
+                CommitmentStatus = commitmentStatus,
+                OrderNo = orderNo,
+                SupplyDocumentNo = supplyDocumentNo,
+                RootOrderId = rootOrderId,
+                HasRootOrders = hasRootOrders, RootOrderIds = rootOrderIds,
+                HasDemandFactories = hasDemandFactories,
+                DemandFactoryCodes = demandFactoryCodes,
+                HasSupplyFactories = hasSupplyFactories,
+                SupplyFactoryCodes = supplyFactoryCodes,
+                HasDocTypes = hasDocTypes,
+                SupplyDocumentTypes = supplyDocumentTypes,
+                HasWarehouses = hasWarehouses,
+                SupplyWarehouseCodes = supplyWarehouseCodes,
+                SrcMode = src.Mode, SrcType = src.Type, SrcFactory = src.Factory,
+                SrcMaterial = src.Material, SrcDocument = src.Document,
+                HasFactories = hasFactories,
+                AllowedFactories = allowedFactories,
+                LateStates = lateNorm
+            };
+            return await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
+                lateSql, lateParams, CommandType.Text, DatabaseId.APS, commandTimeout: 40);
+        }
 
         // count 无 JOIN（列已 p. 限定 ⇒ 只需给基表加别名即可，与列表同一 WHERE 文本）
         var sql = "SELECT COUNT(*) FROM PeggingSupplyAllocation p" + TraceWhereCore + TraceScopePredicate;

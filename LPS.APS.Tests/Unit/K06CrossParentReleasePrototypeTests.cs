@@ -141,6 +141,83 @@ public sealed class K06CrossParentReleasePrototypeTests
         AssertLedgerEquals(before, Snapshot(constraints));
     }
 
+    /// <summary>
+    /// **v2.23 §3.2 补全 ①**：闭包必须**递归展开下游消费者**，不能只到「同子件的其它父件」一层。
+    /// 关系：B→C、A→C、D→A ⇒ 释放 B 的影响面 = A（直接）+ D（A 的消费者）。
+    /// </summary>
+    [Fact]
+    public void 闭包递归展开下游_不止直接父件()
+    {
+        var request = Request();
+        var constraints = new ConstraintContext();
+        constraints.CrossMaterialEdges[("B", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "B", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+        constraints.CrossMaterialEdges[("A", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "A", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+        constraints.CrossMaterialEdges[("D", "A")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "D", ChildKey = "A", RequiredQty = 10m, LagMinutes = 0m }
+        };
+
+        var closure = K06CrossParentReleasePrototype.BuildClosure(
+            request, constraints, new List<FinalTaskDraft>(), "B");
+
+        Assert.Contains("A", closure.TransitiveConsumerKeys);
+        Assert.Contains("D", closure.TransitiveConsumerKeys);          // 第二层
+        Assert.DoesNotContain("B", closure.TransitiveConsumerKeys);    // 被释放父件自身不计
+    }
+
+    /// <summary>
+    /// **v2.23 §3.2 补全 ②**：同一执行批键被其它需求占用 ⇒ 该批不是本父件私有，
+    /// 必须计入 `SharedBatchMemberCount`（移动/撤销会牵动别的需求）。
+    /// </summary>
+    [Fact]
+    public void 物理批共享成员_同批键被其它需求占用时计数()
+    {
+        var request = Request();
+        var constraints = new ConstraintContext();
+        constraints.CrossMaterialEdges[("B", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "B", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+        constraints.CrossMaterialEdges[("A", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "A", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+
+        var tasks = new List<FinalTaskDraft>
+        {
+            new()
+            {
+                FinalDraftId = "TB1", SourceDraftId = "B", MaterialId = 902,
+                StageCode = Stage, OperationCode = "OP10", ExecutionBatchDraftKey = "EB|SH|1",
+                PlannedStartTime = T1, PlannedEndTime = T1.AddHours(1), Quantity = 20m
+            },
+            new()
+            {
+                // 别的需求占了同一物理批键 ⇒ 共享成员
+                FinalDraftId = "TA1", SourceDraftId = "A", MaterialId = 903,
+                StageCode = Stage, OperationCode = "OP10", ExecutionBatchDraftKey = "EB|SH|1",
+                PlannedStartTime = T1, PlannedEndTime = T1.AddHours(1), Quantity = 20m
+            },
+            new()
+            {
+                // B 的另一批是私有批，不计
+                FinalDraftId = "TB2", SourceDraftId = "B", MaterialId = 902,
+                StageCode = Stage, OperationCode = "OP10", ExecutionBatchDraftKey = "EB|B|2",
+                PlannedStartTime = T1, PlannedEndTime = T1.AddHours(1), Quantity = 20m
+            }
+        };
+
+        var closure = K06CrossParentReleasePrototype.BuildClosure(request, constraints, tasks, "B");
+
+        Assert.Equal(1, closure.SharedBatchMemberCount);
+    }
+
     // ── 夹具 ─────────────────────────────────────────────────────────────
 
     /// <summary>基线：A、B 各需 40，C 供给 60；**B 已提交 40**，A 未落定。</summary>

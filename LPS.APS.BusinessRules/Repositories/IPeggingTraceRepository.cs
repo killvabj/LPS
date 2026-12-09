@@ -27,7 +27,8 @@ public interface IPeggingTraceRepository
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlyList<string>? supplyWarehouseCodes = null,   // P07-R9（12-01）：仓库码（多值；列现值全空，谓词先备）
         string? supplySourceKey = null,
-        IReadOnlyList<long>? rootOrderIds = null);                     // P07-R13：来源级下钻（与归组同一身份表达式）
+        IReadOnlyList<long>? rootOrderIds = null,
+        IReadOnlyList<string>? lateStates = null);                     // P07-R13：来源级下钻（与归组同一身份表达式）；P08-Q1：晚到三态过滤（列表仅 LATE/ON_TIME）
 
     /// <summary>
     /// 筛选后总数（R2.1，11-14：与 <see cref="QueryAsync"/> 同一 WHERE 文本/同一参数对象；空范围集 fail-closed=0）。
@@ -47,7 +48,8 @@ public interface IPeggingTraceRepository
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlyList<string>? supplyWarehouseCodes = null,
         string? supplySourceKey = null,
-        IReadOnlyList<long>? rootOrderIds = null);
+        IReadOnlyList<long>? rootOrderIds = null,
+        IReadOnlyList<string>? lateStates = null);   // P08-Q1：晚到三态计数（**三态全支持**，含 UNDETERMINED）
 
     /// <summary>
     /// P07-R4（11-30）：**未闭合结果**独立读面（`APS_UnresolvedCrossFactorySupplyResult` 只读；

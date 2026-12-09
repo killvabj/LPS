@@ -593,7 +593,13 @@ public class RealDomainFullRunTest
             + "hs_try_merge,hs_merge_detach,hs_detach_tail,hs_detach_locate,hs_detach_removeat,"
             + "hs_clone_occ,hs_timeline_clone,hs_sched_ops,hs_slot_search,hs_find_fwd,"
             + "hs_merge_scan,hs_batch_trial,hs_landing,"
-            + "mb_calls,dt_calls,clone_occ_calls";
+            + "mb_calls,dt_calls,clone_occ_calls,"
+            // ── 2026-12-08 追加（只许末尾追加，前面所有列下标不变）──────────────────
+            //   理由：PV999726 尾部 200 s 实测 `hs_batch_trial` 130,705 ms，而**已打印**的子槽合计
+            //     仅 8,657 ms（6.6%）⇒ 剩下 93.4% 不是「没有埋点」，而是**有槽没打印**。
+            //     下列 5 槽在 `RunBatchPlan` / `RunDemandSchedule` 里早就 `HotspotStart/End` 过，
+            //     只是本表头没列 ⇒ 补上即可，**不需要新增任何埋点、不改任何判定**。
+            + "hs_demand_schedule,hs_trial_prep,hs_prep_index,hs_prep_direction,hs_clone_shares";
 
         private readonly LPS.APS.Scheduling.Solvers.SolverDiagnostics.Counters _counters;
         private readonly string _path;
@@ -730,7 +736,15 @@ public class RealDomainFullRunTest
                 Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.LandingRun), ",",
                 _counters.HotspotCallCount(LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.MergeBatchDetach).ToString(inv), ",",
                 _counters.HotspotCallCount(LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.DetachTail).ToString(inv), ",",
-                _counters.HotspotCallCount(LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.CloneOccupancy).ToString(inv));
+                _counters.HotspotCallCount(LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.CloneOccupancy).ToString(inv), ",",
+                // 2026-12-08：把「有槽没打印」的 5 个补上（与表头末尾顺序严格一致）。
+                //   `hs_demand_schedule` 是整个 `RunDemandSchedule`，`hs_sched_ops` 只是它里面的
+                //   一个子项 ⇒ 两者之差 = 合批路径（`TryMergeOrSchedule`）的未分解量。
+                Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.DemandSchedule), ",",
+                Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.TrialPrep), ",",
+                Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.PrepIndex), ",",
+                Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.PrepDirection), ",",
+                Hs(inv, LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot.CloneShares));
 
             // 热点累计毫秒。`HotspotMs` 是 `Counters` 上的 public 方法（类本身 internal，
             // 本程序集经 `InternalsVisibleTo("LPS.APS.Tests")` 可见）—— 不需要反射、不需要他改任何东西。
@@ -738,6 +752,56 @@ public class RealDomainFullRunTest
                 => _counters.HotspotMs(hotspot).ToString("F0", ci);
 
             System.IO.File.AppendAllText(_path, line + Environment.NewLine);
+
+            // ── 2026-12-08：**全槽旁路**（long 格式）────────────────────────────────
+            //   动机（实测，不是推测）：PV999726 Phase2 收尾 200 s 里 `hs_batch_trial` = 130,705 ms，
+            //     而主表**已打印**的子槽合计只有 8,657 ms（6.6%）。剩下 93.4% **不是没有埋点** ——
+            //     `DemandSchedule` / `TrialPrep` / `PrepIndex` / `BatchAdopt` / `ScheduleForward` 等
+            //     槽早就 `HotspotStart/End` 过，只是主表没列 ⇒ 读数看不见。
+            //   做法：反射枚举 `Hotspot` 全部常量（**新增槽自动出现**，与 `SolverDiagnostics` 同口径），
+            //     每拍追加 `elapsed_s,slot,ms,calls` 到 `<live 文件名>.slots.csv`。
+            //   边界：纯观测；异常在下方被吞掉，绝不影响跑批。
+            try
+            {
+                WriteSlotSidecar(elapsedSeconds, inv);
+            }
+            catch
+            {
+                // 观测失败绝不能影响跑批。
+            }
+        }
+
+        /// <summary>
+        /// 全槽旁路表的定义（只解析一次）。按槽号升序，与 `Counters.HotspotCount` 对齐。
+        /// </summary>
+        private static readonly (string Name, int Slot)[] SlotDefs =
+            typeof(LPS.APS.Scheduling.Solvers.SolverDiagnostics.Hotspot)
+                .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                .Where(f => f.IsLiteral && f.FieldType == typeof(int))
+                .Select(f => (Name: f.Name, Slot: (int)f.GetRawConstantValue()!))
+                .OrderBy(x => x.Slot)
+                .ToArray();
+
+        private void WriteSlotSidecar(double elapsedSeconds, System.Globalization.CultureInfo inv)
+        {
+            var path = _path + ".slots.csv";
+            var sb = new System.Text.StringBuilder(4096);
+            if (!System.IO.File.Exists(path))
+            {
+                sb.Append("elapsed_s,slot,ms,calls").Append(Environment.NewLine);
+            }
+
+            var elapsed = elapsedSeconds.ToString("F1", inv);
+            foreach (var (name, slot) in SlotDefs)
+            {
+                sb.Append(elapsed).Append(',')
+                    .Append(name).Append(',')
+                    .Append(_counters.HotspotMs(slot).ToString("F0", inv)).Append(',')
+                    .Append(_counters.HotspotCallCount(slot).ToString(inv))
+                    .Append(Environment.NewLine);
+            }
+
+            System.IO.File.AppendAllText(path, sb.ToString());
         }
 
         private static string CsvEscape(string? value)

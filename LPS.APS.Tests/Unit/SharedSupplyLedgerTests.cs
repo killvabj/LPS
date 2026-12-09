@@ -16,7 +16,7 @@ public sealed class SharedSupplyLedgerTests
     private static readonly DateTime T1 = Day.AddHours(10);
     private static readonly DateTime T2 = Day.AddHours(14);
 
-    private static FinalTaskDraft Batch(string id, DateTime end, decimal qty, string? stageBatch = null, string source = "X", string stage = "S1")
+    private static FinalTaskDraft Batch(string id, DateTime end, decimal qty, string? stageBatch = null, string source = "X", string stage = "S1", string op = "OP10")
         => new()
         {
             FinalDraftId = id,
@@ -24,7 +24,7 @@ public sealed class SharedSupplyLedgerTests
             MaterialId = 100,
             FactoryId = 1,
             StageCode = stage,
-            OperationCode = "OP10",
+            OperationCode = op,
             Quantity = qty,
             PlannedProcessQty = qty,
             UOM = "PCS",
@@ -113,17 +113,136 @@ public sealed class SharedSupplyLedgerTests
     [Fact]
     public void 同一物理批多道OP_只算一次()
     {
+        // 三条 = 同一物理批的**三道不同 OP**（此前夹具三行都写 OP10，名不副实；
+        //   按 0号位 v2.28 §二 的新口径，同 OP 多行是「重复表示」，必须真的分成不同工序码）。
         var tasks = new[]
         {
-            Batch("O1", T1, 100m, "SB1"),
-            Batch("O2", T1.AddMinutes(10), 100m, "SB1"),
-            Batch("O3", T1.AddMinutes(20), 100m, "SB1")
+            Batch("O1", T1, 100m, "SB1", op: "OP10"),
+            Batch("O2", T1.AddMinutes(10), 100m, "SB1", op: "OP20"),
+            Batch("O3", T1.AddMinutes(20), 100m, "SB1", op: "OP30")
         };
 
         var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
         Assert.Single(timeline);
         Assert.Equal(100m, timeline[0].Qty);
         Assert.Equal(T1.AddMinutes(20), timeline[0].At);
+    }
+
+    /// <summary>
+    /// **0号位 v2.28 §二（已批准）**：同一 OP 被合法拆成两片（4+6）⇒ 可供量必须 **10**。
+    /// 旧口径取 `max` 会给 6，把「已做完 10」说成「只做了 6」。
+    /// </summary>
+    [Fact]
+    public void 同OP合法分片_可供量按累加()
+    {
+        var tasks = new[]
+        {
+            Batch("O1", T1, 4m, "SB1", op: "OP10"),
+            Batch("O2", T1.AddHours(1), 6m, "SB1", op: "OP10")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        var only = Assert.Single(timeline);
+        Assert.Equal(10m, only.Qty);
+        Assert.Equal(T1.AddHours(1), only.At);   // 时间取该批最晚完工
+    }
+
+    /// <summary>
+    /// **0号位 v2.28 §二**：「同 OP 合法 4+6 与**重复记录**」里的后者 ——
+    /// 两条 Task 的**时间区间完全重叠**（同一 `[T1-1h, T1]`）⇒ 无法断言是两次独立生产，
+    /// 按同一物理片的重复表示处理，取 **max**（100,100 ⇒ 100），**不得裸 sum 成 200**。
+    /// </summary>
+    [Fact]
+    public void 同OP重复记录_不累加只取一次()
+    {
+        var tasks = new[]
+        {
+            Batch("O1", T1, 100m, "SB1", op: "OP10"),
+            Batch("O2", T1, 100m, "SB1", op: "OP10")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        var only = Assert.Single(timeline);
+        Assert.Equal(100m, only.Qty);
+    }
+
+    /// <summary>
+    /// 三片同 OP、区间两两重叠且量不同（100 / 60 / 80）⇒ 取该簇内 **max = 100**（仍算一次）。
+    /// </summary>
+    [Fact]
+    public void 同OP多片重叠_取簇内最大()
+    {
+        var tasks = new[]
+        {
+            Batch("O1", T1, 100m, "SB1", op: "OP10"),
+            Batch("O2", T1.AddMinutes(20), 60m, "SB1", op: "OP10"),
+            Batch("O3", T1.AddMinutes(40), 80m, "SB1", op: "OP10")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        var only = Assert.Single(timeline);
+        Assert.Equal(100m, only.Qty);
+    }
+
+    /// <summary>零时长片（Start == End）—— 同刻开始即视为同一物理片的重复表示。</summary>
+    private static FinalTaskDraft ZeroBatch(string id, DateTime at, decimal qty, string stageBatch = null)
+        => new()
+        {
+            FinalDraftId = id,
+            SourceDraftId = "X",
+            MaterialId = 100,
+            FactoryId = 1,
+            StageCode = "S1",
+            OperationCode = "OP10",
+            Quantity = qty,
+            PlannedProcessQty = qty,
+            UOM = "PCS",
+            PlannedStartTime = at,
+            PlannedEndTime = at,
+            Duration = 0m,
+            ExecutionBatchDraftKey = stageBatch ?? id,
+            StageExecutionBatchDraftKey = stageBatch ?? id
+        };
+
+    /// <summary>
+    /// **独立审查 2026-12-09 MEDIUM**：零时长片同刻开始 ⇒ 按本方法注释应视为重叠（取 max）。
+    /// 旧实现只判 `Start >= spanEnd` ⇒ 两片各自成簇 ⇒ 100 + 100 = 200（重复被累加）。
+    /// </summary>
+    [Fact]
+    public void 同OP零时长重复记录_不累加只取一次()
+    {
+        var tasks = new[]
+        {
+            ZeroBatch("O1", T1, 100m, "SB1"),
+            ZeroBatch("O2", T1, 100m, "SB1")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        var only = Assert.Single(timeline);
+        Assert.Equal(100m, only.Qty);
+    }
+
+    /// <summary>
+    /// **0号位 v2.28 §二**：多 OP 的批里，可供量取**瓶颈**（最小那道），不能取最大。
+    /// 首道投入 100、末道净产出 60 ⇒ 可供 **60**（旧 `max` 会给 100）。
+    /// </summary>
+    [Fact]
+    public void 多OP批_可供量取瓶颈不取最大()
+    {
+        var tasks = new[]
+        {
+            Batch("O1", T1, 100m, "SB1", op: "OP10"),
+            Batch("O2", T1.AddMinutes(30), 60m, "SB1", op: "OP20")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        var only = Assert.Single(timeline);
+        Assert.Equal(60m, only.Qty);
     }
 
     [Fact]
@@ -166,13 +285,25 @@ public sealed class SharedSupplyLedgerTests
 
         var floorA = Day;
         var pendingA = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        // 用**带明细**的重载：生产提交点就是「按检查选中的来源逐笔写账」，
+        // 夹具若只写总量与逐父边、不写逐来源，本身就是错位账（v2.24 §2.1-3 会明确拒绝）。
         PhaseTwoInitialScheduler.TryApplySharedSupplyFloor(
-            request, scheduled, "A", constraints, pendingA, reported, ref floorA);
+            request, scheduled, "A", constraints, pendingA, reported, ref floorA, out var detailsA);
         Assert.Equal(T1, floorA);
         Assert.Empty(reported);
         Assert.Equal(60m, pendingA["C"]);
 
-        // 提交 A 的预留（生产里由真实落定后提交；总量账 + 逐父边提交账同写）。
+        // 按生产同口径提交：逐来源 + 逐父来源 + 总量 + 逐父边，**四账同点写**。
+        foreach (var d in detailsA)
+        {
+            var sliceKey = (d.Key.ChildKey, d.Key.SourceId);
+            constraints.SharedSupplyConsumedBySource[sliceKey] =
+                constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sliceKey) + d.Value;
+            var parentSourceKey = ("A", d.Key.ChildKey, d.Key.SourceId);
+            constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
+                constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + d.Value;
+        }
+
         constraints.SharedSupplyConsumedQty["C"] = pendingA["C"];
         constraints.SharedSupplyCommittedByEdge[("A", "C")] = pendingA["C"];
 

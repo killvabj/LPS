@@ -36,28 +36,76 @@ internal static class RoutelessLeadTimePolicy
         string? toStageCode,
         DateTime cursor)
     {
+        TryAdvance(request, constraints, demand, fromStageCode, toStageCode, cursor,
+            out var end, out _);
+        return end;
+    }
+
+    /// <summary>
+    /// 与 <see cref="Advance"/> **同一实现**，并额外回答「这一段能否被证明」。
+    ///
+    /// <para><b>为什么要这个出参</b>（0号位 v2.28 §一）：`Advance` 对
+    /// 「没有登记 / LT 未解析 / LT=0 / WORK 窗口不足」**一律返回原值**，调用方分不开。
+    /// 而 0号位 明确：**缺真实 LT 属 `STAGE_LEADTIME_MISSING`，不得作可消费时间**；
+    /// 而 `LT = 0` 是**合法命中值**（时间确定、不需要 WORK 窗口）。两者必须区分。</para>
+    ///
+    /// <para><b>resolved 的口径</b>：区间内**没有任何 leg** ⇒ <c>false</c>（无从证明，保守）；
+    /// 每个 leg 都 <c>LeadTimeResolved</c> 且（<c>Hours = 0</c> 或 WORK 推进成功）⇒ <c>true</c>；
+    /// 任一 leg 未解析或推进失败 ⇒ <c>false</c>。</para>
+    ///
+    /// <para>返回值表示「是否真的向后推进过」（供既有调用方语义保持一致）；
+    /// <paramref name="end"/> 无论成败都给出最终游标（等价于 <see cref="Advance"/> 的结果）。</para>
+    /// </summary>
+    public static bool TryAdvance(
+        DomainSolveRequest? request,
+        ConstraintContext constraints,
+        LogicalProductionDemand demand,
+        string? fromStageCode,
+        string? toStageCode,
+        DateTime cursor,
+        out DateTime end,
+        out bool resolved)
+    {
+        end = cursor;
+        resolved = false;
+
         var legs = FindLegs(constraints, demand, fromStageCode, toStageCode);
         if (legs is null || legs.Count == 0 || request is null)
         {
-            return cursor;
+            return false;
         }
 
+        var advanced = false;
+        resolved = true;
         foreach (var leg in legs)
         {
-            if (!leg.LeadTimeResolved || leg.Hours <= 0m)
+            if (!leg.LeadTimeResolved)
+            {
+                resolved = false;
+                continue;
+            }
+
+            // LT = 0 是**合法命中值**：时间确定，不需要任何 WORK 窗口。
+            if (leg.Hours <= 0m)
             {
                 continue;
             }
 
             if (StageTimingNodeBuilder.TryAdvanceByWorkHours(
-                    request, demand, leg.StageCode, cursor, leg.Hours, out var end, out _,
+                    request, demand, leg.StageCode, end, leg.Hours, out var legEnd, out _,
                     stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
             {
-                cursor = end;
+                end = legEnd;
+                advanced = true;
+            }
+            else
+            {
+                // WORK 窗口证明不了 ⇒ 这一段不可证明（游标仍按已解析部分前进，与 Advance 逐字一致）。
+                resolved = false;
             }
         }
 
-        return cursor;
+        return advanced;
     }
 
     /// <summary>

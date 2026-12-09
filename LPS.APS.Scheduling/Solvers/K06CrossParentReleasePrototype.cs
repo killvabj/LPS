@@ -35,13 +35,25 @@ namespace LPS.APS.Scheduling.Solvers;
 /// </summary>
 internal static class K06CrossParentReleasePrototype
 {
-    /// <summary>影响闭包（v2.22 §3.1-1：从真实共享批/来源变化出发，列可移动/不可移动与边界）。</summary>
+    /// <summary>
+    /// 影响闭包（v2.22 §3.1-1；v2.23 §3.2 补全：**递归下游**与**物理批共享成员**）。
+    /// </summary>
+    /// <param name="TransitiveConsumerKeys">
+    /// 从共享子件出发、沿「谁消费它」递归展开的全部需求（含直接消费者，不含被释放父件自身）。
+    /// 释放会改变这些需求的可用量与开工时点，候选事务必须把它们一并纳入写集。
+    /// </param>
+    /// <param name="SharedBatchMemberCount">
+    /// 被释放父件的 Task 中，其 `ExecutionBatchDraftKey` **同时被其它需求使用**的条数（物理批共享成员）。
+    /// 大于 0 ⇒ 该批不是本父件私有，移动/撤销会牵动别的需求。
+    /// </param>
     internal sealed record ImpactClosure(
         string ReleasedParentKey,
         IReadOnlyList<string> SharedChildKeys,
         IReadOnlyList<string> OtherParentKeys,
         bool ReleasedParentMovable,
-        string MovabilityReason);
+        string MovabilityReason,
+        IReadOnlyList<string> TransitiveConsumerKeys,
+        int SharedBatchMemberCount);
 
     /// <summary>
     /// **一条必要边**在候选中的事实（不做胜负判定，交给既有四层比较器）。
@@ -113,7 +125,45 @@ internal static class K06CrossParentReleasePrototype
         var movable = !hasLock && !hasAnchorTask;
         var reason = hasLock ? "LOCKED" : hasAnchorTask ? "ANCHORED" : "MOVABLE";
 
-        return new ImpactClosure(releasedParentKey, children, others, movable, reason);
+        // ── v2.23 §3.2 补全 ①：**递归下游**（谁消费它，逐层展开）──
+        //   旧实现只到「同子件上的其它父件」一层；释放会顺着 BOM 继续影响更上层需求的开工时点。
+        //   BFS 起点 = 共享子件；边方向 = 子件 → 消费者（`CrossMaterialEdges[(Parent, Child)]` 的反向）。
+        var transitive = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { releasedParentKey };
+        var queue = new Queue<string>(children);
+        var childSeen = new HashSet<string>(StringComparer.Ordinal);
+        while (queue.Count > 0)
+        {
+            var node = queue.Dequeue();
+            if (!childSeen.Add(node)) continue;
+
+            foreach (var kv in constraints.CrossMaterialEdges)
+            {
+                if (!string.Equals(kv.Key.Child, node, StringComparison.Ordinal)) continue;
+                var consumer = kv.Key.Parent;
+                if (!seen.Add(consumer)) continue;      // 已计过（含被释放父件）⇒ 不重复
+                transitive.Add(consumer);
+                queue.Enqueue(consumer);                // 继续向上展开
+            }
+        }
+
+        // ── v2.23 §3.2 补全 ②：**物理批共享成员** ──
+        //   同一 `ExecutionBatchDraftKey` 被其它需求的任务占用 ⇒ 该批不是本父件私有。
+        var myBatchKeys = new HashSet<string>(
+            tasks.Where(t => t is not null
+                             && string.Equals(t.SourceDraftId, releasedParentKey, StringComparison.Ordinal)
+                             && !string.IsNullOrEmpty(t.ExecutionBatchDraftKey))
+                 .Select(t => t.ExecutionBatchDraftKey!),
+            StringComparer.Ordinal);
+        var sharedBatchMembers = myBatchKeys.Count == 0
+            ? 0
+            : tasks.Count(t => t is not null
+                               && !string.IsNullOrEmpty(t.ExecutionBatchDraftKey)
+                               && myBatchKeys.Contains(t.ExecutionBatchDraftKey!)
+                               && !string.Equals(t.SourceDraftId, releasedParentKey, StringComparison.Ordinal));
+
+        return new ImpactClosure(
+            releasedParentKey, children, others, movable, reason, transitive, sharedBatchMembers);
     }
 
     /// <summary>
@@ -180,7 +230,9 @@ internal static class K06CrossParentReleasePrototype
                     var edge = edges[0];
                     if (edge.RequiredQty <= 0m) continue;
 
-                    var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, tasks, child);
+                    // 2026-12-09：与判定路径同源（传 constraints），否则原型的时间线缺
+                //   「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」那批事件，与生产口径不一致。
+                var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, tasks, child, constraints);
                     var allParents = constraints.CrossMaterialEdges
                         .Where(kv => string.Equals(kv.Key.Child, child, StringComparison.Ordinal))
                         .Select(kv => kv.Key.Parent)

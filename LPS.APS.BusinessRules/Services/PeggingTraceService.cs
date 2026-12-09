@@ -52,7 +52,8 @@ public async Task<List<PeggingTraceDto>> QueryAsync(
         int skip = 0,
         int take = 100,
         CancellationToken ct = default,
-        IReadOnlySet<string>? allowedFactories = null)
+        IReadOnlySet<string>? allowedFactories = null,
+        string? lateState = null)
     {
         if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
         // 越界不静默回落（同 PI/订单页 R3 修法）：非正→默认 100；超上限→夹 500。
@@ -68,7 +69,8 @@ public async Task<List<PeggingTraceDto>> QueryAsync(
             supplyDocumentTypes: SplitCsv(supplyDocumentType),
             skip: skip, take: take, ct: ct, allowedFactories: allowedFactories,
             supplyWarehouseCodes: SplitCsv(supplyWarehouseCode),
-            supplySourceKey: supplySourceKey, rootOrderIds: SplitLongCsv(rootOrderIds));
+            supplySourceKey: supplySourceKey, rootOrderIds: SplitLongCsv(rootOrderIds),
+            lateStates: SplitCsv(lateState));
     }
 
     /// <summary>筛选后总数（R2.1，11-14：与列表同参数集，含数据范围）。</summary>
@@ -87,7 +89,8 @@ public async Task<List<PeggingTraceDto>> QueryAsync(
         string? rootOrderIds = null,
         long? rootOrderId = null,
         CancellationToken ct = default,
-        IReadOnlySet<string>? allowedFactories = null)
+        IReadOnlySet<string>? allowedFactories = null,
+        string? lateState = null)
     {
         if (planVersionId <= 0) throw new ArgumentException("planVersionId is required");
 
@@ -100,7 +103,8 @@ public async Task<List<PeggingTraceDto>> QueryAsync(
             supplyDocumentTypes: SplitCsv(supplyDocumentType),
             ct: ct, allowedFactories: allowedFactories,
             supplyWarehouseCodes: SplitCsv(supplyWarehouseCode),
-            supplySourceKey: supplySourceKey, rootOrderIds: SplitLongCsv(rootOrderIds));
+            supplySourceKey: supplySourceKey, rootOrderIds: SplitLongCsv(rootOrderIds),
+            lateStates: SplitCsv(lateState));
     }
 
     /// <summary>P07-R13（11-30/12-01）：供给清单服务端归组（一行一个来源；take 上限 500）。</summary>

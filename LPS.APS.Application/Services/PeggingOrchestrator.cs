@@ -4344,12 +4344,37 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                         .GroupBy(d => d.DemandKey, StringComparer.Ordinal)
                         .ToDictionary(g => g.Key, g => g.First().StartStageCode, StringComparer.Ordinal);
 
+                    // ── 需求厂真实值（PM v1.14 §60.4，2026-12-08）────────────────────────
+                    //   `PeggingSupplyAllocation.DemandFactoryCode` 按 07 字段定义写**需求侧工厂**，
+                    //   不是供给侧工厂。原实现写 `a.FactoryCode`（供给池台账的厂码）⇒ SH 目标 CN/供给 BJ 时
+                    //   需求厂也被写成 BJ（O20762929 反例）。现改为：
+                    //     ① 优先用 `LogicalProductionDemand.FactoryCode`（需求本体，真实身份）；
+                    //     ② 纯供给承接无 LPD 时，用 `ParseDemandKey` 从 `ORDER_{id}_{material}_{factoryId}`
+                    //        解析出的 FactoryId → `Factory.Code`（既有 A25 权威解析，不猜物料码/不反解文本）；
+                    //     ③ 两者都拿不到 ⇒ NULL（如实缺失，**绝不退回供给厂**）。
+                    //   `SupplyFactoryCode` 保持原语义（SH 取源厂，其它取供给厂），不动。
+                    var factoryCodeById = (await conn.QueryAsync<FactoryCodeRow>(
+                        "SELECT Id, Code FROM Factory", transaction: tx))
+                        .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First().Code);
+                    var demandFactoryCodeByDemandKey = voucher.LogicalProductionDemands
+                        .Where(d => !string.IsNullOrWhiteSpace(d.FactoryCode))
+                        .GroupBy(d => d.DemandKey, StringComparer.Ordinal)
+                        .ToDictionary(g => g.Key, g => g.First().FactoryCode, StringComparer.Ordinal);
+
+                    var demandFactoryUnresolved = 0;
                     var cfEdgeIdByDemandKey = voucher.CrossFactoryEdgeIdByDemandKey;
                     var supplyRows = nonTaskAllocations
                         .Select(a =>
                         {
                             materialMap.TryGetValue(a.SupplyMaterialId, out var materialCode);
                             var rootOrderId = ExtractOrderIdFromDemandKey(a.DemandKey);
+
+                            // 需求厂：先取需求本体；无 LPD 时按既有 DemandKey 解析 FactoryId 再映射厂码。
+                            var demandFactoryCode = ResolveDemandFactoryCode(
+                                a.DemandKey,
+                                demandFactoryCodeByDemandKey.TryGetValue(a.DemandKey, out var dfc) ? dfc : null,
+                                factoryCodeById);
+                            if (demandFactoryCode is null) demandFactoryUnresolved++;
                             // 当前订单 = **供给侧单号对应的订单**（用户 2026-11-09 裁决）。
                             //   不是需求订单、也不是「任务对应订单」——本表的行本来就由现有供给承接、不产生 Task。
                             //   取不到即 NULL（库存/在途采购没有对应订单），**不退回 Root**，避免制造假血缘。
@@ -4378,7 +4403,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                                 DemandStageCode        = startStageByDemandKey.TryGetValue(a.DemandKey, out var startStage) ? startStage : null,
                                 MaterialId             = a.SupplyMaterialId,
                                 MaterialCode           = materialCode ?? string.Empty,
-                                DemandFactoryCode      = a.FactoryCode,
+                                DemandFactoryCode      = demandFactoryCode,
                                 DemandQty              = a.DemandQuantity,
                                 AllocatedQty           = a.AllocatedQuantity,
                                 SupplyType             = a.SourceType.ToString(),
@@ -4418,6 +4443,14 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                             };
                         })
                         .ToList();
+
+                    if (demandFactoryUnresolved > 0)
+                    {
+                        _logger.LogWarning(
+                            "[Pegging] PSA 需求厂未解析：{Unresolved}/{Total} 行 `DemandFactoryCode` 留 NULL" +
+                            "（需求本体无 FactoryCode 且 DemandKey 无合法 FactoryId；不回退供给厂，按 PM v1.14 §60.4 如实缺失）",
+                            demandFactoryUnresolved, supplyRows.Count);
+                    }
 
                     // 【2026-10-29 性能整改】原 `conn.ExecuteAsync(sql, supplyRows)` 是逐项执行
                     //   ⇒ 414,111 次往返（实测 1,385 行/s ⇒ 约 299 s）。改 SqlBulkCopy 流式推送。
@@ -9128,6 +9161,29 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         return int.TryParse(tail.Substring(lastDash + 1), out var factoryId)
             ? (orderId, materialCode, factoryId)
             : (orderId, materialCode, null);
+    }
+
+    /// <summary>
+    /// 解析 PSA 的**需求侧工厂码**（PM v1.14 §60.4，2026-12-08）。
+    ///
+    /// <para>优先级：① `LogicalProductionDemand.FactoryCode`（需求本体真实身份）；
+    /// ② 无 LPD 的纯供给承接，用既有 <see cref="ParseDemandKey"/> 从
+    /// <c>ORDER_{orderId}_{materialCode}_{factoryId}</c> 取 FactoryId，再映射 <c>Factory.Code</c>；
+    /// ③ 都拿不到 ⇒ <c>null</c>，**绝不回退供给厂**。</para>
+    ///
+    /// <para>本方法不接收“供给厂”参数，从签名上排除把 `a.FactoryCode` 误当需求厂的回退路径。</para>
+    /// </summary>
+    internal static string? ResolveDemandFactoryCode(
+        string? demandKey,
+        string? lpdFactoryCode,
+        IReadOnlyDictionary<int, string> factoryCodeById)
+    {
+        if (!string.IsNullOrWhiteSpace(lpdFactoryCode)) return lpdFactoryCode;
+
+        var factoryId = ParseDemandKey(demandKey ?? string.Empty).FactoryId;
+        return factoryId.HasValue && factoryCodeById.TryGetValue(factoryId.Value, out var code)
+            ? code
+            : null;
     }
 
     private static long? ExtractOrderIdFromDemandKey(string demandKey)

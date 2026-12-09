@@ -302,6 +302,10 @@ public sealed class K06RequiredQuantityPropagationTests
         // A 先消费了 40（真实提交账）⇒ B 的前缀 = 40 + 60 = 100，必须等 T2 的累计 100。
         constraints.SharedSupplyConsumedQty["C"] = 40m;
         constraints.SharedSupplyCommittedByEdge[("A", "C")] = 40m;
+        // v2.24 §2.1-3：四账必须同源。只写总量与逐父边、不写逐来源 ⇒ 判为账本错位并明确拒绝。
+        //   A 的这 40 取自第一笔产出（SB1），按生产的 SourceId 口径 `TASK:{批键}` 记。
+        constraints.SharedSupplyConsumedBySource[
+            ("C", "TASK:" + K06BatchLedger.StageBatchKeyOf(t1))] = 40m;
 
         var floor = T0;
         var reported = new HashSet<string>(StringComparer.Ordinal);

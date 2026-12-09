@@ -103,8 +103,37 @@ public sealed class K06P5SourceBalanceTests
 
         // 账上只剩 A 的 T1 40；A 仍 T1（自己的承接不扣自身）。
         Assert.Equal(t1, ready[("A", "C")]);
-        // B 已无承接，但 T1 的 40 仍被 A 占着 ⇒ T1 只剩 20，B 的 40 要等 T2。
-        Assert.Equal(t2, ready[("B", "C")]);
+        // ── 0号位 v2.24 §2.2（2026-12-08 改判）──
+        //   时点改为按**本父件真实足迹**求，不再「从池子里挑最早可用」。
+        //   释放后 B 的逐来源承接已清零 ⇒ 没有可证明的足迹 ⇒ 不注记时点，
+        //   由调用方退回 `max(子件完工)+lag` 保守处理。
+        //   （旧口径会按「A 占着 T1 ⇒ B 顺延到 T2」，那是**用池子推**，与 B 的真实承接无关。）
+        Assert.DoesNotContain(("B", "C"), ready.Keys);
+    }
+
+    /// <summary>
+    /// **0号位 v2.24 §2.2 反例②**：A 真实绑定 S2=40@T2，而 S1 还有 40 空着 @T1。
+    /// 禁止「按 S1 把 A 提前到 T1、账上仍是 S2」—— 时点必须按真实足迹落在 T2。
+    /// </summary>
+    [Fact]
+    public void A绑S2而S1空闲_不得提前到T1()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+
+        var constraints = Edges("A");
+        constraints.SharedSupplyCommittedByEdge[("A", "C")] = 40m;
+        constraints.SharedSupplyConsumedQty["C"] = 40m;
+        constraints.SharedSupplyConsumedBySource[("C", "LINEAGE:2")] = 40m;
+        constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:2")] = 40m;   // 只绑 T2
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        Assert.True(ready.ContainsKey(("A", "C")), "A 应拿到台账下界；实际键=" + string.Join(",", ready.Keys));
+        // 池子里 S1 还空着 40，但那是别人的可用量；A 的 40 在 S2 ⇒ T2。
+        Assert.Equal(t2, ready[("A", "C")]);
     }
 
     /// <summary>逐父来源账与两个总量账对不上 ⇒ 不用逐来源口径（不据此算早）。</summary>

@@ -1,0 +1,40 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="1a297f43-66d5-4bf0-9e22-7b7a3fceac50" name="C02525@CN1000-7050D4HV 2026-12-08 13:46:13" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-08T13:46:13.6407660+08:00" queuing="2026-12-08T13:46:13.6407664+08:00" start="2026-12-08T13:46:12.7895816+08:00" finish="2026-12-08T13:46:13.6480115+08:00" />
+  <TestSettings name="default" id="a5958e59-7ab3-4760-9567-7c5e56dd2a29">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-08_13_46_13" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="cd553bf4-17fe-41a9-b8f7-7505595277d4" testId="882dd781-ca0d-63b9-64c0-6911681a5628" testName="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests.已知不足与可达边并存_分别计数且只记一条诊断" computerName="CN1000-7050D4HV" duration="00:00:00.0124645" startTime="2026-12-08T13:46:13.5642436+08:00" endTime="2026-12-08T13:46:13.5642438+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="cd553bf4-17fe-41a9-b8f7-7505595277d4" />
+    <UnitTestResult executionId="55e3847f-be3b-4828-9712-834f236c0e46" testId="a8d83739-4805-e372-c2a5-e37677607d67" testName="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests.无任何可用供给事件_时间表为空_不产生诊断" computerName="CN1000-7050D4HV" duration="00:00:00.0205306" startTime="2026-12-08T13:46:13.5521698+08:00" endTime="2026-12-08T13:46:13.5521835+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="55e3847f-be3b-4828-9712-834f236c0e46" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests.无任何可用供给事件_时间表为空_不产生诊断" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="a8d83739-4805-e372-c2a5-e37677607d67">
+      <Execution id="55e3847f-be3b-4828-9712-834f236c0e46" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests" name="无任何可用供给事件_时间表为空_不产生诊断" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests.已知不足与可达边并存_分别计数且只记一条诊断" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="882dd781-ca0d-63b9-64c0-6911681a5628">
+      <Execution id="cd553bf4-17fe-41a9-b8f7-7505595277d4" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06SupplyGapClassificationTests" name="已知不足与可达边并存_分别计数且只记一条诊断" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="882dd781-ca0d-63b9-64c0-6911681a5628" executionId="cd553bf4-17fe-41a9-b8f7-7505595277d4" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="a8d83739-4805-e372-c2a5-e37677607d67" executionId="55e3847f-be3b-4828-9712-834f236c0e46" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="2" executed="2" passed="2" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.29]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.37]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+  </ResultSummary>
+</TestRun>

@@ -57,6 +57,16 @@ public sealed class PeggingTraceDto
     public DateTime? DemandDueDate { get; init; }
     /// <summary>P07-R12：承诺交期（`[Order].PromisedDate`；不可关联=null）。</summary>
     public DateTime? PromisedDate { get; init; }
+
+    // ── P08-Q1（12-09 4号位件）：逐笔晚到三态（甲口径，与列表行级 supplyLate* 同源同判据）──
+    /// <summary>**需求节点需用日**（A34 `BindingRefs[].NeedBy` 按节点键取最早值；无行/无值=null）。
+    /// ≠ `demandDueDate`（那是订单级交期）——两列两义，禁互替。</summary>
+    public DateTime? NeedByTime { get; set; }
+    /// <summary>晚到三态：`LATE`（ETA&gt;需用日）／`ON_TIME`（两侧齐且不晚）／`UNDETERMINED`
+    /// （**两侧缺一即待定**——ETA 无或需用日无；与 `supplyLateUndeterminedCount` 同义）。null＝未回填（降级）。</summary>
+    public string? LateState { get; set; }
+    /// <summary>晚到**自然日**（不足一天进一，`CEILING(秒差/86400)`）；仅 `LATE` 有值，其余=null（**不显 0**）。</summary>
+    public int? LateDays { get; set; }
     public string? SupplyMode { get; init; }
     public int? CrossFactoryEdgeId { get; init; }
     /// <summary>P07-R6（11-30 4号位件）：跨厂 SH 的**源厂/目标厂**（`CrossFactoryEdgeId → APS_BOM_CROSS_FACTORY_EDGE_RAW`

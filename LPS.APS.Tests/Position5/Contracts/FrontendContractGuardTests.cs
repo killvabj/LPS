@@ -349,6 +349,18 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void PeggingTraceDto_1209_LateTriple()
+    {
+        // 12-09 P08-Q1：逐笔晚到三列（键名逐字；LateState 三值域与 count 谓词同一表达式）。
+        var d = typeof(LPS.APS.Core.Dto.PeggingTraceDto);
+        Assert.Equal(typeof(DateTime?), Prop(d, "NeedByTime")!.PropertyType);
+        Assert.Equal(typeof(string), Prop(d, "LateState")!.PropertyType);
+        Assert.Equal(typeof(int?), Prop(d, "LateDays")!.PropertyType);
+        // 与订单级 supplyLate* 同判据族：needby 源=A34 BindingRefs[].NeedBy（≠demandDueDate 订单交期——两列并存互替禁用）。
+        Assert.NotNull(Prop(d, "DemandDueDate"));
+    }
+
+    [Fact]
     public void LateAndStructureWarehouse_1207_KeysPresent()
     {
         // 12-07 4号位件 R1/R2：晚到两键（int?，无承接行=省略≠0）＋结构节点仓两键（List<string> 恒出 []）。

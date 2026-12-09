@@ -2469,12 +2469,73 @@ internal class PhaseTwoInitialScheduler
 
             CommitQuantityReservations(childConsumedByParents, quantityReservations, reservationScale);
 
-            // 共享供给台账预留：与数量闸同一比例（零落定 0 / 部分 landed÷Q / 全落定 1），
+            // ── 0号位 v2.24 §2.1-2（2026-12-08）：共享供给提交必须与检查**同一份明细** ──
+            //   ① 逐批闸实际成功批的预留（`batchSupplyCommitted` + 明细）优先：它天然是
+            //      「每个合法批各自取的真实来源」，不需要按需求净量比例缩放，也不需要 FIFO 重推；
+            //   ② 明细缺失 / 合计与预留不符 ⇒ **明确拒绝提交**（不伪造来源、不把无料 Task 记成已占），
+            //      记 `K06_RESERVATION_DETAIL_MISMATCH`，未排量按真实 U 保留；
+            //   ③ 只有在完全没有逐批预留时，才回落需求级预留（同样做合计校验）。
+            void CommitSharedSupplySlices(string childKey, IEnumerable<(string SourceId, decimal Qty)> slices)
+            {
+                var committed = 0m;
+                foreach (var slice in slices)
+                {
+                    if (slice.Qty <= 0m) continue;
+                    var sourceKey = (childKey, slice.SourceId);
+                    constraints.SharedSupplyConsumedBySource[sourceKey] =
+                        constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + slice.Qty;
+                    var parentSourceKey = (demand.LogicalDemandKey, childKey, slice.SourceId);
+                    constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
+                        constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + slice.Qty;
+                    committed += slice.Qty;
+                }
+
+                constraints.SharedSupplyConsumedQty[childKey] =
+                    constraints.SharedSupplyConsumedQty.GetValueOrDefault(childKey) + committed;
+                var committedEdgeKey = (demand.LogicalDemandKey, childKey);
+                constraints.SharedSupplyCommittedByEdge[committedEdgeKey] =
+                    constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(committedEdgeKey) + committed;
+            }
+
+            var sharedSupplyCommittedChildren = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var reservation in batchSupplyCommitted)
+            {
+                if (reservation.Value <= 0m) continue;
+                var batchSlices = batchSupplyCommittedDetails
+                    .Where(kv => kv.Value > 0m
+                                 && string.Equals(kv.Key.ChildKey, reservation.Key, StringComparison.Ordinal))
+                    .Select(kv => (SourceId: kv.Key.SourceId, Qty: kv.Value))
+                    .ToList();
+                var batchSliceSum = 0m;
+                foreach (var s in batchSlices) batchSliceSum += s.Qty;
+
+                if (batchSlices.Count == 0 || Math.Abs(batchSliceSum - reservation.Value) > 0.0001m)
+                {
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demand.LogicalDemandKey,
+                        ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                        Level = "Warning",
+                        Message = $"逐批共享供给预留与来源明细不同源（子件 {reservation.Key}：预留 {reservation.Value}，明细合计 {batchSliceSum}）"
+                                  + " ⇒ 本子件不提交预留；未排量按真实 U 保留。"
+                    });
+                    continue;
+                }
+
+                CommitSharedSupplySlices(reservation.Key, batchSlices);
+                sharedSupplyCommittedChildren.Add(reservation.Key);
+            }
+
+            // 共享供给台账预留（**无逐批明细时**的回落路径）：
+            // 与数量闸同一比例（零落定 0 / 部分 landed÷Q / 全落定 1），
             // 并按**实际供给来源**逐条归属（0号位 v2.16 §3「不是通用比例」）。
             if (sharedSupplyReservations.Count > 0 && reservationScale > 0m)
             {
                 foreach (var reservation in sharedSupplyReservations)
                 {
+                    // 已由逐批明细提交过 ⇒ 不重复提交。
+                    if (sharedSupplyCommittedChildren.Contains(reservation.Key)) continue;
+
                     var take = reservation.Value * reservationScale;
                     if (take <= 0m) continue;
 
@@ -2484,8 +2545,13 @@ internal class PhaseTwoInitialScheduler
                     //   部分落定时按预留明细的**顺序前缀**截取（不是按比例摊到每个来源）：
                     //   34 落在「首批 50」这一个来源上就只动那一个，不许摊成 17+17。
                     // 按**供给时间序**前缀截取（明细字典是插入序，这里再按 timeline 位置显式排序，不依赖实现细节）。
+                    // 0号位 v2.28 §一（甲）/ v1.47 §2.2「P2/P4/P5 使用一致约束」：
+                    //   提交时的时间线必须与**检查时**同源。检查路径（`TryComputeEdgeFloors`）已传 constraints，
+                    //   这里若漏传，就少了「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」那批 TASK 事件
+                    //   ⇒ `timeIndex` 缺项、前缀截取按另一份时间轴走，正是 v2.23 §2.1 要杜绝的
+                    //   「检查说占 S1、提交落到别处」。
                     var timelineForCommit = SharedSupplyLedger.BuildTimelineForDemand(
-                        request, result.ScheduledTasks, reservation.Key);
+                        request, result.ScheduledTasks, reservation.Key, constraints);
                     var timeIndex = new Dictionary<string, int>(StringComparer.Ordinal);
                     for (var i = 0; i < timelineForCommit.Count; i++)
                     {
@@ -2510,24 +2576,21 @@ internal class PhaseTwoInitialScheduler
                         leftToTake -= use;
                     }
 
-                    if (slices.Count == 0)
+                    // 0号位 v2.24 §2.1-2：明细缺失/合计不符 ⇒ **拒绝提交**，不再 FIFO 兜底。
+                    //   兜底会让「检查选中 S1、提交落到 S2」这种不同源悄悄成真，四账当场分叉。
+                    var detailSum = 0m;
+                    foreach (var kv in ordered) detailSum += kv.Value;
+                    if (ordered.Count == 0 || Math.Abs(detailSum - reservation.Value) > 0.0001m)
                     {
-                        // 明细缺失（不应发生）⇒ 兜底走旧 FIFO 口径，但必须留痕，
-                        //   不把「拿不到明细」伪装成正常提交。
-                        var skip = constraints.SharedSupplyConsumedQty.GetValueOrDefault(reservation.Key);
-                        var timeline = SharedSupplyLedger.BuildTimelineForDemand(
-                            request, result.ScheduledTasks, reservation.Key);
-                        slices = SharedSupplyLedger.AllocateRange(timeline, skip, take)
-                            .Select(a => (SourceId: a.SourceId, Qty: a.Qty))
-                            .ToList();
                         constraints.TraceNotes.Add(new SolveTraceNote
                         {
                             Key = demand.LogicalDemandKey,
-                            ReasonCode = "K06_RESERVATION_DETAIL_MISSING",
+                            ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
                             Level = "Warning",
-                            Message = $"共享供给预留缺少逐来源明细（子件 {reservation.Key}），退回 FIFO 口径提交；"
-                                      + "候选与提交可能不同源。"
+                            Message = $"共享供给预留与来源明细不同源（子件 {reservation.Key}：预留 {reservation.Value}，明细合计 {detailSum}）"
+                                      + " ⇒ 本子件不提交预留；未排量按真实 U 保留。"
                         });
+                        continue;
                     }
 
                     var committed = 0m;
@@ -2558,7 +2621,10 @@ internal class PhaseTwoInitialScheduler
             //   0号位 v2.23 §2.1：这里原来用「已落定批净量 × 线性比例 → 全量边必要量」重新推导数量，
             //   再用 `skip=已消费总量` FIFO 重推来源 ⇒ 与逐批检查选中的来源不是同一份。
             //   现改为直接提交 `RunBatchPlan` 在逐批成功时累计下来的那份预留（数量与来源同源）。
-            if (sharedSupplyUnreachedDeferred)
+            // ⚠ 0号位 v2.24 §2.1-2 之后本条已**并入上方统一提交路径**：逐批预留无论闸是否被推迟
+            //   都已在上面提交过一次。这里再加 `batchSupplyCommitted.Count == 0` ⇒ 恒为空循环，
+            //   保证不会双记四账（原逻辑保留为历史参照，不再产生提交）。
+            if (sharedSupplyUnreachedDeferred && batchSupplyCommitted.Count == 0)
             {
                 if (batchSupplyCommitted.Count > 0)
                 {
@@ -3915,7 +3981,9 @@ internal class PhaseTwoInitialScheduler
                 out var batchSupplyReservationDetails,
                 attemptQty: batch.NetOutputQty,
                 parentNetOutputQty: actualDemand.NetOutputQty,
-                extraConsumedByChild: batchSupplyAccumulated);
+                extraConsumedByChild: batchSupplyAccumulated,
+                // 0号位 v2.24 §2.1-1：逐来源份额同样叠进只读视图，否则第二批起被迫回落旧前缀。
+                extraConsumedBySource: batchSupplyAccumulatedDetails);
             if (batchSupplyStatus == SharedSupplyFloorStatus.SupplyUnreached)
             {
                 constraints.TraceNotes.Add(new SolveTraceNote
@@ -4521,14 +4589,15 @@ internal class PhaseTwoInitialScheduler
                     if (failedBatchIndex < 0) failedBatchIndex = batchIndex;
                     failedBatchIndices.Add(batchIndex);
 
-                    // ── 0号位 v2.23 §4：Merge 失败同样只在「后批确实独立」时继续 ──
-                    //   · 已找到 Merge 目标、但目标份额表里没写进本批 ⇒ 同一目标对后批同样接不下
-                    //     （共同候选失败已证明后续不可能）⇒ 保持停止，并把未试批如实登记；
-                    //   · 根本没有 Merge 目标（不是合并失败，而是本批无产出）⇒ 与工艺/资源失败同理，
-                    //     后批可独立试排；
-                    //   · 续作链 ⇒ 前后批连续身份 ⇒ 停止。
-                    var mergeTargetBlocksLater = mergedTarget is not null;
-                    if (mergeTargetBlocksLater || actualDemand.IsContinuation)
+                    // ── 0号位 v2.24 §4.2（2026-12-08 改判）：**「有 Merge 目标」不等于「后批不可行」** ──
+                    //   v2.23 的判据是「找到目标但份额表没写进本批 ⇒ 同一目标接不下后批 ⇒ 停」。
+                    //   0号位 判其证据不足：
+                    //     · 不证明该目标接不下**更小的批**（后批净量可能更小）；
+                    //     · 不证明后批**不能另选资源/目标**。
+                    //   现改为：只有**续作链**（前后批连续身份，真实批间顺序）才停；
+                    //   其余一律继续试后批 —— 真排不下的后批会自己失败并如实登记，
+                    //   失败信息只会更全（多一条真实尝试），不会更少。
+                    if (actualDemand.IsContinuation)
                     {
                         for (var later = batchIndex + 1; later < batches.Count; later++)
                         {
@@ -9799,10 +9868,11 @@ internal class PhaseTwoInitialScheduler
         ref DateTime floor,
         decimal attemptQty = 0m,
         decimal parentNetOutputQty = 0m,
-        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null)
+        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
         => TryApplySharedSupplyFloorCore(
             request, scheduledTasks, demandKey, constraints, pendingReservations, fallbackReported,
-            ref floor, out _, attemptQty, parentNetOutputQty, extraConsumedByChild);
+            ref floor, out _, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource);
 
     /// <summary>
     /// 同上，并带出**检查时选中的逐来源份额**（0号位 v2.23 §2.1）。
@@ -9819,10 +9889,11 @@ internal class PhaseTwoInitialScheduler
         out Dictionary<(string ChildKey, string SourceId), decimal> reservationDetails,
         decimal attemptQty = 0m,
         decimal parentNetOutputQty = 0m,
-        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null)
+        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
         => TryApplySharedSupplyFloorCore(
             request, scheduledTasks, demandKey, constraints, pendingReservations, fallbackReported,
-            ref floor, out reservationDetails, attemptQty, parentNetOutputQty, extraConsumedByChild);
+            ref floor, out reservationDetails, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource);
 
     private static SharedSupplyFloorStatus TryApplySharedSupplyFloorCore(
         DomainSolveRequest request,
@@ -9835,7 +9906,12 @@ internal class PhaseTwoInitialScheduler
         out Dictionary<(string ChildKey, string SourceId), decimal> reservationDetails,
         decimal attemptQty = 0m,
         decimal parentNetOutputQty = 0m,
-        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null)
+        IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null,
+        // 0号位 v2.24 §2.1-1（2026-12-08）：**候选先落批的逐来源份额**。
+        //   只加总量（v2.21 的 `extraConsumedByChild`）会让「总量含先批、来源账不含」
+        //   ⇒ 逐来源分支必然对不上 ⇒ 第二批起被迫回落旧前缀（顺序错位的根源）。
+        //   这里把逐来源也叠成**只读覆盖层**，全局账一动不动。
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
     {
         reservationDetails = new Dictionary<(string ChildKey, string SourceId), decimal>();
         var edges = new List<(string ChildKey, decimal RequiredQty, decimal LagMinutes)>();
@@ -9861,9 +9937,12 @@ internal class PhaseTwoInitialScheduler
             request, constraints, demandKey, edges.Select(e => e.ChildKey).ToArray());
 
         // 0号位 v2.20 §3.1：本父件在各子件上的**已提交量**（用于总量守恒闸；时间前缀仍按业务顺序）。
+        //   0号位 v2.24 §2.1-1：**本候选已落定批的份额也要算进「本父件已提交」** ——
+        //   否则第二批仍按「全边剩余量」判断，等于把先批吃掉的量又算一遍。
         var ownCommittedByChild = edges.ToDictionary(
             e => e.ChildKey,
-            e => constraints.SharedSupplyCommittedByEdge.TryGetValue((demandKey, e.ChildKey), out var committed) ? committed : 0m,
+            e => (constraints.SharedSupplyCommittedByEdge.TryGetValue((demandKey, e.ChildKey), out var committed) ? committed : 0m)
+                 + (extraConsumedByChild is not null && extraConsumedByChild.TryGetValue(e.ChildKey, out var extraOwn) ? extraOwn : 0m),
             StringComparer.Ordinal);
 
         // v2.21 §3.1-3：逐批尝试时，本调用内已落定批的预留必须叠加进「已消费」视图，
@@ -9877,6 +9956,23 @@ internal class PhaseTwoInitialScheduler
                 merged[kv.Key] = merged.GetValueOrDefault(kv.Key) + kv.Value;
             }
             consumedView = merged;
+        }
+
+        // 0号位 v2.24 §2.1-1：逐来源同理。先落批的份额必须同时进**来源维度**的只读视图，
+        //   否则「总量含先批、来源账不含」⇒ 逐来源分支必然对不上 ⇒ 第二批起被迫回落旧前缀，
+        //   而那正是「用错位的账算早/算晚」的根源。全局四账一个字都不改。
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> committedBySourceView =
+            constraints.SharedSupplyConsumedBySource;
+        if (extraConsumedBySource is { Count: > 0 })
+        {
+            var bySourceMerged = new Dictionary<(string ChildKey, string SourceId), decimal>(
+                constraints.SharedSupplyConsumedBySource);
+            foreach (var kv in extraConsumedBySource)
+            {
+                if (kv.Value == 0m) continue;
+                bySourceMerged[kv.Key] = bySourceMerged.GetValueOrDefault(kv.Key) + kv.Value;
+            }
+            committedBySourceView = bySourceMerged;
         }
 
         // v2.21 §3.1-3：按**候选批实际必要量**（线性 BOM 折算）而不是全边剩余量求下界。
@@ -9897,7 +9993,9 @@ internal class PhaseTwoInitialScheduler
 
         if (!SharedSupplyLedger.TryComputeEdgeFloors(
                 edges,
-                child => SharedSupplyLedger.BuildTimelineForDemand(request, scheduledTasks, child),
+                // 0号位 v2.28 §一（甲）：P2 与 P5 必须同一判据 —— 必要 Stage 无工序时
+                //   以「前段产出 + 适用 LT（WORK 推进）」作完成证据；缺 LT 不产事件（函数内判定）。
+                child => SharedSupplyLedger.BuildTimelineForDemand(request, scheduledTasks, child, constraints),
                 consumedView,
                 out var quantityFloor,
                 out var reservations,
@@ -9907,8 +10005,8 @@ internal class PhaseTwoInitialScheduler
                 ownCommittedByChild: ownCommittedByChild,
                 requestedQtyByChild: requestedQtyByChild,
                 supplyFactKindForChild: child => SharedSupplyLedger.ClassifySupplyFacts(
-                    request, scheduledTasks, child),
-                committedBySource: constraints.SharedSupplyConsumedBySource))
+                    request, scheduledTasks, child, constraints),
+                committedBySource: committedBySourceView))
         {
             // 数量/供给不足 ⇒ **局部未闭合**，不得回落到「全量子件完工」把父件放行。
             var unreached = failures.Any(f => f.Contains("K06_SHARED_SUPPLY_UNREACHED", StringComparison.Ordinal));

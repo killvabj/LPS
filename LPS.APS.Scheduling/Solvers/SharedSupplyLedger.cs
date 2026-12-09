@@ -77,7 +77,11 @@ internal static class SharedSupplyLedger
     internal static SupplyFactKind ClassifySupplyFacts(
         DomainSolveRequest request,
         IEnumerable<FinalTaskDraft>? scheduledTasks,
-        string childDemandKey)
+        string childDemandKey,
+        // 2026-12-09（独立审查 LOW）：分类内部的 timeline 必须与判定路径**同一份**。
+        //   此前没传 constraints ⇒ 缺「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」那批事件，
+        //   可能出现「下界闸门看到有供给、分类却说 None」的分叉。两个调用方（P2/P4）都已持有 constraints。
+        ConstraintContext? constraints = null)
     {
         var lpd = request.LogicalProductionDemands
             .FirstOrDefault(d => string.Equals(d.LogicalDemandKey, childDemandKey, StringComparison.Ordinal));
@@ -121,7 +125,7 @@ internal static class SharedSupplyLedger
         //   不再用「任意 SourceDraftId 相同的 Task 即 Usable」这种粗判。
         if (hasNegative) return SupplyFactKind.InvalidNegative;
 
-        var timeline = BuildTimelineForDemand(request, scheduledTasks, childDemandKey);
+        var timeline = BuildTimelineForDemand(request, scheduledTasks, childDemandKey, constraints);
         if (timeline.Any(e => e.Qty > 0m)) return SupplyFactKind.Usable;
 
         if (hasUnknownTime) return SupplyFactKind.UnknownTime;
@@ -139,7 +143,12 @@ internal static class SharedSupplyLedger
         IEnumerable<(decimal Quantity, DateTime? AvailableAt, string? SupplyType, string SourceId)>? nonTaskSupplies,
         IEnumerable<FinalTaskDraft>? childTasks,
         DateTime planningStart,
-        string? requiredStageCode = null)
+        string? requiredStageCode = null,
+        // 0号位 v2.28 §一（甲）：必要 Stage 无工序时，用「前段产出 + 该段适用 LT（按 WORK 推进）」
+        //   作为**必要 Stage 完成证据**。不传这三项 ⇒ 行为与改前逐字一致（缺省 = 旧口径）。
+        DomainSolveRequest? request = null,
+        LogicalProductionDemand? lpd = null,
+        ConstraintContext? constraints = null)
     {
         var events = new List<SupplyEvent>();
 
@@ -168,19 +177,167 @@ internal static class SharedSupplyLedger
 
         if (childTasks is not null)
         {
-            var scoped = string.IsNullOrEmpty(requiredStageCode)
-                ? childTasks
-                : childTasks.Where(t => t is not null
-                                        && string.Equals(t.StageCode, requiredStageCode, StringComparison.Ordinal));
+            var taskList = childTasks.Where(t => t is not null).ToList();
+            var hasRequiredStageTasks = !string.IsNullOrEmpty(requiredStageCode)
+                && taskList.Any(t => string.Equals(t.StageCode, requiredStageCode, StringComparison.Ordinal));
+
+            // ── 0号位 v2.28 §一（甲，2026-12-09）：必要 Stage 无工序 ⇒ 用前段产出 + 该段适用 LT ──
+            //   旧行为：`scoped` 按 requiredStageCode 过滤后为空 ⇒ **一条 TASK 事件都不产**
+            //     ⇒ 该子件的真实产出被整条抹掉，台账只能看到非 Task 供给（PV999726 的形态）。
+            //   甲：保留该 Stage 作为**必经段**（不改 RequiredStage、不回落别的段），
+            //     以「前段产出完工 + 该段适用 LT（按 WORK 窗口推进）」作为**必要 Stage 完成证据**。
+            //     ⚠ 缺真实 LT / WORK 窗口证明不了 ⇒ **不产事件**（0号位：不得作可消费时间）。
+            //     ⚠ 只有调用方显式传入 request/lpd/constraints 才启用；否则行为与改前逐字一致。
+            var useLeadTimeFallback = !string.IsNullOrEmpty(requiredStageCode)
+                                      && !hasRequiredStageTasks
+                                      && request is not null
+                                      && lpd is not null
+                                      && constraints is not null;
+
+            var scoped = string.IsNullOrEmpty(requiredStageCode) || hasRequiredStageTasks
+                ? taskList.Where(t => string.IsNullOrEmpty(requiredStageCode)
+                                      || string.Equals(t.StageCode, requiredStageCode, StringComparison.Ordinal))
+                : (useLeadTimeFallback
+                    ? taskList
+                    : Enumerable.Empty<FinalTaskDraft>());
 
             foreach (var batch in scoped
                          .Where(t => t is not null)
-                         .GroupBy(t => K06BatchLedger.StageBatchKeyOf(t) ?? ("#" + t.FinalDraftId), StringComparer.Ordinal))
+                         .GroupBy(
+                             // ── 2026-12-09 修正（独立审查 HIGH）：fallback 分支不能按 per-Stage 键分组 ──
+                             //   fallback 会把**全部 Stage** 的 Task 都放进 `scoped`；
+                             //   `StageExecutionBatchDraftKey` 是 `StageExecutionBatchKey(EB, StageCode)`
+                             //   （`PhaseTwoInitialScheduler.cs:7999`，注释明写「Stage 内 MES 执行批身份，
+                             //   **不是**跨 Stage 链键」）⇒ 同一物理批在 BJ_MACH / BJ_SURF 各成一簇，
+                             //   **每个上游 Stage 各发一笔**，供给按 Stage 数成倍放大（可导致父件假通过）。
+                             //   ⇒ 此时按**跨 Stage 物理批** `ExecutionBatchDraftKey` 合并：一批只发一笔，
+                             //     量取各 OP 瓶颈、时点取最晚完工（与本方法既有语义一致）。
+                             //   非 fallback 分支仍用 per-Stage 键（那里只取必要 Stage 的 Task，语义正确）。
+                             t => useLeadTimeFallback
+                                 ? (string.IsNullOrEmpty(t.ExecutionBatchDraftKey)
+                                     ? "#" + t.FinalDraftId
+                                     : t.ExecutionBatchDraftKey)
+                                 : (K06BatchLedger.StageBatchKeyOf(t) ?? ("#" + t.FinalDraftId)),
+                             StringComparer.Ordinal))
             {
-                // 同一物理批多道 OP 只算一次。
+                // ── 0号位 v2.28 §二（2026-12-09 批准）：**部分 Task 不得冒充完整净产出** ──
+                //   旧写法 `Max(t => t.Quantity)` 有两个错：
+                //     ① 同一 OP 被合法拆成两片（4+6）时只取 6 ⇒ 把「已做完 10」说成「只做了 6」；
+                //     ② 多 OP 的批里取最大 ⇒ 若首道投入 100、末道净产出 60，会把 100 当成可供量。
+                //   现口径（0号位 v2.28 §二逐字）：「去除重复表示；**同 OP 合法独立片可累加**，
+                //   不跨 OP/Stage 重复累计，**不盲取 max、sum、min**」，最小反例点名
+                //   「**同 OP 合法 4+6 与重复记录**」。
+                //   ⇒ 同 OP 内部**不能裸求和**（重复登记会放大，如 100,100 ⇒ 200）：
+                //     按时间区间判「合法独立片 vs 同一物理片的重复表示」，见 `SumNonOverlappingPieces`。
+                //   **跨 OP 取瓶颈（最小）** —— 一个批要算完成，每道 OP 都得做完，可供量只能取最小那道。
+                //   ⚠ 已知边界：**整道必要 OP 缺失**时本函数看不出来（这里没有路由图），
+                //     那属 §4.1 同一洞，不在此伪判。
+                var qtyByOp = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                foreach (var opPieces in batch
+                             .Where(t => t is not null)
+                             .GroupBy(
+                                 t => (t.StageCode ?? string.Empty) + "|" + (t.OperationCode ?? string.Empty),
+                                 StringComparer.Ordinal))
+                {
+                    qtyByOp[opPieces.Key] = SumNonOverlappingPieces(opPieces);
+                }
+
+                var batchQty = decimal.MaxValue;
+                foreach (var opQty in qtyByOp.Values)
+                {
+                    if (opQty < batchQty) batchQty = opQty;
+                }
+                if (batchQty == decimal.MaxValue) batchQty = 0m;
+
+                // 本批的**完工时点** = 最晚那道工序的结束。
+                var lastTask = batch
+                    .Where(t => t is not null)
+                    .OrderByDescending(t => t.PlannedEndTime)
+                    .FirstOrDefault();
+
+                var at = batch.Max(t => t.PlannedEndTime);
+                if (useLeadTimeFallback)
+                {
+                    // 0号位 v2.28 §一：「实际必要前序」——从**本批最后完工的那道工序所在 Stage**
+                    //   推进到必要 Stage。不能随便取 StageCode（同批多 Stage 时顺序不可靠）。
+                    var fromStage = lastTask?.StageCode;
+
+                    RoutelessLeadTimePolicy.TryAdvance(
+                        request, constraints!, lpd!, fromStage, requiredStageCode, at,
+                        out var advancedAt, out var resolved);
+
+                    // ── 链尾兜底（0号位 v2.28 §一「甲」的必要补充）──────────────────
+                    //   `BuildRoutelessLeadSteps` 对**链尾那段**（无 ToStageCode）**不登记**
+                    //   （PhaseOneConstraintBuilder 循环末注释）。而本例的 `CN_SURF` 正是链尾必经段：
+                    //   链 = BJ_MACH(10) → CN_SURF(20)，它在 routelessSet 里但后面没有 Routing 段
+                    //   ⇒ 拿不到 leg ⇒ resolved=false ⇒ 若就此放弃，本例仍只会看到 12-10。
+                    //   甲 的口径本来就是「以**真实 StageLeadTimeParam**、实际必要前序、适用 WORK 窗口」，
+                    //   不依赖「是否登记成 leg」⇒ 这里直接按 (MaterialId, StageCode) 精确命中取 LT。
+                    if (!resolved && request is not null)
+                    {
+                        // ── 缺 LT 判据必须与 `StageTimingNodeBuilder` **同源** ─────────────────────
+                        //   0号位 v2.28 §一 逐字：「缺真实LT按**既有 STAGE_LEADTIME_MISSING**及
+                        //   原未排/未闭合治理；**未知不得作可消费时间**」。
+                        //   「既有」实现的口径（`StageTimingNodeBuilder.BuildCore:509`）：见到
+                        //   `MatchLevel == STAGE_LEADTIME_MISSING` ⇒ 该段**不产段、不推游标**，
+                        //   只留 Issue（`:185-197` 注释：「不产出时间段、不推进游标，不使用 0 或 72h 臆造时长」）。
+                        //   ⚠ 2026-12-09 实测（`PeggingOrchestrator.cs:13416-13423`）：MISSING 行的
+                        //     `LeadTimeHours` 是 **72**（3 天兜底），**不是 0**。若这里直接读
+                        //     `LeadTimeHours`，等于把 72h 臆造时长当成真实 LT 用 ——
+                        //     正是 0号位 2026-10-15 第九轮 §3.1「**不使用 0 或 72h 臆造时间**」禁止的。
+                        //   ⇒ 复用 `ResolveLeadTime`（它已封装「4 值合法 ⇒ 透传值；否则回落 MISSING」），
+                        //     不另写一份值域判断：两处口径一旦分叉，「排程约束」与「事后描述」就对不上
+                        //     （`StageTimingNodeBuilder.MissingLevel:59-61` 的既有告诫）。
+                        var tailIndex = new Dictionary<(int MaterialId, string StageCode), StageLeadTimeFact>();
+                        foreach (var fact in request.StageLeadTimes)
+                        {
+                            if (fact is null) continue;
+                            if (!string.Equals(fact.StageCode, requiredStageCode, StringComparison.Ordinal)) continue;
+                            tailIndex[(fact.MaterialId, fact.StageCode ?? string.Empty)] = fact;
+                        }
+
+                        var (hours, tailLevel) = StageTimingNodeBuilder.ResolveLeadTime(
+                            tailIndex, lpd!.MaterialId, requiredStageCode!);
+                        var tailFact = tailIndex.GetValueOrDefault((lpd!.MaterialId, requiredStageCode!));
+
+                        // MISSING（含值域外的脏层级）⇒ 与「未解析」同判，不产事件。
+                        // 负 LT 仍按「不产事件」处理（负值会让时钟倒退，见既有口径：不做符号判断，
+                        //   但本函数不作为可消费时间使用）。
+                        if (!string.Equals(tailLevel, StageTimingNodeBuilder.MissingLevel, StringComparison.Ordinal)
+                            && hours >= 0m)
+                        {
+                            if (hours <= 0m)
+                            {
+                                // LT = 0 是合法命中值：时间确定，不需要 WORK 窗口。
+                                resolved = true;
+                                advancedAt = at;
+                            }
+                            else if (StageTimingNodeBuilder.TryAdvanceByWorkHours(
+                                         request, lpd!, requiredStageCode!, at, hours,
+                                         out var tailEnd, out _,
+                                         // 2026-12-09 修正（独立审查 MEDIUM）：链尾无工序段正是典型的
+                                         //   time-only 段，必须把 `IsLeadTimeOnly` 传下去 —— 它决定走
+                                         //   「FACTORY_LEVEL 窗口」还是「查部门上下文再按 DEPARTMENT_LEVEL」。
+                                         //   不传 ⇒ 链尾多无部门上下文 ⇒ 直接返回 false ⇒ **不产事件**，
+                                         //   正是本修复要解决的洞对 LT>0 静默失效
+                                         //   （`StageTimingNodeBuilder.BuildCore:551-557` 是传的，两处必须一致）。
+                                         isLeadTimeOnly: tailFact?.IsLeadTimeOnly ?? false,
+                                         stageFactoryIdByDemandStage: constraints!.StageFactoryIdByDemandStage))
+                            {
+                                resolved = true;
+                                advancedAt = tailEnd;
+                            }
+                        }
+                    }
+
+                    // 缺真实 LT / WORK 窗口不足 ⇒ **不产事件**（不得作可消费时间）。
+                    if (!resolved) continue;
+                    at = advancedAt;
+                }
+
                 events.Add(new SupplyEvent(
-                    batch.Max(t => t.PlannedEndTime),
-                    batch.Max(t => t.Quantity),
+                    at,
+                    batchQty,
                     "TASK:" + batch.Key));
             }
         }
@@ -193,6 +350,64 @@ internal static class SharedSupplyLedger
             .ThenBy(e => SourceOrderNumber(e.SourceId))
             .ThenBy(e => e.SourceId, StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    /// 同一 `(Stage, OP)` 内多笔 Task 的**可用量**：按计划时间区间判断是「合法独立片」还是「重复表示」。
+    ///
+    /// <para>0号位 v2.28 §二 只给了口径（「同 OP 合法独立片可累加，不盲取 max、sum、min」；
+    /// 最小反例「同 OP 合法 4+6 与重复记录」），**没给判据**。本方法取：
+    /// 时间区间**互不重叠** ⇒ 合法独立片，量累加；**重叠** ⇒ 无法断言是两次独立生产，
+    /// 按同一物理片的重复表示处理，簇内取 **max**（100,100 ⇒ 100）。</para>
+    ///
+    /// <para>区间按 `[PlannedStartTime, PlannedEndTime)` 处理：前一片结束 **≤** 后一片开始即视为
+    /// 不重叠（相邻两道不算重复；零时长片同刻开始 ⇒ 视为重叠）。</para>
+    ///
+    /// <para>⚠ 判据只用 Task 自带的计划区间，不引入路由图；「整道必要 OP 缺失」仍看不出来
+    /// （§4.1 同一洞，不在此伪判）。</para>
+    /// </summary>
+    private static decimal SumNonOverlappingPieces(IEnumerable<FinalTaskDraft> pieces)
+    {
+        var ordered = pieces
+            .Where(p => p is not null)
+            .OrderBy(p => p.PlannedStartTime)
+            .ThenBy(p => p.PlannedEndTime)
+            .ThenBy(p => p.Quantity)
+            .ToList();
+
+        if (ordered.Count == 0) return 0m;
+
+        decimal total = 0m;
+        DateTime spanStart = ordered[0].PlannedStartTime;
+        DateTime spanEnd = ordered[0].PlannedEndTime;
+        decimal spanMax = ordered[0].Quantity;
+
+        for (var i = 1; i < ordered.Count; i++)
+        {
+            var piece = ordered[i];
+
+            // 2026-12-09 修正（独立审查 MEDIUM）：**零时长片必须按「同刻重复」处理**。
+            //   [T1,T1) 与 [T1,T1) 若只按 `Start >= spanEnd` 判会各自成簇 ⇒ 100+100=200，
+            //   正是本方法要防的「重复表示被累加」；本方法 XML 注释也写的是
+            //   「零时长片同刻开始 ⇒ 视为重叠」，此前实现与注释不符。
+            var zeroSpanOverlap = spanStart == spanEnd && piece.PlannedStartTime == spanEnd;
+
+            if (piece.PlannedStartTime >= spanEnd && !zeroSpanOverlap)
+            {
+                // 与前一个簇不重叠 ⇒ 合法独立片：结算上一簇，另起一簇。
+                total += spanMax;
+                spanStart = piece.PlannedStartTime;
+                spanEnd = piece.PlannedEndTime;
+                spanMax = piece.Quantity;
+                continue;
+            }
+
+            // 与当前簇重叠 ⇒ 同一物理片的重复表示：取 max，不累加。
+            if (piece.PlannedEndTime > spanEnd) spanEnd = piece.PlannedEndTime;
+            if (piece.Quantity > spanMax) spanMax = piece.Quantity;
+        }
+
+        return total + spanMax;
     }
 
     /// <summary>来源标识序号部分：`LINEAGE:{seq}` 取数值；其它来源按字典序排在后面。</summary>
@@ -214,7 +429,9 @@ internal static class SharedSupplyLedger
     internal static List<SupplyEvent> BuildTimelineForDemand(
         DomainSolveRequest request,
         IEnumerable<FinalTaskDraft>? scheduledTasks,
-        string childDemandKey)
+        string childDemandKey,
+        // 0号位 v2.28 §一（甲）：传了 constraints 才启用「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」。
+        ConstraintContext? constraints = null)
     {
         var lpd = request.LogicalProductionDemands
             .FirstOrDefault(d => string.Equals(d.LogicalDemandKey, childDemandKey, StringComparison.Ordinal));
@@ -222,11 +439,33 @@ internal static class SharedSupplyLedger
         var nonTask = new List<(decimal Quantity, DateTime? AvailableAt, string? SupplyType, string SourceId)>();
         if (lpd is not null && !string.IsNullOrEmpty(lpd.DemandKey))
         {
+            var lineageRows = new List<AllocationLineage>();
             foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
             {
                 if (row is null) continue;
                 if (!string.Equals(row.DemandKey, lpd.DemandKey, StringComparison.Ordinal)) continue;
-                nonTask.Add((row.Quantity, row.AvailableTime, row.SupplyType, "LINEAGE:" + row.AllocationSequence));
+                lineageRows.Add(row);
+            }
+
+            // 0号位 v2.24 §2.3（2026-12-08）：同 `AllocationSequence` 多行**不得坍缩**成同一个来源键。
+            //   旧写法一律 `LINEAGE:{seq}` ⇒ 两行同 seq 在四账里是同一来源、同一事件，
+            //   「谁占的、什么时候到」全部混淆（余额扣减对重复事件无身份）。
+            //   规则：**仅当该 seq 出现多行**时加 `#{序号}` 后缀；唯一 seq 保持原键 ⇒ 绝大多数需求零回归。
+            var lineageRowCounts = new Dictionary<long, int>();
+            foreach (var row in lineageRows)
+            {
+                lineageRowCounts[row.AllocationSequence] = lineageRowCounts.GetValueOrDefault(row.AllocationSequence) + 1;
+            }
+
+            var lineageOrdinals = new Dictionary<long, int>();
+            foreach (var row in lineageRows)
+            {
+                var lineageOrdinal = lineageOrdinals.GetValueOrDefault(row.AllocationSequence);
+                lineageOrdinals[row.AllocationSequence] = lineageOrdinal + 1;
+                var lineageSourceId = lineageRowCounts[row.AllocationSequence] > 1
+                    ? $"LINEAGE:{row.AllocationSequence}#{lineageOrdinal}"
+                    : $"LINEAGE:{row.AllocationSequence}";
+                nonTask.Add((row.Quantity, row.AvailableTime, row.SupplyType, lineageSourceId));
             }
         }
 
@@ -234,7 +473,8 @@ internal static class SharedSupplyLedger
             .Where(t => t is not null && string.Equals(t.SourceDraftId, childDemandKey, StringComparison.Ordinal))
             .ToList();
 
-        return BuildTimeline(nonTask, tasks, request.PlanningStart, lpd?.RequiredStageCode);
+        return BuildTimeline(nonTask, tasks, request.PlanningStart, lpd?.RequiredStageCode,
+            request, lpd, constraints);
     }
 
     /// <summary>
@@ -420,13 +660,60 @@ internal static class SharedSupplyLedger
                 : committedBySource
                     .Where(kv => string.Equals(kv.Key.ChildKey, edge.ChildKey, StringComparison.Ordinal))
                     .Sum(kv => kv.Value);
-            // 0号位 v2.23 §2.2：**必须是相等**，不是 `>=`。
-            //   过量/负数/孤立来源同样说明账本错位；只要对不上就退回前缀口径，绝不用错位的账算早。
-            var usePerSource = committedBySource is not null
-                               && (totalCommitted <= 0m
-                                   || Math.Abs(sourceCommittedTotal - totalCommitted) <= 0.0001m);
+            // 0号位 v2.24 §2.1-3（2026-12-08）：**账本矛盾不得由 FIFO 兜底**。
+            //   旧写法 `totalCommitted <= 0m || |source − total| <= tol` 有两个口子：
+            //     ① 总量为 0、来源账却有正量 ⇒ 照样进逐来源分支（等于承认一份不存在的消费）；
+            //     ② 对不上就退回前缀口径继续分配 —— 用错位的账算出「可执行」的预留，
+            //        提交时必然与四账分叉。0号位 判：不能安全证明即**不得继续**。
+            //   现口径：
+            //     · 未提供逐来源账（旧调用/兼容分支）⇒ 仍走前缀口径；
+            //     · 提供了但对不上 ⇒ **明确失败**（不分配、不出预留），由调用方走局部未闭合。
+            var usePerSource = committedBySource is not null;
+            if (usePerSource && Math.Abs(sourceCommittedTotal - totalCommitted) > 0.0001m)
+            {
+                failing.Add($"{edge.ChildKey}:K06_RESERVATION_DETAIL_MISMATCH("
+                            + $"sourceCommitted={sourceCommittedTotal},total={totalCommitted})");
+                continue;
+            }
             if (usePerSource)
             {
+                // ── 0号位 v2.24 §2.1-3（2026-12-08）：非负 / 来源存在 / 容量必须一起核 ──
+                //   只核「合计相等」不够：负值、已失效来源、超容量都能让合计碰巧对上。
+                //   与 P5 `TryComputeReadyTimesBySource` 同一组判据，两阶段口径从此一致。
+                var capacityBySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                foreach (var supply in timeline)
+                {
+                    capacityBySource[supply.SourceId] = capacityBySource.GetValueOrDefault(supply.SourceId) + supply.Qty;
+                }
+
+                string? ledgerDefect = null;
+                foreach (var kv in committedBySource)
+                {
+                    if (!string.Equals(kv.Key.ChildKey, edge.ChildKey, StringComparison.Ordinal)) continue;
+                    if (kv.Value < -0.0001m)
+                    {
+                        ledgerDefect = $"{edge.ChildKey}:K06_RESERVATION_DETAIL_MISMATCH(negative-source={kv.Key.SourceId},qty={kv.Value})";
+                        break;
+                    }
+                    if (kv.Value == 0m) continue;
+                    if (!capacityBySource.TryGetValue(kv.Key.SourceId, out var capacity))
+                    {
+                        ledgerDefect = $"{edge.ChildKey}:K06_RESERVATION_DETAIL_MISMATCH(source-not-live={kv.Key.SourceId})";
+                        break;
+                    }
+                    if (kv.Value > capacity + 0.0001m)
+                    {
+                        ledgerDefect = $"{edge.ChildKey}:K06_RESERVATION_DETAIL_MISMATCH(source-over-capacity={kv.Key.SourceId}:{kv.Value}/{capacity})";
+                        break;
+                    }
+                }
+
+                if (ledgerDefect is not null)
+                {
+                    failing.Add(ledgerDefect);
+                    continue;
+                }
+
                 // 0号位 v2.22 §2.1：已提交量不一定是**连续前缀**（释放会形成来源空洞）。
                 //   逐来源扣掉真实已提交 + 本调用候选预留后，再求最早累计足量；
                 //   `prefix`（总量 skip）只用于守恒闸与诊断，不再作为可用量位置。
@@ -727,6 +1014,16 @@ internal static class SharedSupplyLedger
         return available;
     }
 
+    /// <summary>
+    /// 一条边「本次要判的量」——P5 齐套判定与失败诊断**必须用同一份公式**，
+    /// 否则报文里写的 required 与实际判定用的不是一个数（那正是 999726 报文误导的同类问题）。
+    ///
+    /// <para>语义（沿用 0号位 v2.23 §2.2）：父件本次只合法承接了部分量时，只要求这部分齐套；
+    /// 但**已提交量为 0 时退回整条边必要量**（无预留可依据，只能按全量保守判）。</para>
+    /// </summary>
+    internal static decimal RequiredQtyForEdge(decimal edgeCommitted, decimal edgeRequiredQty)
+        => edgeCommitted > 0m && edgeCommitted < edgeRequiredQty ? edgeCommitted : edgeRequiredQty;
+
     /// <summary>在可用供给序列上求「累计首次 ≥ <paramref name="required"/>」的时点；凑不够返回 <c>null</c>。</summary>
     internal static DateTime? EarliestReach(IReadOnlyList<SupplyEvent> available, decimal required)
     {
@@ -825,7 +1122,10 @@ internal static class SharedSupplyLedger
             }
 
             var liveSources = new HashSet<string>(
-                BuildTimelineForDemand(request, currentTasks, child).Select(e => e.SourceId),
+                // 2026-12-09（独立审查 LOW）：与判定路径同源 —— 不传 constraints 会少掉
+                //   「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」那批 TASK 事件，
+                //   使本父足迹引用的 `TASK:<fallback batch>` 被判 SOURCE_NOT_LIVE 而拒绝释放。
+                BuildTimelineForDemand(request, currentTasks, child, constraints).Select(e => e.SourceId),
                 StringComparer.Ordinal);
 
             foreach (var row in footprint)

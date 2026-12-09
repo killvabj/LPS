@@ -70,12 +70,47 @@ public sealed class K06MultiSliceUnitCostTests
         Assert.Equal(D0.AddMinutes(30), timeline[0].At);
         Assert.Equal(D0.AddMinutes(60), timeline[1].At);
 
-        // 逐来源：两笔都被记到同一个 `LINEAGE:7` 键（当前实现没有 Slice 身份）——如实登记。
+        // ── 0号位 v2.24 §2.3（2026-12-08 已修）：同 Seq 多行**不再坍缩**成同一个来源键 ──
+        //   旧行为：两笔都记 `LINEAGE:7`，四账里是同一来源、同一事件 ⇒ 谁占的、什么时候到全混。
+        //   现行为：同 seq 出现多行时加 `#{序号}` 后缀；唯一 seq 仍保持 `LINEAGE:{seq}`（零回归）。
         var allocated = SharedSupplyLedger.AllocateRange(timeline, skipQty: 0m, takeQty: 20m);
         Assert.Equal(20m, allocated.Sum(a => a.Qty));
-        Assert.Single(allocated.Select(a => a.SourceId).Distinct());
-        Assert.Equal("LINEAGE:7", allocated[0].SourceId);
-        // ⇒ 第一断点：同 Seq 多行若代表不同真实切片，需要 Slice 身份进入来源键；待 2号位 确认语义。
+        Assert.Equal(2, allocated.Select(a => a.SourceId).Distinct().Count());
+        Assert.Equal("LINEAGE:7#0", allocated[0].SourceId);
+        Assert.Equal("LINEAGE:7#1", allocated[1].SourceId);
+    }
+
+    /// <summary>
+    /// 唯一 seq 的情形保持原键 `LINEAGE:{seq}` —— 这条是「零回归」的护栏：
+    /// 现网绝大多数需求每 seq 只有一行，它们的四账键**一个字都不能变**。
+    /// </summary>
+    [Fact]
+    public void 唯一AllocationSequence_来源键保持原样()
+    {
+        var request = new DomainSolveRequest
+        {
+            PlanVersionId = 1,
+            DomainKey = "DOMAIN",
+            PlanningStart = D0,
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                Demand("C", ChildMaterial, allocSeq: 1, qty: 20m, seq: 1)
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new()
+                {
+                    AllocationSequence = 7, DemandKey = "C", MaterialId = ChildMaterial,
+                    SupplyType = "INVENTORY", SupplyKey = "SLICE-A", Quantity = 20m,
+                    AvailableTime = D0.AddMinutes(30)
+                }
+            }
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, null, "C");
+
+        var only = Assert.Single(timeline);
+        Assert.Equal("LINEAGE:7", only.SourceId);
     }
 
     // ── ② 非 1:1 单耗：子件 100 件、父边只需 20 ──

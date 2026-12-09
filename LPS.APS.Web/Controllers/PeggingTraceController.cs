@@ -66,6 +66,7 @@ public class PeggingTraceController : ControllerBase
         [FromQuery] long? rootOrderId = null,
         [FromQuery] int skip = 0,
         [FromQuery] int take = 100,
+        [FromQuery] string? lateState = null,   // P08-Q1（12-09）：晚到三态逗号多值（列表支持 LATE/ON_TIME；UNDETERMINED 仅 /count）
         CancellationToken cancellationToken = default)
     {
         try
@@ -84,7 +85,7 @@ public class PeggingTraceController : ControllerBase
                 supplyDocumentType: supplyDocumentType,
                 supplyWarehouseCode: supplyWarehouseCode, supplySourceKey: supplySourceKey, rootOrderIds: rootOrderIds,
                 skip: skip, take: take, ct: cancellationToken,
-                allowedFactories: allowedFactories);
+                allowedFactories: allowedFactories, lateState: lateState);
 
             return ApiResponse<List<PeggingTraceDto>>.Success(result);
         }
@@ -118,6 +119,7 @@ public class PeggingTraceController : ControllerBase
         [FromQuery] string? supplySourceKey = null,       // P07-R13
         [FromQuery] string? rootOrderIds = null,   // P07 v1.5 Q6：根订单 Id 逗号列表（批量需求口径）
         [FromQuery] long? rootOrderId = null,
+        [FromQuery] string? lateState = null,   // P08-Q1：晚到三态逗号多值（count **三态全支持**）
         CancellationToken cancellationToken = default)
     {
         try
@@ -131,7 +133,7 @@ public class PeggingTraceController : ControllerBase
                 demandFactoryCode: demandFactoryCode, supplyFactoryCode: supplyFactoryCode,
                 supplyDocumentType: supplyDocumentType,
                 supplyWarehouseCode: supplyWarehouseCode, supplySourceKey: supplySourceKey, rootOrderIds: rootOrderIds,
-                ct: cancellationToken, allowedFactories: allowedFactories);
+                ct: cancellationToken, allowedFactories: allowedFactories, lateState: lateState);
 
             return ApiResponse<PeggingTraceCountDto>.Success(new PeggingTraceCountDto { Total = total });
         }

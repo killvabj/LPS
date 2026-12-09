@@ -26,7 +26,8 @@ public static class A34BindingRefMapper
     public const string BasisA34NoRow = "A34_NO_ROW";                // 该 DemandKey 无 A34 行（纯供给/无计时）
     public const string BasisInvalidJson = "INVALID_JSON";           // EvidenceJson 非法 JSON
 
-    /// <summary>BindingRefs 元素（只取读侧需要的列；字段名与 2号位 r14755 投影逐字对齐）。</summary>
+    /// <summary>BindingRefs 元素（只取读侧需要的列；字段名与 2号位 r14755 投影逐字对齐；
+    /// <c>NeedBy</c> 为 12-09 P08-Q1 追加——逐笔晚到三态的需用日来源）。</summary>
     public sealed record BindingRef(
         string? BindingKey,
         string? ParentMaterialCode,
@@ -34,7 +35,8 @@ public static class A34BindingRefMapper
         string? ConsumerLpd,
         decimal? Qty,
         string? QtySource,
-        string? Status);
+        string? Status,
+        string? NeedBy = null);   // 12-09 P08-Q1 追加（带默认值——既有 7 参构造点不受影响）
 
     /// <summary>父边回填结果：数量、消费实例键、取数状态。<c>Basis≠EDGE_REQUIRED</c> ⇒ 页面按"未提供"。</summary>
     public sealed record ParentEdge(decimal? Qty, string? ConsumerLpd, string Basis);
@@ -66,7 +68,8 @@ public static class A34BindingRefMapper
                     GetString(el, "ConsumerLogicalDemandKey"),
                     GetDecimal(el, "Qty"),
                     GetString(el, "QtySource"),
-                    GetString(el, "Status")));
+                    GetString(el, "Status"),
+                    GetString(el, "NeedBy")));
             }
             return (list, false);
         }

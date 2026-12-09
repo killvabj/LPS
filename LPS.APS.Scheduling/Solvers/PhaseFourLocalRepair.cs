@@ -183,6 +183,8 @@ internal class PhaseFourLocalRepair
         // R08 §二.3：插入后邻接校验用的「后继 Task」索引（懒建，代价只在首次查询）。
         //   本路径会**原地替换** `scheduleResult.ScheduledTasks` 里的 Task ⇒ 排序键可能失效，替换处须 `Invalidate()`。
         var successorLookup = new SuccessorLookup(scheduleResult.ScheduledTasks);
+        // 0号位 v1.47 §4.1：按需求×批的 Task 索引，跨需求复用（原每需求一次全域扫描）。
+        var demandBatchIndex = new DemandBatchIndex(scheduleResult.ScheduledTasks);
         // 2026-12-04（K06-3）：真实份额索引（TaskId → ATS），供必要数量阈值下界使用；缺失即回落并留痕。
         var k06SharesByTask = BuildK06ShareIndex(scheduleResult, request);
         var k06FloorFallbackReported = new HashSet<string>(StringComparer.Ordinal);
@@ -544,6 +546,9 @@ internal class PhaseFourLocalRepair
                         scheduleResult.ScheduledTasks[taskIndex] = updatedTask;
                         // R08 §二.3：Task 被原地替换 ⇒ 后继索引的排序键（PlannedStartTime − SetupTime）可能变了
                         successorLookup.Invalidate();
+                        // 同一 Task 被替换 ⇒ 其 (SourceDraftId, ExecutionBatchDraftKey, 量/时间) 可能变，
+                        //   按需求×批的索引必须同步失效，否则后续需求会拿到过期的批次归属。
+                        demandBatchIndex.Invalidate();
                     }
 
                     // 5. 更新resourceOccupancy（P0-02：占用窗口含Setup；found.Slot 即 [newStart-Setup, newEnd]）
@@ -973,7 +978,7 @@ internal class PhaseFourLocalRepair
             // P0-03：**逐批**修复 —— 局部修复的基本单位 = **执行批**（0号位 (7).md §六），
             //   每批带本批键 + 本批数量；不得用整份需求数量重建，不得把 Batch-002 写回 Batch-001 的键。
             //   P0-03 整改：单元 = **未落定执行批**（已成功批不展开）。
-            var repairUnits = ExpandRepairUnits(demand, scheduleResult, constraints);
+            var repairUnits = ExpandRepairUnits(demand, scheduleResult, constraints, demandBatchIndex);
             var repairedBatchCount = 0;
 
             // R11：`MaxRepairAttempts` 诊断阈值（超阈值只留痕，不砍尝试 —— 理由见方法注释）。
@@ -1202,6 +1207,8 @@ internal class PhaseFourLocalRepair
 
         // R08 §二.3：插入后邻接校验用的「后继 Task」索引（懒建；本路径不替换已排 Task ⇒ 不会失效）。
         var successorLookup = new SuccessorLookup(scheduleResult.ScheduledTasks);
+        // 0号位 v1.47 §4.1：按需求×批的 Task 索引，跨需求复用（原每需求一次全域扫描）。
+        var demandBatchIndex = new DemandBatchIndex(scheduleResult.ScheduledTasks);
         // 2026-12-04（v2.14 门禁 (2)）：提交前校验用的不可移动集合（与传播路径同源）。
         var immovableTasks = IdentifyImmovableTasks(request, scheduleResult.ScheduledTasks);
         // 2026-12-04（K06-3）：真实份额索引 + 回落留痕去重（与传播路径同口径）。
@@ -1299,7 +1306,7 @@ internal class PhaseFourLocalRepair
 
             // P0-03：**逐批**修复（同上方 Base 路径；基本单位 = 执行批）。
             //   P0-03 整改：单元 = **未落定执行批**（已成功批不展开）。
-            var repairUnits = ExpandRepairUnits(demand, scheduleResult, constraints);
+            var repairUnits = ExpandRepairUnits(demand, scheduleResult, constraints, demandBatchIndex);
             var repairedBatchCount = 0;
 
             // R11：`MaxRepairAttempts` 诊断阈值（超阈值只留痕，不砍尝试 —— 理由见方法注释）。
@@ -1899,8 +1906,12 @@ internal class PhaseFourLocalRepair
     internal static IReadOnlyList<(string BatchKey, LogicalProductionDemand Demand)> ExpandRepairUnitsForTest(
         LogicalProductionDemand demand,
         InitialScheduleResult scheduleResult,
-        ConstraintContext constraints)
-        => ExpandRepairUnits(demand, scheduleResult, constraints);
+        ConstraintContext constraints,
+        // 0号位 v1.47 §4.1：true = 走生产用的「按需求×批复用索引」路径；
+        //   false（默认）= 旧「本需求原地扫全域」路径。两者结果必须逐字一致。
+        bool useSharedIndex = false)
+        => ExpandRepairUnits(demand, scheduleResult, constraints,
+            useSharedIndex ? new DemandBatchIndex(scheduleResult.ScheduledTasks) : null);
 
     /// <summary>
     /// 0号位 v2.23 §3.3：某执行批的**真实剩余量**与「是否已完整落定」。
@@ -1929,34 +1940,41 @@ internal class PhaseFourLocalRepair
             landed = decimal.MaxValue;
             foreach (var (stage, op) in requiredOps)
             {
-                var maxForOp = 0m;
+                // ── 0号位 v2.24 §4.1（2026-12-08）：同 OP 的**合法分片必须相加**，不能取最大 ──
+                //   反例：一个合法执行批 10，同 OP 分两资源/跨窗落成 4+6。
+                //   旧实现 `max = 6` ⇒ 判「已完成 6、还剩 4」⇒ 重复修 4 件（虚增）。
+                //   封顶到本批计划量：同 OP 若出现**重复登记**（非分片），也不会把已完成算超。
+                var landedForOp = 0m;
                 foreach (var t in batchTasks)
                 {
                     if (t is null) continue;
                     if (!string.Equals(t.OperationCode, op, StringComparison.Ordinal)) continue;
                     if (stage is not null && !string.Equals(t.StageCode, stage, StringComparison.Ordinal)) continue;
-                    if (t.Quantity > maxForOp) maxForOp = t.Quantity;
+                    landedForOp += t.Quantity;
                 }
-                if (maxForOp < landed) landed = maxForOp;
+                if (landedForOp > plannedQty) landedForOp = plannedQty;
+                if (landedForOp < landed) landed = landedForOp;
             }
             if (landed == decimal.MaxValue) landed = 0m;
         }
         else
         {
-            var maxByOp = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            // 回落分支同一口径：同 (Stage, OP) 的合法分片相加，封顶到本批计划量；
+            //   不同 OP 之间取**瓶颈**（最小），因为一个批要算完成必须每道必要工序都做完。
+            var landedByOp = new Dictionary<string, decimal>(StringComparer.Ordinal);
             foreach (var t in batchTasks)
             {
                 if (t is null) continue;
                 var key = (t.StageCode ?? string.Empty) + "|" + (t.OperationCode ?? string.Empty);
-                var current = maxByOp.TryGetValue(key, out var v) ? v : 0m;
-                if (t.Quantity > current) maxByOp[key] = t.Quantity;
-                else if (!maxByOp.ContainsKey(key)) maxByOp[key] = current;
+                landedByOp[key] = landedByOp.GetValueOrDefault(key) + t.Quantity;
             }
+
             landed = 0m;
             var first = true;
-            foreach (var v in maxByOp.Values)
+            foreach (var kv in landedByOp)
             {
-                if (first || v < landed) landed = v;
+                var capped = kv.Value > plannedQty ? plannedQty : kv.Value;
+                if (first || capped < landed) landed = capped;
                 first = false;
             }
         }
@@ -2010,17 +2028,19 @@ internal class PhaseFourLocalRepair
         return result;
     }
 
-    private static IReadOnlyList<(string BatchKey, LogicalProductionDemand Demand)> ExpandRepairUnits(
-        LogicalProductionDemand demand,
-        InitialScheduleResult scheduleResult,
-        ConstraintContext constraints)
+    /// <summary>
+    /// 旧路径：为本需求原地扫一遍全域 Task 建索引（`DemandBatchIndex` 不可用时的回落）。
+    /// 与 `DemandBatchIndex.ForDemand` 语义逐字一致，改任何一边都要同步另一边。
+    /// </summary>
+    private static Dictionary<string, List<FinalTaskDraft>> BuildDemandBatchIndexLocal(
+        List<FinalTaskDraft> scheduledTasks,
+        string? demandKey)
     {
-        // 0号位 v2.23 §3.3：**按需求局部索引**本需求的 Task，不做全域 `ScheduledTasks` 扫描。
         var tasksByBatch = new Dictionary<string, List<FinalTaskDraft>>(StringComparer.Ordinal);
-        foreach (var t in scheduleResult.ScheduledTasks)
+        foreach (var t in scheduledTasks)
         {
             if (t is null) continue;
-            if (!string.Equals(t.SourceDraftId, demand.LogicalDemandKey, StringComparison.Ordinal)) continue;
+            if (!string.Equals(t.SourceDraftId, demandKey, StringComparison.Ordinal)) continue;
             if (string.IsNullOrEmpty(t.ExecutionBatchDraftKey)) continue;
             if (!tasksByBatch.TryGetValue(t.ExecutionBatchDraftKey!, out var list))
             {
@@ -2028,6 +2048,22 @@ internal class PhaseFourLocalRepair
             }
             list.Add(t);
         }
+        return tasksByBatch;
+    }
+
+    private static IReadOnlyList<(string BatchKey, LogicalProductionDemand Demand)> ExpandRepairUnits(
+        LogicalProductionDemand demand,
+        InitialScheduleResult scheduleResult,
+        ConstraintContext constraints,
+        // 0号位 v1.47 §4.1：**按 Run/阶段维护真实批索引复用** —— 传了就复用，不传仍走
+        //   「本需求原地扫一遍」的旧路径（行为逐字一致，供 ForTest 与未接线调用方使用）。
+        DemandBatchIndex? batchIndex = null)
+    {
+        // 0号位 v2.23 §3.3：**按需求局部索引**本需求的 Task，不做全域 `ScheduledTasks` 扫描。
+        //   2026-12-09（v1.47 §4.1）：改由 `DemandBatchIndex` 跨需求复用，避免每需求一次全域扫描。
+        var tasksByBatch = batchIndex is not null
+            ? batchIndex.ForDemand(demand.LogicalDemandKey)
+            : BuildDemandBatchIndexLocal(scheduleResult.ScheduledTasks, demand.LogicalDemandKey);
 
         // P0-03：优先按「未落定执行批」展开 —— 已成功批**不在此表**，因此不会被重复修复。
         var unsettled = scheduleResult.FailedExecutionBatches
@@ -3054,7 +3090,8 @@ internal class PhaseFourLocalRepair
 
         if (!SharedSupplyLedger.TryComputeEdgeFloors(
                 edges,
-                child => SharedSupplyLedger.BuildTimelineForDemand(request, combinedTasks, child),
+                // 0号位 v2.28 §一（甲）：P4 与 P2/P5 同一判据（必要 Stage 无工序 ⇒ 前段产出 + 适用 LT）。
+                child => SharedSupplyLedger.BuildTimelineForDemand(request, combinedTasks, child, constraints),
                 constraints.SharedSupplyConsumedQty,
                 out var quantityFloor,
                 out var localReservations,
@@ -3064,7 +3101,7 @@ internal class PhaseFourLocalRepair
                 ownCommittedByChild: ownCommittedByChild,
                 requestedQtyByChild: requestedQtyByChild,
                 supplyFactKindForChild: child => SharedSupplyLedger.ClassifySupplyFacts(
-                    request, combinedTasks, child),
+                    request, combinedTasks, child, constraints),
                 committedBySource: constraints.SharedSupplyConsumedBySource))
         {
             // 数量/供给不足 ⇒ 局部未闭合，不得回落全量完工把父件修下去。
@@ -3116,6 +3153,21 @@ internal class PhaseFourLocalRepair
     /// 按实际供给来源逐条归属（`LINEAGE:{seq}` / `TASK:{批键}`），只提交本单元实际需要的量，
     /// 不再在需求级把「全边剩余量」一次性计入（否则部分落定会虚占整边份额）。
     /// </summary>
+    /// <summary>
+    /// 测试钩子：与生产**同一份实现**（不另写公式），用于钉住
+    /// 「明细缺失 / 合计不符 ⇒ 四账一笔都不写」这条 0号位 v2.24 §2.1-2 的硬要求。
+    /// </summary>
+    internal static void CommitSharedSupplyReservationsForTest(
+        DomainSolveRequest request,
+        InitialScheduleResult scheduleResult,
+        List<FinalTaskDraft> repairedSoFar,
+        ConstraintContext constraints,
+        string demandKey,
+        IReadOnlyDictionary<string, decimal> reservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails = null)
+        => CommitSharedSupplyReservations(
+            request, scheduleResult, repairedSoFar, constraints, demandKey, reservations, reservationDetails);
+
     private static void CommitSharedSupplyReservations(
         DomainSolveRequest request,
         InitialScheduleResult scheduleResult,
@@ -3146,52 +3198,47 @@ internal class PhaseFourLocalRepair
                 if (slices.Count == 0) slices = null;
             }
 
-            decimal committed;
-            if (slices is not null)
+            // ── 0号位 v2.24 §2.1-2（2026-12-08）：明细缺失 / 合计不符 ⇒ **拒绝提交** ──
+            //   旧实现两处都「留痕后继续」：缺明细按 FIFO 重推来源并把总量记成 reservation.Value；
+            //   合计不符只提交明细部分。两者都等于**默认接受一份不同源的账**，
+            //   下游 P5 再用它算齐套时点，分叉无法察觉。
+            if (slices is null)
             {
-                var sliceSum = slices.Sum(s => s.Qty);
-                if (Math.Abs(sliceSum - reservation.Value) > 0.0001m)
+                constraints.TraceNotes.Add(new SolveTraceNote
                 {
-                    // 明细与汇总对不上 ⇒ 账本错位。既不 `max(0)` 吞差，也不按 FIFO 猜：
-                    //   只提交明细本身（它才是检查时选中的那份），并留痕等待定位。
-                    constraints.TraceNotes.Add(new SolveTraceNote
-                    {
-                        Key = demandKey,
-                        ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
-                        Level = "Warning",
-                        Message = $"预留明细合计 {sliceSum} ≠ 汇总预留 {reservation.Value}（子件 {reservation.Key}）；只提交明细部分。"
-                    });
-                }
-
-                committed = sliceSum;
-                foreach (var (sourceId, qty) in slices)
-                {
-                    var sourceKey = (reservation.Key, sourceId);
-                    constraints.SharedSupplyConsumedBySource[sourceKey] =
-                        constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + qty;
-                    // v2.22 §2.1：逐父 + 逐来源账，与上一条同点写入（P5 用它区分「谁占着哪一笔来源」）。
-                    var parentSourceKey = (demandKey, reservation.Key, sourceId);
-                    constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
-                        constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + qty;
-                }
+                    Key = demandKey,
+                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                    Level = "Warning",
+                    Message = $"共享供给预留缺少逐来源明细（子件 {reservation.Key}，量 {reservation.Value}） ⇒ 本子件不提交预留；"
+                              + "未排量按真实 U 保留。"
+                });
+                continue;
             }
-            else
+
+            var sliceSum = slices.Sum(s => s.Qty);
+            if (Math.Abs(sliceSum - reservation.Value) > 0.0001m)
             {
-                // 拿不到明细（旧调用/明细缺失）⇒ 保持原 FIFO 口径，但这是**兜底**，不是期望路径。
-                var skip = constraints.SharedSupplyConsumedQty.GetValueOrDefault(reservation.Key);
-                var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, combinedTasks, reservation.Key);
-
-                foreach (var allocated in SharedSupplyLedger.AllocateRange(timeline, skip, reservation.Value))
+                constraints.TraceNotes.Add(new SolveTraceNote
                 {
-                    var sourceKey = (reservation.Key, allocated.SourceId);
-                    constraints.SharedSupplyConsumedBySource[sourceKey] =
-                        constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + allocated.Qty;
-                    var parentSourceKey = (demandKey, reservation.Key, allocated.SourceId);
-                    constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
-                        constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + allocated.Qty;
-                }
+                    Key = demandKey,
+                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                    Level = "Warning",
+                    Message = $"预留明细合计 {sliceSum} ≠ 汇总预留 {reservation.Value}（子件 {reservation.Key}） ⇒ 本子件不提交预留；"
+                              + "未排量按真实 U 保留。"
+                });
+                continue;
+            }
 
-                committed = reservation.Value;
+            var committed = sliceSum;
+            foreach (var (sourceId, qty) in slices)
+            {
+                var sourceKey = (reservation.Key, sourceId);
+                constraints.SharedSupplyConsumedBySource[sourceKey] =
+                    constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + qty;
+                // v2.22 §2.1：逐父 + 逐来源账，与上一条同点写入（P5 用它区分「谁占着哪一笔来源」）。
+                var parentSourceKey = (demandKey, reservation.Key, sourceId);
+                constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
+                    constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + qty;
             }
 
             constraints.SharedSupplyConsumedQty[reservation.Key] =
@@ -3321,6 +3368,75 @@ internal class PhaseFourLocalRepair
                     .Select(t => t.PlannedStartTime.AddMinutes(-(double)t.SetupTime))
                     .ToArray();
                 map[group.Key] = (starts, ordered);
+            }
+            return map;
+        }
+    }
+
+    /// <summary>
+    /// 0号位 v1.47 §4.1：**按（需求键 × 执行批键）的 Task 索引**（懒建 + 失效）。
+    ///
+    /// <para>为什么要有它：`ExpandRepairUnits` 原先对**每个需求**都 `foreach` 一遍全域
+    /// `ScheduledTasks` 再按 `SourceDraftId` 过滤 ⇒ O(需求数 × 全域 Task 数)。
+    /// 0号位 逐字：「回执称局部索引，实际 `ExpandRepairUnits` 仍 foreach 全域 `ScheduledTasks`
+    /// 再筛需求；**按 Run/阶段维护真实批索引复用**」。</para>
+    ///
+    /// <para>失效：与 <see cref="SuccessorLookup"/> 同一纪律 —— Task 被原地替换
+    /// （`ScheduledTasks[i] = updatedTask`，见 `:549`）后其时间/量可能变，索引必须置空、
+    /// 下次按需重建。只有真的改过值才会重建，代价可忽略。</para>
+    /// </summary>
+    private sealed class DemandBatchIndex
+    {
+        private static readonly Dictionary<string, List<FinalTaskDraft>> Empty =
+            new(StringComparer.Ordinal);
+
+        private readonly List<FinalTaskDraft> _tasks;
+        private Dictionary<string, Dictionary<string, List<FinalTaskDraft>>>? _index;
+        // 建表时的 Task 数量：数量一变（新增/删除）就重建 —— 兜住「忘了挂 Invalidate」的修改点。
+        private int _builtCount = -1;
+
+        public DemandBatchIndex(List<FinalTaskDraft> tasks) => _tasks = tasks;
+
+        public void Invalidate()
+        {
+            _index = null;
+            _builtCount = -1;
+        }
+
+        /// <summary>该需求的「执行批键 → Task 列表」；无 Task 时返回只读空表（不分配）。</summary>
+        public Dictionary<string, List<FinalTaskDraft>> ForDemand(string? demandKey)
+        {
+            if (_index is null || _builtCount != _tasks.Count)
+            {
+                _index = Build();
+                _builtCount = _tasks.Count;
+            }
+            return demandKey is not null && _index.TryGetValue(demandKey, out var byBatch)
+                ? byBatch
+                : Empty;
+        }
+
+        private Dictionary<string, Dictionary<string, List<FinalTaskDraft>>> Build()
+        {
+            var map = new Dictionary<string, Dictionary<string, List<FinalTaskDraft>>>(StringComparer.Ordinal);
+            foreach (var t in _tasks)
+            {
+                if (t is null) continue;
+                if (string.IsNullOrEmpty(t.SourceDraftId)) continue;
+                if (string.IsNullOrEmpty(t.ExecutionBatchDraftKey)) continue;
+
+                if (!map.TryGetValue(t.SourceDraftId!, out var byBatch))
+                {
+                    map[t.SourceDraftId!] = byBatch =
+                        new Dictionary<string, List<FinalTaskDraft>>(StringComparer.Ordinal);
+                }
+
+                if (!byBatch.TryGetValue(t.ExecutionBatchDraftKey!, out var list))
+                {
+                    byBatch[t.ExecutionBatchDraftKey!] = list = new List<FinalTaskDraft>();
+                }
+
+                list.Add(t);
             }
             return map;
         }

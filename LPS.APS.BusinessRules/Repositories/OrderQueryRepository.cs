@@ -1546,6 +1546,28 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         }
         catch (Exception) { /* 主档查询失败：降级为"无 Id"→MergedDemandKey 全 null，不阻断结构树 */ }
 
+        // ── 2026-12-08（R4，4号位件）：**履约单回溯根**——查询单本身在 PSA 无根单行、但作为 CurrentOrderId
+        //   有唯一根 ⇒ 键订单段/承接侧/A34 段一并切到回溯根（同一物理链：该单产品的父边需求按根单名记账，
+        //   A34.DemandKey 亦挂根下——12-08 实测 Current≠Root 的订单 16,573 张，本 PV 结构性零命中的成因之一）。
+        //   无根单行且多根/无根 ⇒ 保持现单（不择一）。规则单调安全：只影响"现单为根=0 行"的订单。
+        long structureRootId = orderId;
+        try
+        {
+            var asRoot = await _connectionManager.QueryFirstOrDefaultPooledAsync<int>(
+                @"SELECT CASE WHEN EXISTS (SELECT 1 FROM PeggingSupplyAllocation
+                                           WHERE PlanVersionId = @Pv AND RootOrderId = @Or) THEN 1 ELSE 0 END",
+                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 15);
+            if (asRoot == 0)
+            {
+                var rootRows = (await _connectionManager.QueryPooledAsync<long>(
+                    @"SELECT DISTINCT TOP 2 RootOrderId FROM PeggingSupplyAllocation
+                      WHERE PlanVersionId = @Pv AND CurrentOrderId = @Or",
+                    new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+                if (rootRows.Count == 1) structureRootId = rootRows[0];
+            }
+        }
+        catch (Exception) { /* 降级＝保持现单 */ }
+
         // ── 2026-12-07（R1，4号位件）：**承接侧需求厂**加载——合并需求键的厂位以 PSA 为准 ──
         //   裁决 §二 节点键=(RootOrderId, MaterialCode, DemandFactoryCode)；结构边值=账面归属厂（另一事实，
         //   07:872），12-07 实测 6 单 9 行两者不一致（边 BJ／承接 CN·TJ）⇒ 键厂位改用承接侧，
@@ -1571,7 +1593,8 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
                                      AND SupplyWarehouseCode IS NOT NULL AND SupplyWarehouseCode <> '') d
                              GROUP BY MaterialCode) w ON w.MaterialCode = g.MaterialCode
                   OPTION (RECOMPILE)",
-                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
+                // R4（12-08）：承接侧按**回溯根**取（其产品的需求行挂在根单名下）。
+                new { Pv = planVersionId, Or = structureRootId }, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
             foreach (var h in hr)
             {
                 if (string.IsNullOrWhiteSpace(h.MaterialCode)) continue;
@@ -1594,7 +1617,8 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
             var a34Rows = (await _connectionManager.QueryAsync<A34EvidenceRow>(
                 @"SELECT DemandKey, EvidenceJson FROM APS_DemandStageTimingResult
                   WHERE PlanVersionId = @Pv AND OrderId = @Or AND DemandKey IS NOT NULL AND DemandKey <> ''",
-                new { Pv = planVersionId, Or = orderId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
+                // R4（12-08）：A34 行按**回溯根**取（DemandKey 订单段=根单，12-07 记录 §二 已证）。
+                new { Pv = planVersionId, Or = structureRootId }, CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
             a34RefsByDemandKey = new Dictionary<string, List<A34BindingRefMapper.BindingRef>>(StringComparer.Ordinal);
             a34RowsByDemandKey = new Dictionary<string, int>(StringComparer.Ordinal);
             a34InvalidJsonKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -1640,7 +1664,8 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
             if (r.ChildMaterialCode is not null && handoverByMat.TryGetValue(r.ChildMaterialCode, out var h)) { hoFac = h.Fac; hoNf = h.Nf; }
             var fin = hoNf == 0 ? res : BomDemandKeyResolver.ApplyHandoverPriority(res, hoFac, hoNf, factoryIdByCode);
 
-            var mergedKey = BomDemandKeyResolver.BuildMergedDemandKey(orderId, r.ChildMaterialCode, fin.Id);
+            // R4（12-08）：键订单段=回溯根（与 A34/PSA 的记账身份一致；无回溯时=现单，行为不变）。
+            var mergedKey = BomDemandKeyResolver.BuildMergedDemandKey(structureRootId, r.ChildMaterialCode, fin.Id);
             // 层②父边必要量回填（裁决 §七职责②）：A34 行按 DemandKey＝mergedKey 归组 → 父件码+BOMNO 匹配 → 唯一才给；
             // 未回填（查询降级）时 Basis=null，页面按"未提供"——≠0、≠无需求。
             decimal? parentEdgeQty = null;

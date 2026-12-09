@@ -84,6 +84,14 @@ internal static class ProcessEstimateResolver
         /// <summary>存在多组并列身份（不同 Slice/Path/AllocationSequence 或同 Stage 多行）⇒ 不合计。</summary>
         public required bool HasAmbiguousIdentity { get; init; }
 
+        /// <summary>
+        /// **0号位 v2.24 §5（2026-12-08）**：本结果只是**部分证据** ——
+        /// 有 Stage 行因缺参/冲突被拒（`Issues` 非空），剩余行合计**不能**代表整条需求时长。
+        /// <para>此时 <see cref="HasDuration"/> 必须为 <c>false</c>（不得声称完整），
+        /// 但 <see cref="Minutes"/> 仍保留已证实部分，供诊断与后续联签使用。</para>
+        /// </summary>
+        public bool IsPartial { get; init; }
+
         /// <summary>真实身份（唯一身份时有效；并列身份时为 null）。</summary>
         public string? RouteCode { get; init; }
         public int? PathId { get; init; }
@@ -166,18 +174,25 @@ internal static class ProcessEstimateResolver
         }
 
         var first = rows[0];
+        // ── 0号位 v2.24 §5（2026-12-08）：**有行被拒 ⇒ 只能算部分证据** ──
+        //   旧行为：只要有合法行且 total>0 就 `HasDuration=true / FINITE_DURATION`，
+        //   于是「同一身份两必要 Stage、一缺参」会把剩下的时长当成**整条需求**的时长。
+        //   现行为：保留 Minutes（已证实部分），但 HasDuration=false、Nature=PARTIAL_EVIDENCE，
+        //   任何消费者都不得据此声称完整时长/日期。
+        var isPartial = rejections.Count > 0;
         return new DemandEstimate
         {
             LogicalDemandKey = logicalDemandKey ?? string.Empty,
-            HasDuration = total > 0m,
+            HasDuration = total > 0m && !isPartial,
             Minutes = total,
             StageCount = rows.Count,
             HasAmbiguousIdentity = false,
+            IsPartial = isPartial,
             RouteCode = first.RouteCode,
             PathId = first.PathId,
             AllocationSequence = first.AllocationSequence,
             SliceKey = first.SliceKey,
-            Nature = total > 0m ? "FINITE_DURATION" : "UNRESOLVED",
+            Nature = isPartial ? "PARTIAL_EVIDENCE" : (total > 0m ? "FINITE_DURATION" : "UNRESOLVED"),
             Issues = issues
         };
     }
