@@ -48,6 +48,26 @@ public sealed class K06DepordLedgerDiagnosticTests
         }
     };
 
+    /// <summary>
+    /// 0号位 v2.29 §2.2：非 fallback 路径要核「必要 Stage 的每道 OP」，必须先有**已选真实链**。
+    /// 夹具补子件路径图（`NC`/7，BJ_MACH/J703，与 Task 一致）；缺图 ⇒ 不产 TASK 事件 ⇒ 报文口径失真。
+    /// </summary>
+    private static void AddChildGraph(ConstraintContext constraints)
+    {
+        var graph = new RoutingGraph();
+        graph.Operations[OperationNodeKey.Of("BJ_MACH", "J703")] = new OperationNode
+        {
+            StageCode = "BJ_MACH",
+            OperationCode = "J703",
+            RouteCode = "NC",
+            PathId = 7
+        };
+
+        var path = RoutePathKey.Of("NC", 7);
+        constraints.RoutingGraphs[1] = new Dictionary<RoutePathKey, RoutingGraph> { [path] = graph };
+        constraints.ChosenBatchRoutePaths["EB|999726_7108|001"] = path;
+    }
+
     private static List<FinalTaskPeggingDraft> Deps() => new()
     {
         new()
@@ -71,7 +91,9 @@ public sealed class K06DepordLedgerDiagnosticTests
         PlanningEnd = new DateTime(2027, 1, 31),
         LogicalProductionDemands = new List<LogicalProductionDemand>
         {
-            new() { LogicalDemandKey = ChildKey, DemandKey = "D7108", RequiredStageCode = "BJ_MACH" },
+            // 0号位 v2.29 §2.2：非 fallback 路径要核「必要 Stage 的每道 OP」⇒ 需可解析的已选真实链
+            //   （见 `AddChildGraph`）；MaterialId 必须与 RoutingGraphs 的键一致。
+            new() { LogicalDemandKey = ChildKey, DemandKey = "D7108", RequiredStageCode = "BJ_MACH", MaterialId = 1 },
             new() { LogicalDemandKey = ParentKey, DemandKey = "D7102" }
         },
         AllocationLineage = new List<AllocationLineage>
@@ -96,6 +118,7 @@ public sealed class K06DepordLedgerDiagnosticTests
     public void 失败串必须带台账明细_事件与份额与required()
     {
         var constraints = new ConstraintContext();
+        AddChildGraph(constraints);   // v2.29 §2.2：必须能解析已选真实链，否则不产 TASK 事件
         constraints.CrossMaterialEdges[(ParentKey, ChildKey)] = new List<ConstraintContext.CrossMaterialEdge>
         {
             new() { ParentKey = ParentKey, ChildKey = ChildKey, RequiredQty = 40m, LagMinutes = 0m }
@@ -120,7 +143,10 @@ public sealed class K06DepordLedgerDiagnosticTests
         Assert.Contains($"|LGR{{parent={ParentKey},child={ChildKey},edges=1", msg!, StringComparison.Ordinal);
         Assert.Contains("req=40", msg!, StringComparison.Ordinal);
         Assert.Contains("committedEdge=20", msg!, StringComparison.Ordinal);
-        Assert.Contains("required=20", msg!, StringComparison.Ordinal);
+        // v2.29 §2.4：拿不到合法已落份额时，必要量 = **整条边 40**；
+        //   台账已提交量 20 不得再把它调小（旧实现正是按 20 判）。
+        Assert.Contains("required=40", msg!, StringComparison.Ordinal);
+        Assert.Contains("reqBasis=EDGE", msg!, StringComparison.Ordinal);
         Assert.Contains("hadPair=1", msg!, StringComparison.Ordinal);
 
         // ② 齐套时点：必须在报文里给出（这正是原来缺的那一句）
@@ -151,6 +177,7 @@ public sealed class K06DepordLedgerDiagnosticTests
     public void 报文必须分开给出池口径与本父足迹()
     {
         var constraints = new ConstraintContext();
+        AddChildGraph(constraints);   // v2.29 §2.2：必须能解析已选真实链，否则不产 TASK 事件
         constraints.CrossMaterialEdges[(ParentKey, ChildKey)] = new List<ConstraintContext.CrossMaterialEdge>
         {
             new() { ParentKey = ParentKey, ChildKey = ChildKey, RequiredQty = 40m, LagMinutes = 0m }
@@ -188,6 +215,7 @@ public sealed class K06DepordLedgerDiagnosticTests
     public void 提交量为0时_required按整条边_报文必须如实写出()
     {
         var constraints = new ConstraintContext();
+        AddChildGraph(constraints);   // v2.29 §2.2：必须能解析已选真实链，否则不产 TASK 事件
         constraints.CrossMaterialEdges[(ParentKey, ChildKey)] = new List<ConstraintContext.CrossMaterialEdge>
         {
             new() { ParentKey = ParentKey, ChildKey = ChildKey, RequiredQty = 40m, LagMinutes = 0m }
@@ -224,14 +252,21 @@ public sealed class K06DepordLedgerDiagnosticTests
         Assert.DoesNotContain("|LGR{", msg!, StringComparison.Ordinal);
     }
 
-    /// <summary>`RequiredQtyForEdge` 三条分支逐条钉死（P5 判定与报文共用这一份公式）。</summary>
+    /// <summary>
+    /// 本边**实际必要量**（0号位 v2.24 §2.2 / v2.29 §2.4）：
+    /// 有 landed ⇒ 按它（边需求封顶）；**没有 landed ⇒ 整条边**。
+    ///
+    /// <para>⚠ 旧式 `edgeCommitted>0 &amp;&amp; edgeCommitted&lt;RequiredQty ? edgeCommitted : RequiredQty`
+    /// 在「账上记 20、实落 50」时只按 20 判 —— 正是 v2.29 §2.4 点名要核的「未取得 landed 的回退」。
+    /// 台账已提交量**不得**再调小 required。</para>
+    /// </summary>
     [Theory]
-    [InlineData(0, 40, 40)]     // 没提交 ⇒ 退回整条边
-    [InlineData(20, 40, 20)]    // 部分提交 ⇒ 只按这部分判
-    [InlineData(40, 40, 40)]    // 全额提交 ⇒ 整条边
-    [InlineData(60, 40, 40)]    // 超额提交 ⇒ 整条边
-    public void RequiredQtyForEdge_三分支(decimal committed, decimal edgeRequired, decimal expected)
+    [InlineData(40, 0, 40)]     // 无 landed ⇒ 整条边（旧实现会因 committed=20 只按 20 判 → 已纠正）
+    [InlineData(40, 20, 20)]    // 有 landed 20 ⇒ 只按 20 判
+    [InlineData(40, 60, 40)]    // landed 超过整条边 ⇒ 封顶到整条边
+    [InlineData(0, 0, 0)]       // 边需求 0 ⇒ 0
+    public void 实际必要量_有landed按它_否则整条边(decimal edgeRequired, decimal landed, decimal expected)
     {
-        Assert.Equal(expected, SharedSupplyLedger.RequiredQtyForEdge(committed, edgeRequired));
+        Assert.Equal(expected, SharedSupplyLedger.RequiredQtyForEdge(edgeRequired, landed));
     }
 }

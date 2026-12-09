@@ -926,12 +926,12 @@
         <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效时返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetStatus(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.MesDispatchController.GetStatus(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             P11 状态查询列表（**B6，11-17；Q-d 裁读面=5号位**）：`GET /api/mes/status?planVersionId=…`——
             一行=一个 Stage 执行批（TaskNo）。**三层状态分列互不冒充**：
             下发计数（TaskDispatch 原词表）／工单状态（MESWorkOrderSnapshot）／报工数量（OperationProgressSnapshot）。
-            筛选：`from/to`（计划窗，NULL 时刻恒保留=同甘特语义）、`stageCodes`/`departmentCodes`（逗号）、
+            筛选：`from/to`（计划窗；12-09 裁甲=**批入选条件**，计数/起止按整批不随窗截短；NULL 时刻恒保留）、`stageCodes`/`departmentCodes`（逗号）、
             `piNo`、`workOrderNo`、`keyword`（物料码/TaskNo/PI 三路）、`dispatchStatus`（**批内含该态工序行**才命中，HAVING 级）。
             Scope：PV 域＋Factory＋Department 三重 fail-closed；越权=200+`scopeDenied`、PV 缺=`versionExists=false`。
             顶层 `woSnapshotSourceUpdatedAt/opsSnapshotSourceUpdatedAt/dataCutoffTime`=快照同步面（"数据截至"列权威）；
@@ -1096,14 +1096,14 @@
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.GetCurrentUserId">
             <summary>解析当前登录用户 Id（无效返回 0 → 范围解析为拒绝全部，安全默认）</summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.Query(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.String,System.Threading.CancellationToken)">
             <summary>
             查询Pegging分配列表。
             commitmentStatus 支持 'UNKNOWN'（=未标注，匹配 NULL，与汇总同口径）；
             ⚠️ orderNo 依赖 RootOrderNo/CurrentOrderNo——dev 现全 NULL（写入侧归 2号位），实际筛选用 <c>rootOrderId</c>（100% 非空）。
             </summary>
         </member>
-        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Threading.CancellationToken)" -->
+        <!-- Badly formed XML comment ignored for member "M:LPS.APS.Web.Controllers.PeggingTraceController.Count(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.String,System.Threading.CancellationToken)" -->
         <member name="M:LPS.APS.Web.Controllers.PeggingTraceController.QuerySupplies(System.Int32,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Nullable{System.Int64},System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             **P07-R13（11-30/12-01 4号位件）：供给清单服务端归组**。
@@ -1601,7 +1601,7 @@
             前后依赖边、MES 实际执行事实=未提供（挂 Q-a/Q-d，空位显式，不做推断）。
             </summary>
         </member>
-        <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetResourceLoad(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.Threading.CancellationToken)">
+        <member name="M:LPS.APS.Web.Controllers.ScheduleController.GetResourceLoad(System.Int32,System.Nullable{System.DateTime},System.Nullable{System.DateTime},System.Int32[],System.Int32,System.Int32,System.Threading.CancellationToken)">
             <summary>
             P12 资源负荷三率（11-17 矩阵 A6/A7；0号位 Q-b 已裁）：<c>GET /api/schedule/resource-load/{planVersionId}?from=&amp;to=&amp;resourceIds=</c>——
             一行=**设备×业务日**。①日历负荷率=当日已排 Task 小时÷三级继承解析可用小时×100；②固定 16h 负荷率=当日已排÷16×100

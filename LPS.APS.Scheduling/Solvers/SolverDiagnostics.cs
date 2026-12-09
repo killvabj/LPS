@@ -819,7 +819,7 @@ public static class SolverDiagnostics
         /// <para>已被 <c>LPS.APS.Tests/Unit/SolverDiagnosticsSlotTests.cs</c> 钉死：
         /// 反射取最大槽号 + 1 必须等于本值，否则单测红。</para>
         /// </summary>
-        public const int HotspotCount = 85;
+        public const int HotspotCount = 87;
 
         // 2026-10-27 四十二刀：**并发安全**（候选并行前置条件）。
         //   原来用 `+=` / `++`，多线程同时写会丢更新 —— 而这两个数组正是判断「改快了没有」的唯一依据，
@@ -1341,6 +1341,26 @@ public static class SolverDiagnostics
         ///   若这两个字典承载的是**跨需求全量**选路登记，则每需求一次遍历 = O(全局大小) ⇒ O(n²)。
         /// </summary>
         public const int LandingRouteRefill = 84;
+
+        /// <summary>
+        /// 2026-12-09（G5，0号位 v2.30 §G5）：正排单工序的**资格解析 + 软偏好排序**
+        /// （`GetEligibleResources` + `OrderResourcesByPreference`）。
+        ///
+        /// <para><b>为什么单独埋点</b>：10k 档 `ScheduleDemandOps` 占 ΣPhase 30.6%，是全仓最大子项；
+        /// 但其内部已被 `FwdSetup`/`FindForwardSlot`/`OccInsert` 等切分，**资格解析这一段没有名字**。
+        /// 该段在工作集上是**逐工序 × 逐候选试排**重复的（同一物料/工序的资格集合不随试排变化），
+        /// 若占比较高，就是「可缓存的不变量被反复重算」——这是改法的方向判据。</para>
+        /// <para>纯观测：未开计数作用域时 `HotspotStart` 返回 0，`HotspotEnd` 直接返回 ⇒ 零行为变化。</para>
+        /// </summary>
+        public const int EligibleResolve = 85;
+
+        /// <summary>
+        /// 2026-12-09（G5）：`FindForwardSlot` 每次调用对整条占用列表做的**有序自检**
+        /// （`IsAscendingByStart`，O(窗口数)）。10k 档调用 89,077 次；若占比较高，
+        /// 说明「每次找槽都重扫一遍整条表」是白费，可改为按需维护有序标记。
+        /// 纯观测：未开计数作用域零开销。
+        /// </summary>
+        public const int OccSortedCheck = 86;
     }
 
     /// <summary>

@@ -1,12 +1,27 @@
+D:\tmp\binx2\Debug\net8.0\CoverletSourceRootsMapping_LPS.APS.Tests
+D:\tmp\binx2\Debug\net8.0\testhost.dll
+D:\tmp\binx2\Debug\net8.0\testhost.exe
+D:\tmp\binx2\Debug\net8.0\appsettings.Test.json
+D:\tmp\binx2\Debug\net8.0\appsettings.Test.Local.json
+D:\tmp\binx2\Debug\net8.0\xunit.runner.visualstudio.dotnetcore.testadapter.dll
+D:\tmp\binx2\Debug\net8.0\xunit.runner.reporters.netcoreapp10.dll
+D:\tmp\binx2\Debug\net8.0\xunit.runner.utility.netcoreapp10.dll
+D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.deps.json
+D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.runtimeconfig.json
+D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.runtimeconfig.dev.json
+D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.dll
+D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\CoverletSourceRootsMapping_LPS.APS.Tests
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\testhost.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\testhost.exe
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\appsettings.Test.json
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\appsettings.Test.Local.json
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.runner.visualstudio.dotnetcore.testadapter.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.runner.reporters.netcoreapp10.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.runner.utility.netcoreapp10.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.deps.json
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.runtimeconfig.json
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.runtimeconfig.dev.json
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\Azure.Core.dll
@@ -86,10 +101,12 @@ D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\System.Memory.Data.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\System.Runtime.Caching.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\System.Security.Cryptography.ProtectedData.dll
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\Validation.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.abstractions.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.assert.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.core.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\xunit.execution.dotnet.dll
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\Xunit.SkippableFact.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\ca\Hangfire.Core.resources.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\de\Hangfire.Core.resources.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\es\Hangfire.Core.resources.dll
@@ -263,20 +280,3 @@ D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\obj\Debug\net8.0\
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\obj\Debug\net8.0\LPS.APS.Tests.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\obj\Debug\net8.0\LPS.APS.Tests.genruntimeconfig.cache
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\obj\Debug\net8.0\ref\LPS.APS.Tests.dll
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\appsettings.Test.Local.json
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\Validation.dll
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\Xunit.SkippableFact.dll
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.runtimeconfig.dev.json
-D:\tmp\binx2\Debug\net8.0\CoverletSourceRootsMapping_LPS.APS.Tests
-D:\tmp\binx2\Debug\net8.0\testhost.dll
-D:\tmp\binx2\Debug\net8.0\testhost.exe
-D:\tmp\binx2\Debug\net8.0\appsettings.Test.json
-D:\tmp\binx2\Debug\net8.0\appsettings.Test.Local.json
-D:\tmp\binx2\Debug\net8.0\xunit.runner.visualstudio.dotnetcore.testadapter.dll
-D:\tmp\binx2\Debug\net8.0\xunit.runner.reporters.netcoreapp10.dll
-D:\tmp\binx2\Debug\net8.0\xunit.runner.utility.netcoreapp10.dll
-D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.deps.json
-D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.runtimeconfig.json
-D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.runtimeconfig.dev.json
-D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.dll
-D:\tmp\binx2\Debug\net8.0\LPS.APS.Tests.pdb

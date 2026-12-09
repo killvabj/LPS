@@ -112,6 +112,35 @@ public sealed class K06KnownInsufficientRejectTests
         Assert.Null(msg);
     }
 
+    /// <summary>
+    /// 0号位 v2.29 §2.4：「**未生成边不能等同未消费**」——
+    /// 没有 TaskDependency 配对，但四账里该边**已实际消费** ⇒ 仍必须判违例。
+    /// </summary>
+    [Fact]
+    public void 无依赖配对但四账已消费_仍判违例()
+    {
+        var constraints = new ConstraintContext();
+        constraints.SharedSupplyCommittedByEdge[(Parent, Child)] = 20m;
+
+        var msg = PhaseFiveCompression.CheckKnownInsufficientEdgesForTest(
+            Insufficient(), Tasks(), new List<FinalTaskPeggingDraft>(), constraints);
+
+        Assert.NotNull(msg);
+        Assert.Contains("K06_SHARED_SUPPLY_UNREACHED", msg!, StringComparison.Ordinal);
+        Assert.Contains("consumed=20", msg!, StringComparison.Ordinal);
+        Assert.Contains("缺依赖行不能等同未消费", msg!, StringComparison.Ordinal);
+    }
+
+    /// <summary>没有依赖配对、四账也没有消费 ⇒ 该边确实没被执行，不构成违例（不得误伤）。</summary>
+    [Fact]
+    public void 无依赖配对且未消费_不判违例()
+    {
+        var msg = PhaseFiveCompression.CheckKnownInsufficientEdgesForTest(
+            Insufficient(), Tasks(), new List<FinalTaskPeggingDraft>(), new ConstraintContext());
+
+        Assert.Null(msg);
+    }
+
     /// <summary>没有已知不足的边 ⇒ 直接通过（零回归）。</summary>
     [Fact]
     public void 无已知不足_直接通过()

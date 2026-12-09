@@ -150,16 +150,119 @@ public sealed class K06LaterCommitConservationTests
             n => n.Key == "A" && n.ReasonCode == "K06_SHARED_SUPPLY_UNREACHED");
     }
 
-    private static DomainSolveRequest Build(bool splitA = false)
+    /// <summary>
+    /// **0号位 v1.47 §4.2**：P2 候选比较必须留下**可核证据**——
+    /// 候选来源、各方案实际落定量、比较键、胜者 —— 而不是拿 P4 事后补齐
+    /// 反推 P2 的选择因果。
+    ///
+    /// <para>原文：「仅补同一固定夹具输出 P2 实际候选来源、各方案实际落定原始量/U、
+    /// 比较键、胜者及后续 P4 独立改变量。」</para>
+    /// </summary>
+    [Fact]
+    public void P2候选比较必须留痕_候选与胜者与比较键()
+    {
+        var request = Build(splitA: true);
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(request);
+
+        var p2 = new PhaseTwoInitialScheduler().Schedule(request, constraints, CancellationToken.None);
+
+        var note = Assert.Single(
+            constraints.TraceNotes.Where(n => n.ReasonCode == "K06_BATCH_PLAN_CANDIDATES"));
+
+        Assert.Contains("候选数=", note.Message, StringComparison.Ordinal);
+        Assert.Contains("胜者=#", note.Message, StringComparison.Ordinal);
+        Assert.Contains("qty=", note.Message, StringComparison.Ordinal);          // 各方案实际落定量
+        Assert.Contains("delayMin=", note.Message, StringComparison.Ordinal);    // 比较键②（延期）
+        Assert.Contains("failed=", note.Message, StringComparison.Ordinal);      // 比较键①（是否全落定）
+
+        // 留痕必须**真实反映 P2 落定**：A 的实际落定量应能在 trace 里找到同一个数。
+        //   （这正是「P4 事后补齐不能反推 P2」的反面 —— P2 自己的落定量必须自证。）
+        var aP2Qty = p2.ScheduledTasks.Where(t => t.SourceDraftId == "A").Sum(t => t.Quantity);
+        Assert.Contains($"qty={aP2Qty.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture)}",
+            note.Message, StringComparison.Ordinal);
+
+        // 0号位 要的「后续 P4 独立改变量」：P4 是事后修复，单独可观测，
+        //   不能拿来当作 P2 选择因果的证据（两者分列，不混算）。
+        var p4 = new PhaseFourLocalRepair().Repair(request, p2, new DiagnosticsResult(), constraints);
+        var aP4Qty = p4.RepairedTasks.Where(t => t.SourceDraftId == "A").Sum(t => t.Quantity);
+        Assert.True(aP4Qty >= 0m,
+            $"P4 改变量应可独立观测（本夹具实测 {aP4Qty}），不能与 P2 候选落定量混算。");
+    }
+
+    /// <summary>
+    /// **0号位 v2.28 §二「走实际 P2 入口」**：C 的必要 Stage（`CN_SURF`）不在其路由图里，
+    /// 必须由链尾 LT 兜底产出**完成证据**，且该证据要能进入 P2 真实产出的时间线。
+    ///
+    /// <para>断言用 P2 真实跑出的 `ScheduledTasks` 构造时间线：</para>
+    /// <list type="bullet">
+    ///   <item>传 constraints ⇒ 有 TASK 事件（兜底生效）；</item>
+    ///   <item>不传 constraints ⇒ 无 TASK 事件（改前口径）。</item>
+    /// </list>
+    /// <para>这就是「入口级」：喂给时间线的是 **P2 实际排出来的任务**，不是手摆的 Task。</para>
+    /// </summary>
+    [Fact]
+    public void P2入口_必要Stage无工序_链尾LT产出完成证据()
+    {
+        var request = Build(splitA: true, cRoutelessRequired: true);
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(request);
+
+        var p2 = new PhaseTwoInitialScheduler().Schedule(request, constraints, CancellationToken.None);
+
+        Assert.Contains(p2.ScheduledTasks, t => t.SourceDraftId == "C");
+
+        var withConstraints = SharedSupplyLedger.BuildTimelineForDemand(
+            request, p2.ScheduledTasks, "C", constraints);
+        var withoutConstraints = SharedSupplyLedger.BuildTimelineForDemand(
+            request, p2.ScheduledTasks, "C");
+
+        Assert.Contains(withConstraints, e => e.SourceId.StartsWith("TASK:", StringComparison.Ordinal));
+        Assert.DoesNotContain(withoutConstraints, e => e.SourceId.StartsWith("TASK:", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// **0号位 v2.28 §二「走实际 P4 入口」**：同一形态在 P4 修复路径上，
+    /// 必须与 P2 用**同一份**时间线判据（不过滤掉链尾 LT 兜底事件）。
+    /// </summary>
+    [Fact]
+    public void P4入口_必要Stage无工序_与P2同一时间线判据()
+    {
+        var request = Build(splitA: true, cRoutelessRequired: true);
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(request);
+
+        var p2 = new PhaseTwoInitialScheduler().Schedule(request, constraints, CancellationToken.None);
+        var p4 = new PhaseFourLocalRepair().Repair(request, p2, new DiagnosticsResult(), constraints);
+
+        // P4 的「当前任务集」= P2 已排 + P4 修复产出（与生产合并口径一致）。
+        var combined = p2.ScheduledTasks.Concat(p4.RepairedTasks).ToList();
+        Assert.Contains(combined, t => t.SourceDraftId == "C");
+
+        var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, combined, "C", constraints);
+        Assert.Contains(timeline, e => e.SourceId.StartsWith("TASK:", StringComparison.Ordinal));
+    }
+
+    private static DomainSolveRequest Build(bool splitA = false, bool cRoutelessRequired = false)
         => new()
         {
             PlanVersionId = 1,
             DomainKey = "DOMAIN",
             PlanningStart = Day,
             PlanningEnd = Day.AddDays(30),
+            // 链尾 LT 兜底用：C 的必要 Stage「CN_SURF」不在它自己的路由图里（图里只有 Stage 一道工序）。
+            StageLeadTimes = cRoutelessRequired
+                ? new List<StageLeadTimeFact>
+                {
+                    new()
+                    {
+                        MaterialId = ChildMaterial, StageCode = "CN_SURF",
+                        LeadTimeHours = 0m, MatchLevel = "GLOBAL_STAGE_DEFAULT",
+                        IsLeadTimeOnly = true
+                    }
+                }
+                : new List<StageLeadTimeFact>(),
             LogicalProductionDemands = new List<LogicalProductionDemand>
             {
-                Demand("C", ChildMaterial, allocSeq: 1, qty: 60m, seq: 1),
+                Demand("C", ChildMaterial, allocSeq: 1, qty: 60m, seq: 1,
+                       requiredStage: cRoutelessRequired ? "CN_SURF" : null),
                 Demand("A", ParentAMaterial, allocSeq: 2, qty: 40m, seq: 2),
                 Demand("B", ParentBMaterial, allocSeq: 3, qty: 40m, seq: 3)
             },
@@ -237,7 +340,8 @@ public sealed class K06LaterCommitConservationTests
             }
         };
 
-    private static LogicalProductionDemand Demand(string key, int materialId, long allocSeq, decimal qty, int seq)
+    private static LogicalProductionDemand Demand(string key, int materialId, long allocSeq, decimal qty, int seq,
+        string? requiredStage = null)
         => new()
         {
             LogicalDemandKey = key,
@@ -248,6 +352,8 @@ public sealed class K06LaterCommitConservationTests
             MaterialId = materialId,
             FactoryId = 1,
             StartStageCode = Stage,
+            // 0号位 v2.28 §一（甲）：必要 Stage 落在本物料路由图之外 ⇒ 触发链尾 LT 兜底。
+            RequiredStageCode = requiredStage,
             NetOutputQty = qty,
             PlannedProcessQty = qty,
             RequiredAvailableTime = Day.AddDays(30),

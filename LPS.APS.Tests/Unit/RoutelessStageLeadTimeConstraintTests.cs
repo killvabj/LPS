@@ -97,11 +97,16 @@ public class RoutelessStageLeadTimeConstraintTests
     }
 
     /// <summary>
-    /// 无 Routing Stage 落在**链尾**（STAGE3 之后）⇒ **不登记**：链尾那段本就是
-    /// `StageTimingNodeBuilder.BuildCore` 从末端 Task 往后累加的范围，登记会**双计**。
+    /// 无 Routing Stage 落在**链尾**（STAGE3 之后）——
+    /// 0号位 v2.29 §2.2「连续多个纯 LT」之后，链尾段**以 `ToStageCode = 空` 登记**：
+    /// 链尾可能连续两段以上，纯 LT 完成证据要逐段推进（只算最后一段会算早）。
+    ///
+    /// <para><b>为什么不会与 `BuildCore` 双计</b>：既有推进（`RoutelessLeadTimePolicy.FindLegs`）
+    /// 要求 from/to **精确非空匹配**，空的 `ToStageCode` 永远不命中 ⇒ Phase2/4/5 行为逐字不变；
+    /// 只有 `SharedSupplyLedger` 的纯 LT 完成证据会按它推进。</para>
     /// </summary>
     [Fact]
-    public void A3_链尾无RoutingStage_不登记_避免与BuildCore双计()
+    public void A3_链尾无RoutingStage_以空ToStage登记_既有推进不命中()
     {
         // 链改成 STAGE1 → STAGE3 → STAGE_TAIL；routeless = STAGE_TAIL（STAGE2 从链里拿掉）
         var request = BuildRequest(
@@ -117,8 +122,20 @@ public class RoutelessStageLeadTimeConstraintTests
 
         var context = new PhaseOneConstraintBuilder().BuildConstraints(request);
 
-        Assert.False(context.RoutelessLeadStepsByDemand.ContainsKey(DemandKey),
-            "链尾的无 Routing Stage 不得登记 —— 它已由 BuildCore 的末端累加覆盖。");
+        Assert.True(context.RoutelessLeadStepsByDemand.TryGetValue(DemandKey, out var steps),
+            "链尾段必须以空 ToStageCode 登记（纯 LT 逐段推进用）。");
+
+        var tailStep = Assert.Single(steps!);
+        Assert.Equal(string.Empty, tailStep.ToStageCode);
+        Assert.Equal(StagePost, tailStep.FromStageCode);
+        Assert.Equal("STAGE_TAIL", Assert.Single(tailStep.Legs).StageCode);
+
+        // 既有推进不得命中链尾项：from=STAGE3、to=STAGE_TAIL 精确匹配不到空 ToStage。
+        var cursor = new DateTime(2026, 12, 1, 8, 0, 0);
+        var advanced = RoutelessLeadTimePolicy.Advance(
+            request, context, request.LogicalProductionDemands[0], StagePost, "STAGE_TAIL", cursor);
+
+        Assert.Equal(cursor, advanced);
     }
 
     // ════════════════════════════════════════════════════════════════════

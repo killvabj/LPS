@@ -47,41 +47,45 @@ public sealed class K06ReservationCommitChannelTests
             c.SharedSupplyCommittedByEdge.Count(kv => kv.Key.Child == Child),
             c.SharedSupplyCommittedByParentSource.Count(kv => kv.Key.Child == Child));
 
-    /// <summary>明细缺失 ⇒ 四账一笔都不写，并留下 `K06_RESERVATION_DETAIL_MISMATCH`。</summary>
+    /// <summary>
+    /// 明细缺失 ⇒ 返回 false（v2.29 §2.3：整单元拒绝，不是「留痕后跳过」），四账一笔都不写。
+    /// </summary>
     [Fact]
-    public void 明细缺失_必须拒绝提交_四账不动()
+    public void 明细缺失_必须整单元拒绝_四账不动()
     {
         var constraints = LedgerWithExistingConsumption();
         var before = Snapshot(constraints);
 
-        PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
+        var ok = PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
             new DomainSolveRequest(), EmptyResult(), new List<FinalTaskDraft>(), constraints, Parent,
             new Dictionary<string, decimal> { [Child] = 40m },
-            reservationDetails: null);
+            reservationDetails: null,
+            out var failure);
 
+        Assert.False(ok);
+        Assert.Contains("缺少逐来源明细", failure);
         Assert.Equal(before, Snapshot(constraints));
-        Assert.Contains(constraints.TraceNotes,
-            n => n.ReasonCode == "K06_RESERVATION_DETAIL_MISMATCH");
     }
 
-    /// <summary>明细合计 ≠ 预留 ⇒ 同样拒绝（旧实现会只提交明细部分）。</summary>
+    /// <summary>明细合计 ≠ 预留 ⇒ 同样整单元拒绝（旧实现会只提交明细部分）。</summary>
     [Fact]
-    public void 明细合计不符_必须拒绝提交_四账不动()
+    public void 明细合计不符_必须整单元拒绝_四账不动()
     {
         var constraints = LedgerWithExistingConsumption();
         var before = Snapshot(constraints);
 
-        PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
+        var ok = PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
             new DomainSolveRequest(), EmptyResult(), new List<FinalTaskDraft>(), constraints, Parent,
             new Dictionary<string, decimal> { [Child] = 40m },
             new Dictionary<(string ChildKey, string SourceId), decimal>
             {
                 [(Child, "LINEAGE:1")] = 30m   // 30 ≠ 40
-            });
+            },
+            out var failure);
 
+        Assert.False(ok);
+        Assert.Contains("≠ 汇总预留", failure);
         Assert.Equal(before, Snapshot(constraints));
-        Assert.Contains(constraints.TraceNotes,
-            n => n.ReasonCode == "K06_RESERVATION_DETAIL_MISMATCH");
     }
 
     /// <summary>明细齐、合计相符 ⇒ 按明细逐条提交，四账同点写。</summary>
@@ -90,14 +94,17 @@ public sealed class K06ReservationCommitChannelTests
     {
         var constraints = LedgerWithExistingConsumption();
 
-        PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
+        var ok = PhaseFourLocalRepair.CommitSharedSupplyReservationsForTest(
             new DomainSolveRequest(), EmptyResult(), new List<FinalTaskDraft>(), constraints, Parent,
             new Dictionary<string, decimal> { [Child] = 40m },
             new Dictionary<(string ChildKey, string SourceId), decimal>
             {
                 [(Child, "LINEAGE:1")] = 25m,
                 [(Child, "TASK:SB1")] = 15m
-            });
+            },
+            out _);
+
+        Assert.True(ok);
 
         Assert.Equal(50m, constraints.SharedSupplyConsumedQty[Child]);          // 10 既有 + 40 本次
         Assert.Equal(25m, constraints.SharedSupplyConsumedBySource[(Child, "LINEAGE:1")]);

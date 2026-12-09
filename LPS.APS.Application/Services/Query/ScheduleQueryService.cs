@@ -522,7 +522,9 @@ public class ScheduleQueryService : IScheduleQueryService
         DateTime? from,
         DateTime? to,
         IReadOnlyList<int>? resourceIds = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int resourceOffset = 0,
+        int resourceLimit = 0)
     {
         if (from is null || to is null)
             throw new ArgumentException("from/to 必填（P12 按 设备×业务日 出数，无窗不出数——同 buckets 纪律）");
@@ -533,10 +535,16 @@ public class ScheduleQueryService : IScheduleQueryService
             throw new ArgumentException($"窗口非法：to({toDay:yyyy-MM-dd}) 早于 from({fromDay:yyyy-MM-dd})");
         if (spanDays > 30)
             throw new ArgumentException($"窗口超限：{(spanDays + 1)} 天 > 31 天（P12=单日默认/短窗视图，长窗请逐日查——限行数防页面无意义膨胀）");
+
+        // 12-09 方案甲（4号位件）：设备维度分页——发现路径 offset/limit（ResourceId 升序，同甘特资源行那把尺），
+        // 响应补 resourceTotal；显式清单超 200 **fail-soft 截断**（原 400 撤销——用户限窄反而弄挂页面）。
+        var effOffset = Math.Max(0, resourceOffset);
+        var effLimit = resourceLimit <= 0 ? 200 : Math.Min(resourceLimit, 200);
         if (resourceIds is { Count: 0 })
-            return new LPS.APS.Core.Dto.ResourceLoadResultDto { From = fromDay, To = toDay };
-        if (resourceIds is { Count: > 200 })
-            throw new ArgumentException($"resourceIds 单次最多 200 个（=日历解析件同额）");
+            return new LPS.APS.Core.Dto.ResourceLoadResultDto { From = fromDay, To = toDay, ResourceLimit = effLimit };
+        bool explicitTrimmed = resourceIds is { Count: > 200 };
+        if (explicitTrimmed)
+            resourceIds = resourceIds.Take(200).ToList();
 
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         var departmentCodes = await ResolveAllowedDepartmentCodesAsync(userId, cancellationToken);
@@ -556,6 +564,7 @@ public class ScheduleQueryService : IScheduleQueryService
         var baseParams = WithDepartmentScope(new { Id = planVersionId, From = from, To = to }, departmentCodes);
         var universe = resourceIds?.ToList();
         var truncated = false;
+        int? resourceTotal = null;
         if (universe is not null)
         {
             // PL4（11-24 4号位件）：显式清单**同样过授权**——只保留"窗内存在本部门授权 Task"的设备。
@@ -575,27 +584,44 @@ public class ScheduleQueryService : IScheduleQueryService
                     db: DatabaseId.APS)).ToHashSet();
                 universe = universe.Where(authorized.Contains).ToList();
             }
+            // 12-09 方案甲：显式清单模式 total=授权匹配数；truncated=**清单超 200 被 fail-soft 截断**（不再 400）。
+            resourceTotal = universe.Count;
+            truncated = explicitTrimmed;
         }
         else
         {
-            var discovered = (await _connectionManager.QueryPooledHeavyAsync<int>(
-                @"SELECT DISTINCT TOP (201) t.ResourceId
+            // 12-09 方案甲：发现路径=先 COUNT 窗内排产设备总数（resourceTotal），再按 ResourceId 升序取一页
+            //（排序键=甘特资源行/任务游标同一把尺，10-31 定稿；分页在窗内设备列表上推进，PV 单域 ⇒ 天然域内）。
+            resourceTotal = await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
+                @"SELECT COUNT(DISTINCT t.ResourceId)
                   FROM [Task] t
                   WHERE t.PlanVersionId = @Id
                     AND t.ResourceId IS NOT NULL
                     AND t.PlannedStartTime IS NOT NULL AND t.PlannedEndTime IS NOT NULL
                     AND t.PlannedEndTime >= @From AND t.PlannedStartTime <= @To"
-                + DepartmentPredicate("t") + "\n                  ORDER BY t.ResourceId",
-                baseParams, db: DatabaseId.APS)).ToList();
-            truncated = discovered.Count > 200;
-            universe = discovered.Take(200).ToList();
+                + DepartmentPredicate("t"), baseParams, db: DatabaseId.APS);
+            universe = (await _connectionManager.QueryPooledHeavyAsync<int>(
+                @"SELECT DISTINCT t.ResourceId
+                  FROM [Task] t
+                  WHERE t.PlanVersionId = @Id
+                    AND t.ResourceId IS NOT NULL
+                    AND t.PlannedStartTime IS NOT NULL AND t.PlannedEndTime IS NOT NULL
+                    AND t.PlannedEndTime >= @From AND t.PlannedStartTime <= @To"
+                + DepartmentPredicate("t") + @"
+                  ORDER BY t.ResourceId
+                  OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY",
+                WithDepartmentScope(new { Id = planVersionId, From = from, To = to, Offset = effOffset, Limit = effLimit }, departmentCodes),
+                db: DatabaseId.APS)).ToList();
+            truncated = (long)effOffset + universe.Count < resourceTotal;
         }
         if (universe.Count == 0)
             return new LPS.APS.Core.Dto.ResourceLoadResultDto
             {
                 PlanVersionId = planVersionId, DomainKey = header.DomainKey,
                 PlanVersionStatus = header.PlanVersionStatus, DataCutoffTime = header.DataCutoffTime,
-                From = fromDay, To = toDay, ResourcesTruncated = truncated
+                From = fromDay, To = toDay, ResourcesTruncated = truncated,
+                ResourceTotal = resourceTotal, ResourceOffset = resourceIds is not null ? 0 : effOffset,
+                ResourceLimit = effLimit
             };
 
         var sliceSql = @"
@@ -766,6 +792,9 @@ OPTION (MAXRECURSION 40)";
             To = toDay,
             ResourceCount = universe.Count,
             ResourcesTruncated = truncated,
+            ResourceTotal = resourceTotal,
+            ResourceOffset = resourceIds is not null ? 0 : effOffset,
+            ResourceLimit = effLimit,
             Rows = rows,
             SetupHoursAvailable = false
         };

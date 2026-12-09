@@ -87,4 +87,110 @@ public class StartStageAuthorityGranularityTests
 
         d.StartStageCode.Should().BeEmpty("没有权威下一执行 Stage 就不能拿物理 Stage 顶上");
     }
+
+    // ── 2026-12-09 PM v1.5 两 PI 事实链：XC-only 的起点例外 ──────────────
+
+    private static void RunWithPositions(LogicalProductionDemand d, params PositionSlice[] positions)
+    {
+        var pos = new Dictionary<string, ProductionInstructionPositionResult>(StringComparer.Ordinal)
+        {
+            ["PI1"] = new()
+            {
+                ProductionInstructionNo = "PI1",
+                NextOperationContexts = Array.Empty<NextOperationContextDto>(),
+                Positions = positions
+            }
+        };
+        PeggingOrchestrator.FillPiStartStageCodesFromPositions(new[] { d }, pos);
+    }
+
+    [Fact(DisplayName = "XC-only 且无 NextContext ⇒ 取 XC 所在本段（5号位 12-04 定案）")]
+    public void XcOnly_NoNextContext_FillsXcStage()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d, new PositionSlice
+        {
+            PositionType = PositionType.XC,
+            StageCode = "BJ_SURF",
+            Quantity = 1m
+        });
+
+        d.StartStageCode.Should().Be("BJ_SURF",
+            "XC 是线边仓的货，下一执行阶段就是本段；若留空会落到 BOM 链首 BJ_MACH，重复上游生产");
+    }
+
+    [Fact(DisplayName = "XC 多段且无 NextContext ⇒ 仍留空（不猜）")]
+    public void XcMultipleStages_NoNextContext_NotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d,
+            new PositionSlice { PositionType = PositionType.XC, StageCode = "BJ_SURF", Quantity = 1m },
+            new PositionSlice { PositionType = PositionType.XC, StageCode = "BJ_MACH", Quantity = 1m });
+
+        d.StartStageCode.Should().BeEmpty("多个 XC Stage 无法判定本段，留空交 Fail-Closed");
+    }
+
+    [Fact(DisplayName = "非 XC 物理位置（STAGE_WAITING）无 NextContext ⇒ 不受 XC 例外影响")]
+    public void StageWaitingWithoutNextContext_StillNotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d, new PositionSlice
+        {
+            PositionType = PositionType.STAGE_WAITING,
+            StageCode = "PHYSICAL_STAGE",
+            Quantity = 1m
+        });
+
+        d.StartStageCode.Should().BeEmpty("XC 例外只放开 XC；STAGE_WAITING 仍须权威 NextContext");
+    }
+
+    [Fact(DisplayName = "真未开工首 Stage（FSP）无 NextContext ⇒ 不猜，留空")]
+    public void FirstStagePendingWithoutNextContext_NotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d, new PositionSlice
+        {
+            PositionType = PositionType.FIRST_STAGE_PENDING,
+            StageCode = "FIRST_STAGE",
+            Quantity = 1m
+        });
+
+        d.StartStageCode.Should().BeEmpty("NextContext 为空不等于未开工；不得把 FSP 物理段猜成起点");
+    }
+
+    [Fact(DisplayName = "真实 UNLOCATED 无 NextContext ⇒ 不猜，留空")]
+    public void UnlocatedWithoutNextContext_NotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d, new PositionSlice
+        {
+            PositionType = PositionType.UNLOCATED,
+            StageCode = null,
+            Quantity = 1m
+        });
+
+        d.StartStageCode.Should().BeEmpty("UNLOCATED 位置不可信，不得当起点");
+    }
+
+    [Fact(DisplayName = "XC + UNLOCATED 混合且无 NextContext ⇒ 不猜，留空")]
+    public void XcPlusUnlocatedWithoutNextContext_NotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d,
+            new PositionSlice { PositionType = PositionType.XC, StageCode = "BJ_SURF", Quantity = 1m },
+            new PositionSlice { PositionType = PositionType.UNLOCATED, StageCode = null, Quantity = 1m });
+
+        d.StartStageCode.Should().BeEmpty("XC 与 UNLOCATED 混合时无法唯一确定起点，不得只看 XC 就填");
+    }
+
+    [Fact(DisplayName = "XC + STAGE_WAITING 混合且无 NextContext ⇒ 不猜，留空")]
+    public void XcPlusStageWaitingWithoutNextContext_NotFilled()
+    {
+        var d = Demand("PI1");
+        RunWithPositions(d,
+            new PositionSlice { PositionType = PositionType.XC, StageCode = "BJ_SURF", Quantity = 1m },
+            new PositionSlice { PositionType = PositionType.STAGE_WAITING, StageCode = "BJ_MACH", Quantity = 1m });
+
+        d.StartStageCode.Should().BeEmpty("混合位置无法唯一确定起点，XC 本段规则只在 XC-only 时适用");
+    }
 }

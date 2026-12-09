@@ -56,10 +56,14 @@ public sealed class MesStatusBatchRowDto
     public int OperationCount { get; init; }
     public DateTime? PlannedStart { get; init; }
     public DateTime? PlannedEnd { get; init; }
-    /// <summary>批计划量（Task.StageExecutionBatchQty 原值——**非工序行求和**，FULL-07 禁行级求和红线）。</summary>
+    /// <summary>批计划量（Task.StageExecutionBatchQty 原值——**非工序行求和**，FULL-07 禁行级求和红线）。
+    /// 12-09 R1：C-2 未回填的批（列空）=null 键省略（未提供，≠0）。</summary>
     public decimal? BatchQty { get; init; }
+    /// <summary>批物料单位（`TaskDispatch.UOM` 组内原值；批内多值=异常样本，取非空 MAX 并如实给）。12-09 R1。</summary>
+    public string? Uom { get; init; }
 
-    // ① APS 下发层（词表原值分桶）
+    // ① APS 下发层（词表原值分桶）——12-09 裁甲：四桶/operationCount/plannedStart/End=**整批口径**
+    // （from/to 只决定批是否入选，不再切行截短计数与起止——修复"清单已建单1、展开3条"与计划止日少报）。
     public int CreatedCount { get; init; }
     public int PendingCount { get; init; }
     public int FailedCount { get; init; }
@@ -82,16 +86,37 @@ public sealed class MesStatusBatchRowDto
     public decimal? RemainingQty { get; init; }
     public DateTime? LastReportTime { get; init; }
 
-    /// <summary>需MES/无需MES/暂不可下发——**恒 null**（分类权威未建，Q-a；显示"未提供"）。</summary>
+    /// <summary>需MES/无需MES/暂不可下发——**恒 null**（分类权威未建，Q-a；显示"未提供"）。
+    /// 12-09 注：TaskDispatch.FailureCode/Reason 只能证明「该次下发被阻断」，**不等于**"暂不可下发"分类的权威判定
+    /// （阻断可恢复、分类是业务属性）——维持 null 直至 Q-a 落。</summary>
     public string? MesRequirementCategory { get; init; }
+
+    /// <summary>12-09 R5：**权威阻断理由**——批内最早 FAILED 行的 `FailureCode` 原值（无 FAILED 行=null，
+    /// ≠"无阻断"——下发成功行不代表历史无阻断；逐工单明细见批详情 workOrders/failureReason）。</summary>
+    public string? BlockCode { get; init; }
+    /// <summary>12-09 R5：同上的 `FailureReason` 原值（不意译）。</summary>
+    public string? BlockReason { get; init; }
 }
 
-/// <summary>P11 批详情（点行展开）：批汇总 + 工序级下发/报工行 + 关联工单快照行。</summary>
+/// <summary>P11 批详情（点行展开）：批汇总 + 工序级下发/报工行 + 批内工单清单（12-09 R4 补）。</summary>
 public sealed class MesStatusBatchDetailDto
 {
     public bool Found { get; init; }
     public MesStatusBatchRowDto? Batch { get; init; }
     public List<MesStatusOperationRowDto> Operations { get; init; } = new();
+    /// <summary>12-09 R4：**批内全部 MES 工单**（逐个列出、不合并；来源=TaskDispatch 去重工单号
+    /// × 快照 (Run,PI,工单号) 状态；快照无行=状态 null=未提供，不是"无此工单"）。</summary>
+    public List<MesStatusWorkOrderDto> WorkOrders { get; init; } = new();
+}
+
+/// <summary>批内单个 MES 工单（12-09 R4）。历史旧工单与新工单并列呈现，不择一、不新建第二张（稿 §4.11 连续性红线）。</summary>
+public sealed class MesStatusWorkOrderDto
+{
+    public string WorkOrderNo { get; init; } = string.Empty;
+    /// <summary>该工单快照状态原值（同单多料行取任一非空；无快照行=null=未提供）。</summary>
+    public string? WorkOrderStatus { get; init; }
+    /// <summary>快照最后更新（该工单行 MAX(SourceUpdatedAt)；无行=null）。</summary>
+    public DateTime? SourceUpdatedAt { get; init; }
 }
 
 /// <summary>批内工序行（TaskDispatch 原行 + 同 (Run,PI,Stage,OperationName) 报工 join）。</summary>

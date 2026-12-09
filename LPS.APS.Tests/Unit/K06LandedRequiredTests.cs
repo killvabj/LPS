@@ -166,4 +166,43 @@ public sealed class K06LandedRequiredTests
         Assert.DoesNotContain(constraints.TraceNotes,
             n => n.ReasonCode == "K06_SHARED_SUPPLY_GAP_CLASSIFIED");
     }
+
+    /// <summary>
+    /// **0号位 v1.47 §2.2 鉴别反例③**：明确供给不足 / 时间未知 / **账本错位**三类
+    /// 必须走不同出口，不能混成一个 false。
+    ///
+    /// <para>本用例构造「四账自洽、但引用的来源不在时间线上」⇒ 账本错位：
+    /// 必须被**独立计数**（账本错位 1 / 不可判 0 / 已知不足 0），
+    /// 而不是被当成「不可判」或被静默判成可达成。</para>
+    /// </summary>
+    [Fact]
+    public void 账本错位_走独立出口_不与不可判混算()
+    {
+        var constraints = new ConstraintContext();
+        constraints.CrossMaterialEdges[(Parent, Child)] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = Parent, ChildKey = Child, RequiredQty = 50m, LagMinutes = 0m }
+        };
+
+        // 四账互相自洽（总数 20 = 逐父 20 = 逐来源 20），但来源 LINEAGE:99 不存在于 timeline
+        //   （timeline 只有 LEDGER 的 LINEAGE:1）⇒ 账本错位，不得据此算时点。
+        const string Ghost = "LINEAGE:99";
+        constraints.SharedSupplyCommittedByEdge[(Parent, Child)] = 20m;
+        constraints.SharedSupplyConsumedQty[Child] = 20m;
+        constraints.SharedSupplyConsumedBySource[(Child, Ghost)] = 20m;
+        constraints.SharedSupplyCommittedByParentSource[(Parent, Child, Ghost)] = 20m;
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            Request(), new List<FinalTaskDraft>(), constraints, reportSupplyGaps: true);
+
+        // 出口是「退回落前缀口径」（保守、仍可能算出时点），但**必须留痕**，
+        //   且不得被混成「不可判」或「已知不足」——那才是 0号位 要的三类分离。
+        _ = ready;
+
+        var note = Assert.Single(constraints.TraceNotes,
+            n => n.ReasonCode == "K06_SHARED_SUPPLY_GAP_CLASSIFIED");
+        Assert.Contains("账本错位 1 条边", note.Message, StringComparison.Ordinal);
+        Assert.Contains("不可判 0 条边", note.Message, StringComparison.Ordinal);
+        Assert.Contains("已知不足 0 条边", note.Message, StringComparison.Ordinal);
+    }
 }

@@ -30,7 +30,7 @@ CREATE TABLE #b(
     MaterialCode nvarchar(100), DeptCode nvarchar(100),
     OpCount int, PStart datetime2(7), PEnd datetime2(7),
     CreatedCnt int, PendingCnt int, FailedCnt int, OtherCnt int,
-    WoCnt int, WoSample nvarchar(100),
+    WoCnt int, WoSample nvarchar(100), Uom nvarchar(50),
     PRIMARY KEY (TaskNo, PiNo));";
 
     /// <summary>批聚合入表段——列表体与 COUNT **共用本文本**（分叉在源头堵死）。</summary>
@@ -44,14 +44,19 @@ SELECT d.TaskNo, d.ProductionInstructionNo,
        SUM(CASE WHEN d.DispatchStatus = 'PENDING' THEN 1 ELSE 0 END),
        SUM(CASE WHEN d.DispatchStatus = 'FAILED' THEN 1 ELSE 0 END),
        SUM(CASE WHEN d.DispatchStatus NOT IN ('CREATED','PENDING','FAILED') THEN 1 ELSE 0 END),
-       COUNT(DISTINCT NULLIF(d.MESWorkOrderNo, '')), MAX(NULLIF(d.MESWorkOrderNo, ''))
+       COUNT(DISTINCT NULLIF(d.MESWorkOrderNo, '')), MAX(NULLIF(d.MESWorkOrderNo, '')),
+       MAX(NULLIF(d.UOM, ''))
 FROM TaskDispatch d
 LEFT JOIN Factory f ON f.Id = d.FactoryId
 WHERE d.SourcePlanVersionId = @Pv
-  AND (@From IS NULL OR d.PlannedEndTime IS NULL OR d.PlannedEndTime >= @From)
-  AND (@To IS NULL OR d.PlannedStartTime IS NULL OR d.PlannedStartTime <= @To)
+  -- 12-09 R1 裁甲（4号位件）：日期窗**不再切行**——四桶计数/计划起止按**整批**聚合；
+  --   窗只决定「哪些批入选」（批内≥1 行与窗重叠，NULL 时刻行视同重叠=同原行级语义），见下方 HAVING。
   AND (@HasStages = 0 OR d.StageCode IN @StageCodes)
   AND (@PiNo IS NULL OR d.ProductionInstructionNo = @PiNo)
+  -- P11 R6（12-09 4号位件）：真实出荷号筛选（TaskDispatch.InstructionNo 原值等值，同 piNo 纪律）
+  AND (@InstrNo IS NULL OR d.InstructionNo = @InstrNo)
+  -- P11 R7（12-09）：工序码逗号多值（TaskDispatch.OperationCode 原值）
+  AND (@HasOps = 0 OR d.OperationCode IN @OperationCodes)
   AND (@Wo IS NULL OR d.MESWorkOrderNo = @Wo)
   AND (@Kw IS NULL OR d.MaterialCode LIKE @Kw OR d.TaskNo LIKE @Kw OR d.ProductionInstructionNo LIKE @Kw)
   AND (@HasDeptFilter = 0 OR d.ProductionDepartmentCode IN @DepartmentCodes)
@@ -61,10 +66,19 @@ WHERE d.SourcePlanVersionId = @Pv
   -- MES 执行状态筛选=批内任一工单命中（快照按源 Run；SrcRun=0 恒空=未提供，不猜别 Run）。
   AND (@HasResources = 0 OR EXISTS (SELECT 1 FROM Task rt
         WHERE rt.PlanVersionId = d.SourcePlanVersionId AND rt.TaskNo = d.TaskNo AND rt.ResourceId IN @ResourceIds))
+  -- 12-09 E 修复（4号位实测 52s）：EXISTS 原只带 (Run, WO#)——UQ 键序为 (Run, PI, WO#, Material)，
+  --   **跳列不能 seek** ⇒ 每 dispatch 行扫 72 万行快照。补 PI 等值后三列前缀 seek（语义同时更准：
+  --   只匹配「本批本 PI 的工单」，不再跨 PI 撞同号）。预跑同文本见回函 §三。
   AND (@HasWoStatus = 0 OR EXISTS (SELECT 1 FROM MESWorkOrderSnapshot w2
-        WHERE w2.ScheduleRunId = @SrcRun AND w2.MESWorkOrderNo = d.MESWorkOrderNo AND w2.WorkOrderStatus IN @WoStatuses))
+        WHERE w2.ScheduleRunId = @SrcRun AND w2.ProductionInstructionNo = d.ProductionInstructionNo
+          AND w2.MESWorkOrderNo = d.MESWorkOrderNo AND w2.WorkOrderStatus IN @WoStatuses))
 GROUP BY d.TaskNo, d.ProductionInstructionNo
-HAVING (@Status IS NULL OR SUM(CASE WHEN d.DispatchStatus = @Status THEN 1 ELSE 0 END) > 0)";
+HAVING (@Status IS NULL OR SUM(CASE WHEN d.DispatchStatus = @Status THEN 1 ELSE 0 END) > 0)
+  -- 12-09 裁甲：窗=批**入选**条件（存在一行与窗重叠即入；NULL 时刻行视同重叠）——与旧行级过滤的入选集**恒等**。
+  AND (@From IS NULL AND @To IS NULL
+       OR SUM(CASE WHEN (@From IS NULL OR d.PlannedEndTime IS NULL OR d.PlannedEndTime >= @From)
+                    AND (@To IS NULL OR d.PlannedStartTime IS NULL OR d.PlannedStartTime <= @To)
+               THEN 1 ELSE 0 END) > 0)";
 
     private const string Preamble = "SET NOCOUNT ON;" + BatchTmpSchema + BatchInsert;
 
@@ -80,6 +94,8 @@ HAVING (@Status IS NULL OR SUM(CASE WHEN d.DispatchStatus = @Status THEN 1 ELSE 
         IReadOnlyList<string>? departmentCodes = null,
         IReadOnlyList<int>? resourceIds = null,
         IReadOnlyList<string>? workOrderStatuses = null,
+        string? instructionNo = null,
+        IReadOnlyList<string>? operationCodes = null,
         IReadOnlySet<string>? allowedDomains = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDepartments = null,
@@ -117,6 +133,9 @@ HAVING (@Status IS NULL OR SUM(CASE WHEN d.DispatchStatus = @Status THEN 1 ELSE 
             HasStages = stageCodes is { Count: > 0 },
             StageCodes = stageCodes,
             PiNo = string.IsNullOrWhiteSpace(piNo) ? null : piNo.Trim(),
+            InstrNo = string.IsNullOrWhiteSpace(instructionNo) ? null : instructionNo.Trim(),
+            HasOps = operationCodes is { Count: > 0 },
+            OperationCodes = operationCodes,
             Wo = string.IsNullOrWhiteSpace(workOrderNo) ? null : workOrderNo.Trim(),
             Kw = string.IsNullOrWhiteSpace(keyword) ? null : "%" + keyword.Trim() + "%",
             Status = string.IsNullOrWhiteSpace(dispatchStatus) ? null : dispatchStatus.Trim(),
@@ -142,7 +161,8 @@ HAVING (@Status IS NULL OR SUM(CASE WHEN d.DispatchStatus = @Status THEN 1 ELSE 
             Preamble + @"
 SELECT b.TaskNo, b.PiNo, b.StageCode, b.InstructionNo, b.WorkOrderType, b.MaterialCode, b.DeptCode,
        b.OpCount AS OperationCount, b.PStart AS PlannedStart, b.PEnd AS PlannedEnd,
-       tq.BatchQty,
+       b.Uom, tq.BatchQty,
+       blk.FailureCode AS BlockCode, blk.FailureReason AS BlockReason,
        b.CreatedCnt AS CreatedCount, b.PendingCnt AS PendingCount,
        b.FailedCnt AS FailedCount, b.OtherCnt AS OtherCount,
        b.WoCnt AS WorkOrderCount, b.WoSample AS WorkOrderNo,
@@ -155,10 +175,16 @@ OUTER APPLY (
     SELECT TOP 1 t.StageExecutionBatchQty AS BatchQty
     FROM Task t WHERE t.PlanVersionId = @Pv AND t.TaskNo = b.TaskNo
     ORDER BY t.OperationSeq) tq
+-- 12-09 R5：批级权威阻断理由=最早 FAILED 下发行的 FailureCode/Reason 原值（IX_TaskDispatch_TaskNo seek，页≤200 次）
+OUTER APPLY (
+    SELECT TOP 1 f2.FailureCode, f2.FailureReason
+    FROM TaskDispatch f2
+    WHERE f2.SourcePlanVersionId = @Pv AND f2.TaskNo = b.TaskNo AND f2.DispatchStatus = 'FAILED'
+    ORDER BY f2.Id) blk
 OUTER APPLY (
     SELECT TOP 1 w0.WorkOrderStatus
     FROM MESWorkOrderSnapshot w0
-    WHERE w0.ScheduleRunId = @SrcRun AND w0.MESWorkOrderNo = b.WoSample) w
+    WHERE w0.ScheduleRunId = @SrcRun AND w0.ProductionInstructionNo = b.PiNo AND w0.MESWorkOrderNo = b.WoSample) w
 OUTER APPLY (
     SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END AS Present,
            SUM(p.PlannedQty) AS PlannedQtyReported, SUM(p.GoodQty) AS GoodQty,
@@ -205,7 +231,9 @@ DROP TABLE #b;",
         var sql = @"
 SELECT
     (SELECT TOP 1 w0.WorkOrderStatus FROM MESWorkOrderSnapshot w0
-      WHERE w0.ScheduleRunId = @SrcRun AND w0.MESWorkOrderNo = @Wo) AS WorkOrderStatus,
+      WHERE w0.ScheduleRunId = @SrcRun AND w0.MESWorkOrderNo = @Wo
+        -- 12-09 自纠：PI 必带（缺省跨 PI 撞同号=本批刚修的列表坑同形；调用方恒带 piNo）
+        AND w0.ProductionInstructionNo = @Pi) AS WorkOrderStatus,
     CASE WHEN COUNT(*) > 0 THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS Reported,
     SUM(p.PlannedQty) AS PlannedQtyReported, SUM(p.GoodQty) AS GoodQty,
     SUM(p.ScrapQty) AS ScrapQty, SUM(p.ReworkQty) AS ReworkQty,
@@ -240,10 +268,13 @@ WHERE p.ScheduleRunId = @SrcRun AND p.ProductionInstructionNo = @Pi AND p.StageC
             || (allowedDomains is not null && !allowedDomains.Contains(header.DomainKey)))
             return new MesStatusBatchDetailDto { Found = false };
 
-        var ops = (await _connectionManager.QueryAsync<MesStatusOperationRowDto>(
+        // 12-09 R4：多取批身份列（PI/Stage/出荷号/类型/物料），用于组内汇总与工单清单 join。
+        var raw = (await _connectionManager.QueryAsync<MesBatchDispatchRawRow>(
             @"SELECT d.OperationCode, d.OperationName, d.DispatchStatus, d.MESWorkOrderNo AS MesWorkOrderNo,
                      d.FailureCode, d.FailureReason, d.Quantity, d.UOM,
                      d.PlannedStartTime AS PlannedStart, d.PlannedEndTime AS PlannedEnd, d.ResourceCode,
+                     d.ProductionInstructionNo AS PiNo, d.StageCode, d.InstructionNo, d.WorkOrderType,
+                     d.MaterialCode, d.ProductionDepartmentCode AS DeptCode, d.Id AS DispatchId,
                      p.GoodQty, p.ScrapQty, p.ReworkQty, p.RemainingQty, p.LastReportTime
               FROM TaskDispatch d
               LEFT JOIN OperationProgressSnapshot p
@@ -258,10 +289,144 @@ WHERE p.ScheduleRunId = @SrcRun AND p.ProductionInstructionNo = @Pi AND p.StageC
                 SrcRun = header.SourceScheduleRunId ?? 0
             }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
 
-        if (ops.Count == 0)
+        if (raw.Count == 0)
             return new MesStatusBatchDetailDto { Found = false };
 
-        return new MesStatusBatchDetailDto { Found = true, Operations = ops };
+        var ops = raw.Select(r => new MesStatusOperationRowDto
+        {
+            OperationCode = r.OperationCode, OperationName = r.OperationName,
+            DispatchStatus = r.DispatchStatus, MesWorkOrderNo = r.MesWorkOrderNo,
+            FailureCode = r.FailureCode, FailureReason = r.FailureReason,
+            Quantity = r.Quantity, Uom = r.Uom,
+            PlannedStart = r.PlannedStart, PlannedEnd = r.PlannedEnd, ResourceCode = r.ResourceCode,
+            GoodQty = r.GoodQty, ScrapQty = r.ScrapQty, ReworkQty = r.ReworkQty,
+            RemainingQty = r.RemainingQty, LastReportTime = r.LastReportTime
+        }).ToList();
+
+        // ── 12-09 R4：批内全部工单清单——TaskDispatch 去重工单号 × 快照 (Run,PI,WO) 状态/时效；逐个列出不合并 ──
+        var woNos = raw.Select(r => r.MesWorkOrderNo)
+                       .Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w!).Distinct().ToList();
+        var woStatus = new Dictionary<string, (string? St, DateTime? Upd)>(StringComparer.Ordinal);
+        if (woNos.Count > 0 && (header.SourceScheduleRunId ?? 0) > 0)
+        {
+            var pi = raw.Select(r => r.PiNo).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+            var snap = (await _connectionManager.QueryPooledAsync<MesWoStatusRow>(
+                @"SELECT MESWorkOrderNo AS Wo, MAX(WorkOrderStatus) AS St, MAX(SourceUpdatedAt) AS Upd
+                  FROM MESWorkOrderSnapshot
+                  WHERE ScheduleRunId = @SrcRun AND (@Pi IS NULL OR ProductionInstructionNo = @Pi)
+                    AND MESWorkOrderNo IN @Wos
+                  GROUP BY MESWorkOrderNo",
+                new { SrcRun = header.SourceScheduleRunId ?? 0, Pi = pi, Wos = woNos },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+            foreach (var s in snap)
+                if (!string.IsNullOrWhiteSpace(s.Wo)) woStatus[s.Wo!] = (s.St, s.Upd);
+        }
+        var workOrders = woNos.Select(w => new MesStatusWorkOrderDto
+        {
+            WorkOrderNo = w,
+            WorkOrderStatus = woStatus.TryGetValue(w, out var st) ? st.St : null,
+            SourceUpdatedAt = woStatus.TryGetValue(w, out var st2) ? st2.Upd : null
+        }).OrderBy(w => w.WorkOrderNo, StringComparer.Ordinal).ToList();
+
+        // ── 批汇总（与列表行**同判据**：BatchQty=Task 原值非行求和；报工聚合=同 (Run,PI,Stage) OUTER APPLY 语义；
+        //    阻断=最早 FAILED 行原值） ──
+        var first = raw[0];
+        var batchQtyRow = await _connectionManager.QueryFirstOrDefaultAsync<decimal?>(
+            @"SELECT TOP 1 t.StageExecutionBatchQty FROM Task t
+              WHERE t.PlanVersionId = @Pv AND t.TaskNo = @TaskNo ORDER BY t.OperationSeq",
+            new { Pv = planVersionId, TaskNo = taskNo.Trim() }, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
+        var repRow = await _connectionManager.QueryFirstOrDefaultAsync<MesRepAggRow>(
+            @"SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END AS Present,
+                    SUM(p.PlannedQty) AS PlannedQtyReported, SUM(p.GoodQty) AS GoodQty,
+                    SUM(p.ScrapQty) AS ScrapQty, SUM(p.ReworkQty) AS ReworkQty,
+                    SUM(p.RemainingQty) AS RemainingQty, MAX(p.LastReportTime) AS LastReportTime
+              FROM OperationProgressSnapshot p
+              WHERE p.ScheduleRunId = @SrcRun AND p.ProductionInstructionNo = @Pi AND p.StageCode = @Stage",
+            new { SrcRun = header.SourceScheduleRunId ?? 0, Pi = first.PiNo, Stage = first.StageCode },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 10);
+        var blocked = raw.Where(r => r.DispatchStatus == "FAILED" && !string.IsNullOrWhiteSpace(r.FailureCode))
+                         .OrderBy(r => r.DispatchId).FirstOrDefault();
+
+        var batch = new MesStatusBatchRowDto
+        {
+            TaskNo = taskNo.Trim(),
+            PiNo = first.PiNo ?? string.Empty,
+            StageCode = first.StageCode,
+            InstructionNo = first.InstructionNo,
+            WorkOrderType = first.WorkOrderType,
+            MaterialCode = first.MaterialCode,
+            DeptCode = raw.Select(r => r.DeptCode).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x)),
+            OperationCount = raw.Count,
+            PlannedStart = raw.Min(r => r.PlannedStart),
+            PlannedEnd = raw.Max(r => r.PlannedEnd),
+            BatchQty = batchQtyRow,
+            Uom = raw.Select(r => r.Uom).FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)),
+            CreatedCount = raw.Count(r => r.DispatchStatus == "CREATED"),
+            PendingCount = raw.Count(r => r.DispatchStatus == "PENDING"),
+            FailedCount = raw.Count(r => r.DispatchStatus == "FAILED"),
+            OtherCount = raw.Count(r => r.DispatchStatus != "CREATED" && r.DispatchStatus != "PENDING" && r.DispatchStatus != "FAILED"),
+            WorkOrderCount = woNos.Count,
+            WorkOrderNo = woNos.Count > 0 ? woNos.OrderBy(x => x, StringComparer.Ordinal).First() : null,
+            WorkOrderStatus = woNos.Count > 0
+                && woStatus.TryGetValue(woNos.OrderBy(x => x, StringComparer.Ordinal).First(), out var fs) ? fs.St : null,
+            WorkOrderStatusMixed = woNos.Count > 1,
+            Reported = repRow?.Present == 1,
+            PlannedQtyReported = repRow?.PlannedQtyReported,
+            GoodQty = repRow?.GoodQty,
+            ScrapQty = repRow?.ScrapQty,
+            ReworkQty = repRow?.ReworkQty,
+            RemainingQty = repRow?.RemainingQty,
+            LastReportTime = repRow?.LastReportTime,
+            BlockCode = blocked?.FailureCode,
+            BlockReason = blocked?.FailureReason
+        };
+
+        return new MesStatusBatchDetailDto { Found = true, Batch = batch, Operations = ops, WorkOrders = workOrders };
+    }
+
+    private sealed class MesBatchDispatchRawRow
+    {
+        public string OperationCode { get; set; } = string.Empty;
+        public string? OperationName { get; set; }
+        public string DispatchStatus { get; set; } = string.Empty;
+        public string? MesWorkOrderNo { get; set; }
+        public string? FailureCode { get; set; }
+        public string? FailureReason { get; set; }
+        public decimal Quantity { get; set; }
+        public string Uom { get; set; } = string.Empty;
+        public DateTime? PlannedStart { get; set; }
+        public DateTime? PlannedEnd { get; set; }
+        public string? ResourceCode { get; set; }
+        public string? PiNo { get; set; }
+        public string? StageCode { get; set; }
+        public string? InstructionNo { get; set; }
+        public string? WorkOrderType { get; set; }
+        public string? MaterialCode { get; set; }
+        public string? DeptCode { get; set; }
+        public long DispatchId { get; set; }
+        public decimal? GoodQty { get; set; }
+        public decimal? ScrapQty { get; set; }
+        public decimal? ReworkQty { get; set; }
+        public decimal? RemainingQty { get; set; }
+        public DateTime? LastReportTime { get; set; }
+    }
+
+    private sealed class MesWoStatusRow
+    {
+        public string? Wo { get; set; }
+        public string? St { get; set; }
+        public DateTime? Upd { get; set; }
+    }
+
+    private sealed class MesRepAggRow
+    {
+        public int Present { get; set; }
+        public decimal? PlannedQtyReported { get; set; }
+        public decimal? GoodQty { get; set; }
+        public decimal? ScrapQty { get; set; }
+        public decimal? ReworkQty { get; set; }
+        public decimal? RemainingQty { get; set; }
+        public DateTime? LastReportTime { get; set; }
     }
 
     private sealed class MesPvHeader

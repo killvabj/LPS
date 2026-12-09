@@ -46,6 +46,8 @@ public sealed class K06LandedBatchNotRepairedTests
     public void 全部批都已完整落定_返回空_不重建()
     {
         var constraints = Plans("P", ("EB|P|001", 5m), ("EB|P|002", 5m));
+        // 必须给图：否则「无图 ⇒ 不可判 ⇒ 空」会让本用例**假通过**（不是真的判成完整）。
+        AddRoute(constraints, MaterialId, "OP10");
         var scheduleResult = WithLandedTask("EB|P|001", 5m);
         scheduleResult.ScheduledTasks.Add(Task("T2", "EB|P|002", 5m));
 
@@ -59,6 +61,9 @@ public sealed class K06LandedBatchNotRepairedTests
     public void 单批部分落定_只修剩余量()
     {
         var constraints = Plans("P", ("EB|P|001", 10m));
+        // 0号位 v1.47 §4.1：图缺失一律「不可判」、不产生修复单元（2026-12-09）⇒
+        //   要验证「部分落定只修剩余」，必须先给出可解析的必要 OP。
+        AddRoute(constraints, MaterialId, "OP10");
         var scheduleResult = WithLandedTask("EB|P|001", 5m);
 
         var unit = Assert.Single(
@@ -72,6 +77,8 @@ public sealed class K06LandedBatchNotRepairedTests
     public void 单批完整落定_返回空()
     {
         var constraints = Plans("P", ("EB|P|001", 10m));
+        // 必须给图：否则「无图 ⇒ 不可判 ⇒ 空」会让本用例**假通过**（不是真的判成完整）。
+        AddRoute(constraints, MaterialId, "OP10");
         var scheduleResult = WithLandedTask("EB|P|001", 10m);
 
         Assert.Empty(PhaseFourLocalRepair.ExpandRepairUnitsForTest(Demand("P", 10m), scheduleResult, constraints));

@@ -66,6 +66,68 @@ public sealed class K06NonContiguousBatchSolveAsyncTests
         }
     }
 
+    /// <summary>
+    /// **0号位 v1.53 §4 点名的补强**：同一夹具（13/13/12/12、父 50、子件可供 25）
+    /// 必须钉住**实际 U 与子件合法消费**，不能只断言「有 Task 且各 Quantity=12」：
+    /// <list type="number">
+    ///   <item>合法落定 12，**未排 38**（父总 50 − 12），原因须是业务未排而非技术失败；</item>
+    ///   <item>子件 C 合法消费 **24**（12 × 单耗 2），C 产出 25 ⇒ **余 1**；</item>
+    ///   <item>失败批的身份与未排原因可追溯（不是只给一个汇总数）。</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    public async Task 前两批13失败_实到U38_子件消费24余1_失败身份可追()
+    {
+        var request = Build();
+        // 手动跑 P1→P5：只为了拿到 `constraints`，直接断**四账上的真实消费**。
+        var constraints = new PhaseOneConstraintBuilder().BuildConstraints(request);
+        var initial = new PhaseTwoInitialScheduler().Schedule(request, constraints, System.Threading.CancellationToken.None);
+        var diagnostics = new PhaseThreeDiagnostics().Diagnose(request, initial, constraints);
+        var repair = new PhaseFourLocalRepair().Repair(
+            request, initial, diagnostics, constraints, System.Threading.CancellationToken.None);
+        var result = new PhaseFiveCompression().Compress(
+            request, initial, repair, diagnostics, constraints, System.Threading.CancellationToken.None);
+
+        Assert.True(result.Success, result.ErrorMessage);
+
+        var pTasks = result.FinalTasks.Where(t => t.SourceDraftId == "P").ToList();
+        Assert.All(pTasks, t => Assert.Equal(12m, t.Quantity));
+
+        // ① 父 P 未排 38，且是业务未排（带真实原因），不是技术失败。
+        var pUnscheduled = result.UnscheduledTasks
+            .Where(u => string.Equals(u.DraftId, "P", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(pUnscheduled);
+        var pUnscheduledQty = pUnscheduled.Sum(u => u.UnscheduledQty);
+        Assert.True(pUnscheduledQty == 38m,
+            $"P 未排量期望 38，实际 {pUnscheduledQty}；明细="
+            + string.Join(" | ", pUnscheduled.Select(u => $"{u.DraftId}:{u.UnscheduledQty}:{u.Reason}")));
+        Assert.All(pUnscheduled, u =>
+            Assert.False(string.IsNullOrWhiteSpace(u.Reason), "未排必须带真实原因"));
+
+        // ② 子件 C：产出 25；被 P 合法消费 24 ⇒ 余 1（不得按整条边 100 消费、也不得消费 26）。
+        var cProduced = result.FinalTasks
+            .Where(t => t.SourceDraftId == "C")
+            .Sum(t => t.Quantity);
+        Assert.Equal(25m, cProduced);
+
+        // ③ **子件合法消费 24**：以四账为准（Pegging 是供给归属，不是消费）。
+        Assert.Equal(24m, constraints.SharedSupplyConsumedQty.GetValueOrDefault("C"));
+        Assert.Equal(24m, constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(("P", "C")));
+        Assert.All(
+            constraints.SharedSupplyConsumedBySource.Where(kv => kv.Key.ChildKey == "C"),
+            kv => Assert.Equal(24m, kv.Value));
+        Assert.All(
+            constraints.SharedSupplyCommittedByParentSource.Where(kv => kv.Key.Parent == "P" && kv.Key.Child == "C"),
+            kv => Assert.Equal(24m, kv.Value));
+
+        // Pegging 记的是「供给归属」：整批 25 挂到 P（不是消费 24）。二者口径不同，不能互相顶替。
+        var peggedToP = result.PhysicalPeggingDrafts
+            .Where(p => p.UpstreamMaterialId == ChildMaterial && p.DownstreamMaterialId == ParentMaterial)
+            .Sum(p => p.Quantity);
+        Assert.Equal(25m, peggedToP);
+    }
+
     private static DomainSolveRequest Build()
         => new()
         {

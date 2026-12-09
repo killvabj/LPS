@@ -252,6 +252,8 @@ public class ScheduleController : ControllerBase
         [FromQuery] DateTime? from = null,
         [FromQuery] DateTime? to = null,
         [FromQuery] int[]? resourceIds = null,
+        [FromQuery] int resourceOffset = 0,   // 12-09 方案甲：设备分页起点（ResourceId 升序；显式清单忽略恒 0）
+        [FromQuery] int resourceLimit = 0,    // 12-09 方案甲：设备分页步长（缺省/≤0=200，上限 200=日历解析件同额）
         CancellationToken cancellationToken = default)
     {
         if (Request.Query.ContainsKey("resourceIds[]") || Request.Query.ContainsKey("resourceIds[0]"))
@@ -265,7 +267,8 @@ public class ScheduleController : ControllerBase
             return ApiResponse<LPS.APS.Core.Dto.ResourceLoadResultDto>.Fail(409, blockReason);
 
         var data = await _queryService.GetResourceLoadAsync(
-            GetCurrentUserId(), planVersionId, from, to, resourceIds, cancellationToken);
+            GetCurrentUserId(), planVersionId, from, to, resourceIds, cancellationToken,
+            resourceOffset: resourceOffset, resourceLimit: resourceLimit);
         return ApiResponse<LPS.APS.Core.Dto.ResourceLoadResultDto>.Success(data);
     }
 

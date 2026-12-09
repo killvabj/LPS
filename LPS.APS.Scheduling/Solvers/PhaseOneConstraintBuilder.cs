@@ -987,7 +987,20 @@ internal class PhaseOneConstraintBuilder
                 prevRoutingStage = stageCode;
             }
 
-            // 循环结束时 run 若还非空 = 链尾那段（无 ToStageCode）⇒ 按上方注释**不登记**。
+            // ── 0号位 v2.29 §2.2（2026-12-09）：「**连续多个纯 LT**」──────────────
+            //   循环结束时 run 若还非空 = 链尾那段（无 ToStageCode）。
+            //   旧实现**不登记**：调用方只能拿到「必要 Stage 自己那一段」的 LT，
+            //   链尾若连续有两个以上无 Routing 段（如 BJ_SURF → CN_SURF），中间那段的等待会被整段漏掉
+            //   ⇒ 齐套时点算早。
+            //   现在以 **`ToStageCode = 空`** 登记这一段：
+            //     · `RoutelessLeadTimePolicy.FindLegs` 要求 from/to 精确匹配非空 ⇒ 其它消费方不会命中；
+            //     · 只有「必要 Stage 无工序」的纯 LT 完成证据（`SharedSupplyLedger`）会按它**逐段**推进。
+            //   因此**不改变**任何既有调用方的行为，也不与 `StageTimingNodeBuilder` 双计。
+            if (run is { Count: > 0 } && prevRoutingStage is not null)
+            {
+                steps.Add(new ConstraintContext.RoutelessLeadStep(
+                    prevRoutingStage, string.Empty, run));
+            }
 
             if (steps.Count > 0)
             {

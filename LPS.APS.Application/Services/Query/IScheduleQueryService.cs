@@ -109,7 +109,9 @@ public interface IScheduleQueryService
     /// 一行=设备×业务日；①分子=当日切片 Task 小时、分母=三级继承解析可用小时（**复用 <c>IResourceCalendarService.ResolvePreviewAsync</c> 同一解析件**，不抄第二份）；
     /// ②分母恒 16h（v0.2：休息日不改分母、非真实可用时间）；③=当日计划 Setup/当日 Task 小时——
     /// **Setup 权威=1号位 Solver 落库产物；现无持久列 ⇒ SetupHoursAvailable=false、③按"未具备数据条件"不适用（禁重匹配/禁 Duration 代，Q-b 原文）**。
-    /// 零合法可用小时=不适用（禁 0、禁套 8h/全天）。from/to 必填（缺⇒ArgumentException 真400）、窗 ≤31 天、设备 ≤200。
+    /// 零合法可用小时=不适用（禁 0、禁套 8h/全天）。from/to 必填（缺⇒ArgumentException 真400）、窗 ≤31 天；
+    /// 设备维度：单次 ≤200（=日历解析件同额），发现路径 `resourceOffset/resourceLimit` 分页（ResourceId 升序）
+    /// 并回 `resourceTotal`；显式清单超 200=**fail-soft 截断**（resourcesTruncated=true，不再 400）——12-09 方案甲。
     /// 域/部门 Scope 与甘特同件；越权=ScopeDenied、PV 不存在=VersionExists=false。
     /// </summary>
     Task<LPS.APS.Core.Dto.ResourceLoadResultDto> GetResourceLoadAsync(
@@ -118,7 +120,10 @@ public interface IScheduleQueryService
         DateTime? from,
         DateTime? to,
         IReadOnlyList<int>? resourceIds = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        // 12-09 方案甲：设备维度分页（ResourceId 升序）；显式清单超 200=fail-soft 截断不再 400。
+        int resourceOffset = 0,
+        int resourceLimit = 0);
 
     /// <summary>
     /// 甘特「资源×时间桶」聚合（三步走·第 2 步，2026-10-30 复函九条定稿）。

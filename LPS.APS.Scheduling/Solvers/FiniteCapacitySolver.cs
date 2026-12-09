@@ -294,6 +294,18 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
         }
         SolverDiagnostics.EndPhase(p2, 2);
 
+        // ── 2026-12-09（0号位 v2.30 §G6）：Phase2 结束检查点 ──
+        //   `APS_SOLVE_CHECKPOINT_DIR` 未设 ⇒ `TryWriteStage` 第一行返回，零分配、零 I/O、零行为变化；
+        //   任何写盘异常都在内部吞掉，**不影响求解结果**。
+        SolveCheckpoint.TryWriteStage(
+            "Phase2",
+            request,
+            constraints,
+            scheduleResult.ScheduledTasks,
+            scheduleResult.UnscheduledDemandKeys,
+            scheduleResult.PiStageCommitted,
+            scheduleResult.AllocationTaskShare);
+
         // 2026-11-14 探针：Phase2 交付时的同资源重叠（`APS_P5_OVERLAP_PROBE=1` 才写，零行为变更）
         PhaseFiveCompression.ProbeOverlaps("AFTER_PHASE2", scheduleResult.ScheduledTasks);
         // 2026-11-16 探针：Phase2 交付时的跨物料 TaskDependency 越序（`APS_P5_XMAT_PROBE=1` 才写）
@@ -381,6 +393,16 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
             PhaseFiveCompression.ProbeOverlaps("AFTER_PHASE4", combined);
             // 2026-11-16 探针：Phase4 之后的跨物料 TaskDependency 越序
             PhaseFiveCompression.ProbeCrossMaterial("AFTER_PHASE4", combined, request, constraints);
+
+            // ── 2026-12-09（0号位 v2.30 §G6）：Phase4 结束检查点（`combined` 就是 P5 真实入参）──
+            SolveCheckpoint.TryWriteStage(
+                "Phase4",
+                request,
+                constraints,
+                combined,
+                repairResult.StillUnscheduledKeys,
+                scheduleResult.PiStageCommitted,
+                scheduleResult.AllocationTaskShare);
         }
 
         // ═══════════════════════════════════════════════
@@ -392,7 +414,24 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
         var p5 = SolverDiagnostics.StartPhase();
         // R11-2（0号位 2026-10-28 §R11-2）：Run 的 token 必须真正进入 Phase5 —— 此前只有 Phase2/4 收 token，
         //   Phase5 内 `CancellationToken` 0 命中 ⇒ 一旦进入就不可停（PV190 实测单段 12 分钟不可中断）。
-        var finalResult = phase5.Compress(request, scheduleResult, repairResult, diagnostics, constraints, cancellationToken);
+        // ── 2026-12-09（0号位 v2.30 §G6）：P5 失败/取消时先保全「失败前状态」再原样上抛 ──
+        //   未启用检查点时 `p5EntryTasks` 为空表、`ExecuteWithCheckpoint` 直接执行 ⇒ 零额外复制。
+        IReadOnlyList<FinalTaskDraft> p5EntryTasks = Array.Empty<FinalTaskDraft>();
+        if (SolveCheckpoint.IsEnabled)
+        {
+            var entry = new List<FinalTaskDraft>(
+                scheduleResult.ScheduledTasks.Count + repairResult.RepairedTasks.Count);
+            entry.AddRange(scheduleResult.ScheduledTasks);
+            entry.AddRange(repairResult.RepairedTasks);
+            p5EntryTasks = entry;
+        }
+
+        var finalResult = SolveCheckpoint.ExecuteWithCheckpoint(
+            "Phase5",
+            request,
+            constraints,
+            p5EntryTasks,
+            () => phase5.Compress(request, scheduleResult, repairResult, diagnostics, constraints, cancellationToken));
         SolverDiagnostics.EndPhase(p5, 5);
 
         // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2）：P4/P5 汇总只作诊断正文 ──

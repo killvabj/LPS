@@ -29,9 +29,17 @@ public sealed class ResourceLoadResultDto
     /// <summary>本次实际统计窗（naive 业务日边界，含首末两日）。</summary>
     public DateTime From { get; init; }
     public DateTime To { get; init; }
-    /// <summary>参与统计的设备数。</summary>
+    /// <summary>本次**返回**的设备数（分页页内量）。</summary>
     public int ResourceCount { get; init; }
-    /// <summary>未显式给 resourceIds 且窗内设备 &gt;200 ⇒ true（本次只统计前 200 台，页面须提示收窄）。</summary>
+    /// <summary>12-09 方案甲：**窗内排产设备总数**（发现路径=COUNT DISTINCT 全量；显式清单=授权匹配数）。
+    /// 前端可说"共 {ResourceTotal} 台，本次第 {页}"。ScopeDenied/无窗=null（**不是 0**）。</summary>
+    public int? ResourceTotal { get; init; }
+    /// <summary>本次设备分页起点（ResourceId 升序；显式清单模式恒 0）。12-09 方案甲。</summary>
+    public int ResourceOffset { get; init; }
+    /// <summary>本次设备分页步长（请求值夹 [1,200]；=日历解析件同额）。12-09 方案甲。</summary>
+    public int ResourceLimit { get; init; }
+    /// <summary>**还有剩余**（12-09 语义重定义，方案甲）：发现路径=offset+返回 &lt; total；
+    /// 显式清单=清单超单次 200 上限被截断（**fail-soft，不再 400**）。页面须提示"未看全/已截断"。</summary>
     public bool ResourcesTruncated { get; init; }
     public List<ResourceLoadRowDto> Rows { get; init; } = new();
     /// <summary>Setup 权威时长（1号位 Solver 产物）当前是否可回溯——false 时 ③ 恒不适用（Q-b 裁：不得用重匹配/Duration 代）。缺=数据未具备完整条件，非页面缺陷。</summary>

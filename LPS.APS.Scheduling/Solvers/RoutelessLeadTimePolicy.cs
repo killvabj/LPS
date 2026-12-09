@@ -65,11 +65,36 @@ internal static class RoutelessLeadTimePolicy
         DateTime cursor,
         out DateTime end,
         out bool resolved)
+        => TryAdvance(request, constraints, demand, fromStageCode, toStageCode, cursor,
+            out end, out resolved, out _);
+
+    /// <summary>
+    /// 与 <see cref="TryAdvance(DomainSolveRequest?, ConstraintContext, LogicalProductionDemand, string?, string?, DateTime, out DateTime, out bool)"/>
+    /// 同一实现，并额外回答 **「这一段是否登记过任何 leg」**（0号位 v2.29 §2.2
+    /// 「仅查链尾参数可能掩盖中间缺段」）。
+    ///
+    /// <para>为什么要这个出参：<c>resolved == false</c> 有两种完全不同的原因 ——
+    /// ① **整段没有任何 leg 登记**（链尾段本来就不登记，可由链尾参数兜底）；
+    /// ② **有 leg、但某一片未解析或 WORK 推进失败**（= 中间缺段，**不得跳过它**去只算链尾，
+    ///    否则会算早）。调用方必须能区分，不能把它们混成一个 false。</para>
+    /// </summary>
+    public static bool TryAdvance(
+        DomainSolveRequest? request,
+        ConstraintContext constraints,
+        LogicalProductionDemand demand,
+        string? fromStageCode,
+        string? toStageCode,
+        DateTime cursor,
+        out DateTime end,
+        out bool resolved,
+        out bool anyLegRegistered)
     {
         end = cursor;
         resolved = false;
+        anyLegRegistered = false;
 
         var legs = FindLegs(constraints, demand, fromStageCode, toStageCode);
+        anyLegRegistered = legs is { Count: > 0 };
         if (legs is null || legs.Count == 0 || request is null)
         {
             return false;

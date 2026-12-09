@@ -1439,8 +1439,23 @@ internal class PhaseFiveCompression
         List<FinalTaskDraft> tasks,
         DomainSolveRequest request,
         ConstraintContext constraints)
+        => SnapshotPhase5InputsTo(
+            Environment.GetEnvironmentVariable("APS_PHASE5_SNAPSHOT_DIR"), tasks, request, constraints);
+
+    /// <summary>仅供测试：显式目录版（避免进程级环境变量在并行测试中互串）。</summary>
+    internal static void SnapshotPhase5InputsForTest(
+        string? dir,
+        List<FinalTaskDraft> tasks,
+        DomainSolveRequest request,
+        ConstraintContext constraints)
+        => SnapshotPhase5InputsTo(dir, tasks, request, constraints);
+
+    private static void SnapshotPhase5InputsTo(
+        string? dir,
+        List<FinalTaskDraft> tasks,
+        DomainSolveRequest request,
+        ConstraintContext constraints)
     {
-        var dir = Environment.GetEnvironmentVariable("APS_PHASE5_SNAPSHOT_DIR");
         if (string.IsNullOrWhiteSpace(dir))
         {
             return;
@@ -1529,6 +1544,28 @@ internal class PhaseFiveCompression
     /// `context.json` 的载体：**Phase2/Phase4 运行期登记**、`request` 重建不出来的六张表。
     /// 全部摊平成字符串键/值，避免 `RoutePathKey` 这类结构体字典键导致 JSON 无法往返。
     /// </summary>
+    /// <summary>
+    /// **测试/离线重放用**：从快照目录读回 `context.json`（与写入端同一 JSON 选项）。
+    /// 读不到或反序列化为 null ⇒ 抛异常（不得把缺失当"空快照"继续跑）。
+    /// </summary>
+    internal static Phase5ContextSnapshot LoadContextSnapshot(string dir)
+    {
+        var path = System.IO.Path.Combine(dir, "context.json");
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+        };
+        var snapshot = System.Text.Json.JsonSerializer.Deserialize<Phase5ContextSnapshot>(
+            System.IO.File.ReadAllBytes(path), options);
+        if (snapshot is null)
+        {
+            throw new InvalidOperationException("context.json 反序列化为 null: " + path);
+        }
+
+        return snapshot;
+    }
+
     internal sealed class Phase5ContextSnapshot
     {
         /// <summary>需求键 → 该需求自决方向（`FORWARD`/`BACKWARD`/`MIXED`）。</summary>
@@ -2166,7 +2203,9 @@ internal class PhaseFiveCompression
 
             if (slot == null)
             {
-                windows?.Add(new TimeWindow(myOccStart, task.PlannedEndTime));
+                // 2026-12-09（G5）：改为**有序插入**（原为尾部追加 ⇒ 破坏升序 ⇒ 下游每次找槽都要整趟重排）。
+                PhaseTwoInitialScheduler.AddOccupancyWindow(
+                    occupancy, null, resourceId, new TimeWindow(myOccStart, task.PlannedEndTime));
                 continue;
             }
 
@@ -2176,14 +2215,18 @@ internal class PhaseFiveCompression
             // 仅严格增益 + 不越后继序界才移动（稳定性红线）
             if (newStart >= task.PlannedStartTime || newEnd > orderCeil)
             {
-                windows?.Add(new TimeWindow(myOccStart, task.PlannedEndTime));
+                // 2026-12-09（G5）：改为**有序插入**（原为尾部追加 ⇒ 破坏升序 ⇒ 下游每次找槽都要整趟重排）。
+                PhaseTwoInitialScheduler.AddOccupancyWindow(
+                    occupancy, null, resourceId, new TimeWindow(myOccStart, task.PlannedEndTime));
                 continue;
             }
 
             // ── 落地移动：替换 Task（init-only → 重建）、刷新占用/索引/完成时间 ──
             if (!positionInTasks.TryGetValue(task, out var idx))
             {
-                windows?.Add(new TimeWindow(myOccStart, task.PlannedEndTime));
+                // 2026-12-09（G5）：改为**有序插入**（原为尾部追加 ⇒ 破坏升序 ⇒ 下游每次找槽都要整趟重排）。
+                PhaseTwoInitialScheduler.AddOccupancyWindow(
+                    occupancy, null, resourceId, new TimeWindow(myOccStart, task.PlannedEndTime));
                 continue;
             }
             var movedTask = WithTimes(task, newStart, newEnd);
@@ -2207,14 +2250,9 @@ internal class PhaseFiveCompression
                 slotInResource[movedTask] = packedSlot;
             }
 
-            if (windows != null)
-            {
-                windows.Add(new TimeWindow(newStart - setup, newEnd));
-            }
-            else
-            {
-                occupancy[resourceId] = new List<TimeWindow> { new TimeWindow(newStart - setup, newEnd) };
-            }
+            // 2026-12-09（G5）：同上，按有序插入写回（原为尾部追加）。
+            PhaseTwoInitialScheduler.AddOccupancyWindow(
+                occupancy, null, resourceId, new TimeWindow(newStart - setup, newEnd));
 
             completionByDemand[task.SourceDraftId] = index.BySource[task.SourceDraftId].Max(t => t.PlannedEndTime);
         }
@@ -3065,7 +3103,20 @@ internal class PhaseFiveCompression
         //   必要量必须由它独立推导，不能只信台账已提交量 —— 否则「已落 50/账 20」会按 20 通过。
         IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand = null)
         => ComputeLedgerReadyTimes(
-            request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand, out _);
+            request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand, out _, out _);
+
+    /// <summary>
+    /// 同上，并带出「**账口径不可证**」的子件集合（0号位 v2.29 §2.4：
+    /// `RepairCrossMaterialInversions` 在 ATS 生成前若拿不到可证明必要份额 ⇒ **不做不安全移动**）。
+    /// 这里只把「错账 / 边身份未知 / 时间未知」入集；「真实无账」仍走合法连续前缀，不入集。
+    /// </summary>
+    private static Dictionary<(string Parent, string Child), DateTime> ComputeLedgerReadyTimes(
+        DomainSolveRequest request,
+        List<FinalTaskDraft> tasks,
+        ConstraintContext constraints,
+        out IReadOnlySet<string> refusedChildren)
+        => ComputeLedgerReadyTimes(
+            request, tasks, constraints, false, null, out _, out refusedChildren);
 
     /// <summary>
     /// 同上，并带出「已知不足」的边（0号位 v2.24 §2.2 反例③：**已知不足不得静默放行**）。
@@ -3077,7 +3128,24 @@ internal class PhaseFiveCompression
         bool reportSupplyGaps,
         IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand,
         out List<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficientOut)
+        => ComputeLedgerReadyTimes(
+            request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand,
+            out knownInsufficientOut, out _);
+
+    /// <summary>
+    /// 最内层实现：同时带出「已知不足」的边与「**账口径不可证**」的子件集合。
+    /// </summary>
+    private static Dictionary<(string Parent, string Child), DateTime> ComputeLedgerReadyTimes(
+        DomainSolveRequest request,
+        List<FinalTaskDraft> tasks,
+        ConstraintContext constraints,
+        bool reportSupplyGaps,
+        IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand,
+        out List<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficientOut,
+        out IReadOnlySet<string> refusedChildrenOut)
     {
+        var refusedChildren = new HashSet<string>(StringComparer.Ordinal);
+        refusedChildrenOut = refusedChildren;
         var ready = new Dictionary<(string, string), DateTime>();
         knownInsufficientOut = new List<(string, string, decimal, decimal)>();
         if (constraints.CrossMaterialEdges.Count == 0) return ready;
@@ -3101,6 +3169,11 @@ internal class PhaseFiveCompression
         // 0号位 v2.23 §2.2：跨 child 汇总「已知不足 / 不可判」边，最后只记**一条**诊断，避免刷屏。
         var knownInsufficient = new List<(string Parent, string Child, decimal Required, decimal Available)>();
         var undecidableTotal = 0;
+        var ledgerMismatchTotal = 0;
+        // 0号位 v2.29 §2.4：拒绝回退前缀的 child 数，**按类别分开计数**（失败诊断必须同源且可辨）。
+        var refusedLedgerMismatch = 0;
+        var refusedAmbiguousEdge = 0;
+        var refusedEmptyTimeline = 0;
 
         foreach (var group in constraints.CrossMaterialEdges.GroupBy(kv => kv.Key.Child, StringComparer.Ordinal))
         {
@@ -3119,13 +3192,37 @@ internal class PhaseFiveCompression
             //   一旦释放形成来源空洞（A 让出 T1 的 40，B 仍占 T1 20 + T2 20），该假定会把 B 的两笔
             //   重排成「B 独占 T1 40」，把 A 的空洞填掉、把本可 T1 齐套的父件推到 T2 ——
             //   正是 0号位 明令不得再用「未扣的完整 timeline 推日期」的那类错。
-            if (TryComputeReadyTimesBySource(
-                    constraints, ledgerIndex, childKey, parents, timeline,
-                    out var bySourceReady, out var undecidableForChild, knownInsufficient,
-                    landedRequiredByEdge))
+            var bySourceStatus = TryComputeReadyTimesBySource(
+                constraints, ledgerIndex, childKey, parents, timeline,
+                out var bySourceReady, out var undecidableForChild, out var ledgerMismatchForChild,
+                knownInsufficient, landedRequiredByEdge);
+
+            // 账本错位独立计数（不论本 child 是否求成）—— 与「已知不足」「时间未知」分开。
+            ledgerMismatchTotal += ledgerMismatchForChild;
+            undecidableTotal += undecidableForChild;
+
+            if (bySourceStatus == ReadySourceStatus.Ok)
             {
-                undecidableTotal += undecidableForChild;
                 foreach (var kv in bySourceReady) ready[kv.Key] = kv.Value;
+                continue;
+            }
+
+            // ── 0号位 v2.29 §2.4（2026-12-09）：**错账不得 prefix、退 upEnd 或借空闲源** ──
+            //   旧实现把「负账 / 超容量 / 来源消失 / 边歧义 / 无账」混成一个 false，一律退前缀 ——
+            //   等于拿**错位的账**推出一个看似合法的日期（借别人的源）。
+            //   现在只有「真实无账」（本子件没有任何已消费明细）才许可合法连续前缀；
+            //   其余类别一律不给台账时点，保留既有 Task 事实，由硬门禁如实失败。
+            if (bySourceStatus != ReadySourceStatus.NoLedger)
+            {
+                // 账口径不可证（错账 / 边身份未知 / 时间未知）⇒ 记入集合：
+                //   调用方（如 P5 越序修复）不得再拿 childEnd+lag 兜底做移动。
+                refusedChildren.Add(childKey);
+                switch (bySourceStatus)
+                {
+                    case ReadySourceStatus.LedgerMismatch: refusedLedgerMismatch++; break;
+                    case ReadySourceStatus.AmbiguousEdge: refusedAmbiguousEdge++; break;
+                    case ReadySourceStatus.EmptyTimeline: refusedEmptyTimeline++; break;
+                }
                 continue;
             }
 
@@ -3155,7 +3252,8 @@ internal class PhaseFiveCompression
 
         // 0号位 v2.23 §2.2：把两类缺口分开登记（只上报，不改判）。
         //   为什么只记一条：真实规模下可能是上万条边，逐条 TraceNote 会淹掉日志。
-        if (reportSupplyGaps && (knownInsufficient.Count > 0 || undecidableTotal > 0))
+        if (reportSupplyGaps && (knownInsufficient.Count > 0 || undecidableTotal > 0 || ledgerMismatchTotal > 0
+                                  || refusedLedgerMismatch > 0 || refusedAmbiguousEdge > 0 || refusedEmptyTimeline > 0))
         {
             var sample = knownInsufficient
                 .Take(5)
@@ -3167,6 +3265,9 @@ internal class PhaseFiveCompression
                 Level = "Info",
                 Message = $"共享供给台账：**已知不足 {knownInsufficient.Count} 条边**（有可入账供给事件但合计 < 必要量 ⇒ 应局部拒绝/计真实 U）、"
                           + $"**不可判 {undecidableTotal} 条边**（无任何可用供给事件 ⇒ 只能保守下界）"
+                          + $"**；账本错位 {ledgerMismatchTotal} 条边**（来源失效/超容量/负账 ⇒ 不得据此算时点）"
+                          + $"**；拒绝回退前缀：错账 {refusedLedgerMismatch} 个子件、边身份未知 {refusedAmbiguousEdge} 个、"
+                          + $"时间未知 {refusedEmptyTimeline} 个**（均不注记时点，由硬门禁如实失败）"
                           + (knownInsufficient.Count > 0 ? "；例：" + string.Join("；", sample) : string.Empty)
             });
         }
@@ -3188,7 +3289,10 @@ internal class PhaseFiveCompression
     private static ValidationResult? CheckKnownInsufficientEdges(
         IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficient,
         List<FinalTaskDraft> tasks,
-        List<FinalTaskPeggingDraft> taskDependencies)
+        List<FinalTaskPeggingDraft> taskDependencies,
+        // 0号位 v2.29 §2.4：「已知不足仅以已存在 TaskDependency 配对触发拒绝（**未生成边不能等同未消费**）。
+        //   必要边已实际消费但缺 TaskDependency 也必须核」⇒ 传四账，用「已实际消费」补第二条判据。
+        ConstraintContext? constraints = null)
     {
         if (knownInsufficient.Count == 0) return null;
 
@@ -3216,6 +3320,29 @@ internal class PhaseFiveCompression
                         + "该边却已产生任务 ⇒ 不得按 upEnd 静默放行；应按局部未闭合处理（真实 U），不得倒推为已满足。"
                 };
             }
+
+            // ── 0号位 v2.29 §2.4：「未生成边不能等同未消费」──
+            //   该边在四账里**已实际消费**（父件确实拿了子件的供给），只是没生成 TaskDependency 配对；
+            //   缺依赖行不是「没用过」⇒ 同样必须判违例，不得因此放行。
+            if (constraints is not null)
+            {
+                var consumed = constraints.SharedSupplyCommittedByEdge.GetValueOrDefault((parentKey, childKey));
+                if (consumed > 0m)
+                {
+                    return new ValidationResult
+                    {
+                        IsValid = false,
+                        ErrorMessage =
+                            $"K06_SHARED_SUPPLY_UNREACHED|parent={parentKey}|child={childKey}"
+                            + $"|required={required.ToString("0.####", CultureInfo.InvariantCulture)}"
+                            + $"|available={available.ToString("0.####", CultureInfo.InvariantCulture)}"
+                            + $"|consumed={consumed.ToString("0.####", CultureInfo.InvariantCulture)}"
+                            + " 共享供给按真实足迹判定为**已知不足**，且该边**已实际消费**"
+                            + "（四账有记账，但缺 TaskDependency 配对）：缺依赖行不能等同未消费，"
+                            + "应按局部未闭合处理（真实 U），不得倒推为已满足。"
+                    };
+                }
+            }
         }
 
         return null;
@@ -3225,8 +3352,9 @@ internal class PhaseFiveCompression
     internal static string? CheckKnownInsufficientEdgesForTest(
         IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficient,
         List<FinalTaskDraft> tasks,
-        List<FinalTaskPeggingDraft> taskDependencies)
-        => CheckKnownInsufficientEdges(knownInsufficient, tasks, taskDependencies)?.ErrorMessage;
+        List<FinalTaskPeggingDraft> taskDependencies,
+        ConstraintContext? constraints = null)
+        => CheckKnownInsufficientEdges(knownInsufficient, tasks, taskDependencies, constraints)?.ErrorMessage;
 
     /// <summary>
     /// 测试钩子：直接跑 <see cref="ComputeLedgerReadyTimes"/>（**逐字同一份实现**），
@@ -3250,6 +3378,16 @@ internal class PhaseFiveCompression
     ///
     /// <para>只在 `landed > 0` 时入表；未入表的边由调用方回退台账口径。</para>
     /// </summary>
+    /// <summary>
+    /// 测试钩子：与生产**同一份实现**（不另写折算公式）。
+    /// 用于钉住「线性折算 / 多批汇总 / 多边回退 / 超额封顶 / 小数折算」这四处（0号位 v2.29 §2.4）。
+    /// </summary>
+    internal static Dictionary<(string Parent, string Child), decimal> BuildLandedRequiredByEdgeForTest(
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand)
+        => BuildLandedRequiredByEdge(request, constraints, landedOriginalShareByDemand);
+
     private static Dictionary<(string Parent, string Child), decimal> BuildLandedRequiredByEdge(
         DomainSolveRequest request,
         ConstraintContext constraints,
@@ -3307,10 +3445,12 @@ internal class PhaseFiveCompression
         decimal required,
         decimal tolerance,
         out DateTime? reached,
-        out decimal ownTotal)
+        out decimal ownTotal,
+        out string failReason)
     {
         reached = null;
         ownTotal = 0m;
+        failReason = string.Empty;
 
         var eventAtBySource = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         var eventQtyBySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
@@ -3325,9 +3465,17 @@ internal class PhaseFiveCompression
         {
             if (!string.Equals(kv.Key.Parent, parentKey, StringComparison.Ordinal)) continue;
             if (kv.Value <= 0m) continue;
-            // 来源必须仍在当前时间线上，且不得超该事件真实容量（否则是账本错位，不得据此算时点）。
-            if (!eventAtBySource.TryGetValue(kv.Key.Source, out var ownAt)) return false;
-            if (kv.Value > eventQtyBySource[kv.Key.Source] + tolerance) return false;
+            // 来源必须仍在当前时间线上，且不得超该事件真实容量（否则是**账本错位**，不得据此算时点）。
+            if (!eventAtBySource.TryGetValue(kv.Key.Source, out var ownAt))
+            {
+                failReason = "SOURCE_NOT_LIVE";
+                return false;
+            }
+            if (kv.Value > eventQtyBySource[kv.Key.Source] + tolerance)
+            {
+                failReason = "CAPACITY_EXCEEDED";
+                return false;
+            }
             ownSlices.Add(new SupplyEvent(ownAt, kv.Value, kv.Key.Source));
             ownTotal += kv.Value;
         }
@@ -3340,7 +3488,37 @@ internal class PhaseFiveCompression
         return true;
     }
 
-    private static bool TryComputeReadyTimesBySource(
+    /// <summary>
+    /// P5 逐来源口径的**结果分类**（0号位 v2.29 §2.4）。
+    ///
+    /// <para>原文：「必须区分真实无账且可证明合法连续前缀、已知不足、身份/时间未知、错账；
+    /// **错账不得 prefix、退 upEnd 或借空闲源**」。</para>
+    /// <para>⇒ 只有 <see cref="NoLedger"/>（本子件确实没有任何已消费明细）才允许退回
+    /// 「业务顺序连续前缀」；其余失败类别一律**不给时点**，由硬门禁如实失败，
+    /// 不再拿错位的账、歧义的边或空时间线推出一个看似合法的日期。</para>
+    /// </summary>
+    internal enum ReadySourceStatus
+    {
+        /// <summary>逐来源口径成立。</summary>
+        Ok,
+
+        /// <summary>真实无账：本子件没有任何已消费明细 —— 合法连续前缀回退的**唯一**许可。</summary>
+        NoLedger,
+
+        /// <summary>
+        /// **错账**：负账 / 来源总账与逐父明细不符 / 来源已不在当前时间线 / 超出事件容量 /
+        /// 本父足迹不合法。不得 prefix（否则等于借别人的源、或替错账圆场）。
+        /// </summary>
+        LedgerMismatch,
+
+        /// <summary>**身份未知**：同父同子多边 / 已登记歧义 —— 无法证明哪条边消费了哪些来源。</summary>
+        AmbiguousEdge,
+
+        /// <summary>**时间未知**：时间线上没有任何可用供给事件（含被剔除的自身生产占位）。</summary>
+        EmptyTimeline
+    }
+
+    private static ReadySourceStatus TryComputeReadyTimesBySource(
         ConstraintContext constraints,
         SharedSupplyLedger.SupplyLedgerIndex ledgerIndex,
         string childKey,
@@ -3348,6 +3526,9 @@ internal class PhaseFiveCompression
         IReadOnlyList<SupplyEvent> timeline,
         out Dictionary<(string Parent, string Child), DateTime> ready,
         out int undecidableEdges,
+        // 0号位 v1.47 §2.2 鉴别反例③：**账本错位**（来源失效/超容量）独立计数，
+        //   与「已知不足」「时间未知」分开 —— 三类必须走不同出口。
+        out int ledgerMismatchEdges,
         // 0号位 v2.23 §2.2：必须区分「已知不足」与「不可判」——
         //   已知不足 = 有可入账供给事件、但合计 < 本边必要量 ⇒ 应局部拒绝 / 真实 U；
         //   不可判   = 台账里没有任何可用供给事件（LT-only / 时间未知）⇒ 只能保守下界。
@@ -3359,10 +3540,12 @@ internal class PhaseFiveCompression
 
         ready = new Dictionary<(string, string), DateTime>();
         undecidableEdges = 0;
-        if (timeline.Count == 0) return false;
+        ledgerMismatchEdges = 0;
+        // 时间线为空 ⇒ **时间未知**（无任何可用供给事件，含被剔除的自身生产占位）。
+        if (timeline.Count == 0) return ReadySourceStatus.EmptyTimeline;
 
         var committedTotal = constraints.SharedSupplyConsumedQty.TryGetValue(childKey, out var ct) ? ct : 0m;
-        if (committedTotal < -Tolerance) return false;
+        if (committedTotal < -Tolerance) return ReadySourceStatus.LedgerMismatch;   // 负账 = 错账
 
         // ── 0号位 v2.23 §2.2：不能只核三个**子件级总数**，必须逐键核 ──
         //   ① 每 (child, source)：总账 = 逐父明细合计，且不超该来源的真实事件容量、来源仍在 timeline；
@@ -3371,26 +3554,46 @@ internal class PhaseFiveCompression
         //
         //   v2.23 §2.3：逐父明细改读**索引**（按期建一次），不再每个 child 扫全字典。
         var byParentSource = ledgerIndex.ForChild(childKey);
-        if (byParentSource.Count == 0) return false;
 
         var bySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
         var detailBySource = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var kv in byParentSource)
         {
-            if (kv.Value < -Tolerance) return false;
+            if (kv.Value < -Tolerance) return ReadySourceStatus.LedgerMismatch;   // 负份额 = 错账
             detailBySource[kv.Key.Source] = detailBySource.GetValueOrDefault(kv.Key.Source) + kv.Value;
         }
+
+        var detailTotal = 0m;
+        foreach (var v in detailBySource.Values) detailTotal += v;
 
         // 「来源总账」仍要读一次（它不在索引里：它是写入点的原子账，不是逐父派生）。
         var hasSourceLedger = false;
         foreach (var kv in constraints.SharedSupplyConsumedBySource)
         {
             if (!string.Equals(kv.Key.ChildKey, childKey, StringComparison.Ordinal)) continue;
-            if (kv.Value < -Tolerance) return false;
+            if (kv.Value < -Tolerance) return ReadySourceStatus.LedgerMismatch;   // 负账 = 错账
             bySource[kv.Key.SourceId] = bySource.GetValueOrDefault(kv.Key.SourceId) + kv.Value;
             hasSourceLedger = true;
         }
-        if (!hasSourceLedger) return false;
+
+        // ── 0号位 v2.29 §2.4「四账集合对称」：**真实无账 = 三本账都为空** ──
+        //   旧实现只看「逐父明细为空」就判 NoLedger（可退前缀）——
+        //   若子件总消费或来源账有量、只是缺逐父明细，那是**缺一本账**（错账），
+        //   退前缀会拿残缺的账推出一个合法日期。⇒ 有任一量在，就必须判错账。
+        if (byParentSource.Count == 0)
+        {
+            return committedTotal <= Tolerance && !hasSourceLedger
+                ? ReadySourceStatus.NoLedger
+                : ReadySourceStatus.LedgerMismatch;
+        }
+
+        // 有逐父明细却没有来源总账：明细合计或子件总消费非 0 同样是缺账。
+        if (!hasSourceLedger)
+        {
+            return detailTotal > Tolerance || committedTotal > Tolerance
+                ? ReadySourceStatus.LedgerMismatch
+                : ReadySourceStatus.NoLedger;
+        }
 
         var timelineCapacity = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var e in timeline)
@@ -3406,21 +3609,23 @@ internal class PhaseFiveCompression
             var sourceTotal = bySource.GetValueOrDefault(source);
             var detailSum = detailBySource.GetValueOrDefault(source);
 
-            if (Math.Abs(sourceTotal - detailSum) > Tolerance) return false;   // 来源总账与逐父明细错位
-            if (!timelineCapacity.TryGetValue(source, out var capacity)) return false;   // 来源已不在当前 timeline
-            if (sourceTotal > capacity + Tolerance) return false;             // 超出真实事件容量
+            // 以下三条与 own-footprint 的两条同属**账本错位**（0号位 v1.47 §2.2 三分类的第三类），
+            //   独立计数 ⇒ 与「已知不足」「时间未知」走不同出口。
+            if (Math.Abs(sourceTotal - detailSum) > Tolerance) { ledgerMismatchEdges++; return ReadySourceStatus.LedgerMismatch; }   // 来源总账与逐父明细错位
+            if (!timelineCapacity.TryGetValue(source, out var capacity)) { ledgerMismatchEdges++; return ReadySourceStatus.LedgerMismatch; }   // 来源已不在当前 timeline
+            if (sourceTotal > capacity + Tolerance) { ledgerMismatchEdges++; return ReadySourceStatus.LedgerMismatch; }             // 超出真实事件容量
         }
 
         var bySourceTotal = 0m;
         foreach (var v in bySource.Values) bySourceTotal += v;
-        if (Math.Abs(bySourceTotal - committedTotal) > Tolerance) return false;
+        if (Math.Abs(bySourceTotal - committedTotal) > Tolerance) { ledgerMismatchEdges++; return ReadySourceStatus.LedgerMismatch; }
 
         // 逐边合法性：与旧口径同判 —— 歧义边/多边一律不注记（返回 false 让调用方整体退回）。
         foreach (var parentKey in parents)
         {
             var pair = (Parent: parentKey, Child: childKey);
-            if (constraints.CrossMaterialEdgeAmbiguous.Contains(pair)) return false;
-            if (!constraints.CrossMaterialEdges.TryGetValue(pair, out var edges) || edges.Count != 1) return false;
+            if (constraints.CrossMaterialEdgeAmbiguous.Contains(pair)) return ReadySourceStatus.AmbiguousEdge;
+            if (!constraints.CrossMaterialEdges.TryGetValue(pair, out var edges) || edges.Count != 1) return ReadySourceStatus.AmbiguousEdge;
         }
 
         foreach (var parentKey in parents)
@@ -3437,32 +3642,24 @@ internal class PhaseFiveCompression
             {
                 if (string.Equals(kv.Key.Parent, parentKey, StringComparison.Ordinal)) parentDetail += kv.Value;
             }
-            if (Math.Abs(edgeCommitted - parentDetail) > Tolerance) return false;
+            if (Math.Abs(edgeCommitted - parentDetail) > Tolerance) { ledgerMismatchEdges++; return ReadySourceStatus.LedgerMismatch; }
 
-            // 0号位 v2.23 §2.2：按**已落批的实际必要量**检查，不能用全边需求推迟/否定合法部分。
-            //   父件本次只合法承接 20（边总 40、另一批 U20）⇒ 只要求 20 的齐套，不按 40 否决。
-            // 2026-12-08：公式抽到 `SharedSupplyLedger.RequiredQtyForEdge`，与失败诊断共用同一份，
-            //   避免「报文里的 required」与「判定用的 required」各写一遍而分叉。
-            var required = SharedSupplyLedger.RequiredQtyForEdge(edgeCommitted, edge.RequiredQty);
-
-            // 0号位 v2.24 §2.2（原文见主账 v1.47 §2.2）：**必要量不得只取自台账**。
+            // 0号位 v2.24 §2.2 / v2.29 §2.4：**必要量不得只取自台账**。
             //   「实际必要量必须独立从合法已落批的原始需求份额/实际真实边推导，核明细足量。
             //    **合法只落 20/U30 时才需要 20，而不是账上记 20 就算合法**。」
-            //   ⇒ 能拿到「已落份额 × 边单耗」时，**它本身就是 required**；
-            //     台账口径只在拿不到已落份额时回退，且**不得用台账把它抬高**——
-            //     账上虚记会把门禁变严（与原文方向相反），账上少记则会漏判（旧 bug）。
-            //   ⚠ 2026-12-09 更正：此前写的是 `max(台账口径, landed)`，在「台账虚高、实落少」时
-            //     仍按台账判，正是原文点名要禁止的「账上记 20 就算合法」的镜像形态。
+            //   v2.29 §2.4 点名旧写法 `edgeCommitted>0 && edgeCommitted<RequiredQty ? edgeCommitted
+            //   : RequiredQty` 是「账上记多少就算多少」的镜像，并要求核「**未取得 landed 的回退**」。
+            //   ⇒ 有 landed ⇒ 用它（边需求封顶）；**没有 landed ⇒ 整条边需求**，
+            //     不得再用 `edgeCommitted` 把它调小。
+            //   ⚠ 正数下限：极端比值（landed 极小 / parentQty 极大）会让 fraction 下溢为 0 ⇒
+            //     required = 0 ⇒「永远齐套」；0/负一律按「无 landed」处理。
+            var landedRequiredValue = 0m;
             if (landedRequiredByEdge is not null
-                && landedRequiredByEdge.TryGetValue(pair, out var landedRequired)
-                // 2026-12-09（审查 LOW）：**正数下限**。极端比值（landed 极小 / parentQty 极大）
-                //   会让 `fraction = landed / parentQty` 下溢为 0 ⇒ required = 0 ⇒ 「永远齐套」。
-                //   0/负一律不覆盖，保留台账口径，由既有校验兜底。
-                && landedRequired > 0m)
+                && landedRequiredByEdge.TryGetValue(pair, out var landedRequired))
             {
-                // 超过整条边需求时按边需求封顶（`fraction ≤ 1` 理论上不会超，此处防账错）。
-                required = landedRequired > edge.RequiredQty ? edge.RequiredQty : landedRequired;
+                landedRequiredValue = landedRequired;
             }
+            var required = SharedSupplyLedger.RequiredQtyForEdge(edge.RequiredQty, landedRequiredValue);
 
             // ── 0号位 v2.24 §2.2（2026-12-08）：齐套时点必须按**本父件的真实足迹**求 ──
             //   旧实现用 `AvailableAfterOthers` + `EarliestReach`：在「A 真实绑定 S2=40@T2、S1 空 40@T1」
@@ -3477,9 +3674,12 @@ internal class PhaseFiveCompression
             //   （2026-12-09 审查 LOW：抽成共用方法 —— 失败报文此前用**池口径**求 reached，
             //     与这里的本父足迹判据不同源，会出现「报文说池子够、判定说本父没份」。）
             if (!TryComputeParentOwnReach(timeline, byParentSource, parentKey, required, Tolerance,
-                    out var reachedAt, out var ownTotal))
+                    out var reachedAt, out var ownTotal, out _))
             {
-                return false;
+                // 0号位 v1.47 §2.2 鉴别反例③：**账本错位**（来源失效 / 超容量）必须与
+                //   「已知不足」「时间未知」走**不同出口**，不能混成同一个 false。
+                ledgerMismatchEdges++;
+                return ReadySourceStatus.LedgerMismatch;
             }
             var available = SharedSupplyLedger.AvailableAfterOthers(
                 ledgerIndex, childKey, parentKey, timeline);
@@ -3517,7 +3717,7 @@ internal class PhaseFiveCompression
             ready[pair] = reachedAt.Value.AddMinutes((double)edge.LagMinutes);
         }
 
-        return true;
+        return ReadySourceStatus.Ok;
     }
 
     private static void RepairCrossMaterialInversions(
@@ -3606,7 +3806,8 @@ internal class PhaseFiveCompression
 
         // ── 0号位 v2.16 §3：越序判定改用**共享供给台账**（必要量阈值达成时点 + 适用 LT）──
         //   与 P2/P4 同一语义；台账给不出时该边仍按 max(子件完工)+lag（保守，且由硬校验兜底）。
-        var ledgerReady = ComputeLedgerReadyTimes(request, tasks, constraints);
+        // 0号位 v2.29 §2.4：带出「账口径不可证」的子件 —— 拿不到可证明必要份额时**不做不安全移动**。
+        var ledgerReady = ComputeLedgerReadyTimes(request, tasks, constraints, out var refusedChildren);
 
         var repaired = 0;
         // 拒修按**需求键去重**计数：同一父件可能在多个 pass 重复失败，不能按轮次累加成“多个父件”。
@@ -3625,6 +3826,7 @@ internal class PhaseFiveCompression
 
                 // 每个父件只算一次：取全部子件需求的 max(完工 + lag)。
                 DateTime requiredStart = DateTime.MinValue;
+                var unprovable = false;
                 foreach (var childKey in kv.Value)
                 {
                     if (string.IsNullOrEmpty(childKey)
@@ -3651,6 +3853,15 @@ internal class PhaseFiveCompression
                         // 台账：累计供给首次 ≥ 该边必要量的时点 + 适用 LT（可早于全量完工）。
                         need = ledgerTime;
                     }
+                    else if (refusedChildren.Contains(childKey))
+                    {
+                        // ── 0号位 v2.29 §2.4：**不可得则不做不安全移动** ──
+                        //   该子件账口径不可证（错账 / 边身份未知 / 时间未知）⇒ 不能拿
+                        //   `childEnd + lag` 兜底推出一个「必要时点」去移动父件：那是不可证的移动。
+                        //   整父件本轮不修，保留合法事实，由硬门禁如实失败。
+                        unprovable = true;
+                        break;
+                    }
                     else
                     {
                         var lag = TimeSpan.Zero;
@@ -3660,6 +3871,11 @@ internal class PhaseFiveCompression
                     }
 
                     if (need > requiredStart) requiredStart = need;
+                }
+                if (unprovable)
+                {
+                    refusedKeys.Add(parentKey);   // 与「找不到合法槽」同出口：不移动、不假造
+                    continue;
                 }
                 if (requiredStart == DateTime.MinValue) continue;
 
@@ -5202,21 +5418,22 @@ internal class PhaseFiveCompression
         var edge = edgeCount > 0 ? edgeList![0] : null;
         var committedEdge = constraints.SharedSupplyCommittedByEdge.TryGetValue(pair, out var ce) ? ce : 0m;
         var committedChild = constraints.SharedSupplyConsumedQty.TryGetValue(pair.Child, out var cc) ? cc : 0m;
-        var required = edge is null ? 0m : SharedSupplyLedger.RequiredQtyForEdge(committedEdge, edge.RequiredQty);
-        // 与判定同源（0号位 v2.24 §2.2 / v1.47 §2.2）：有合法已落份额时，required 就是它推导出的值，
-        //   台账口径只在拿不到已落份额时回退。`reqBasis` 随报文输出，避免「报文 50、判定按 20」的分叉。
-        var reqBasis = "EDGE";
+        // 与判定同源（0号位 v2.24 §2.2 / v2.29 §2.4）：有合法已落份额 ⇒ 用它的推导值；
+        //   **没有 ⇒ 整条边需求**（台账已提交量不得把它调小）。`reqBasis` 随报文输出，
+        //   避免「报文 50、判定按 20」的分叉。
+        var landedRequiredForDiagnostic = 0m;
         if (edge is not null && landedOriginalShareByDemand is not null)
         {
             var landedByEdge = BuildLandedRequiredByEdge(request, constraints, landedOriginalShareByDemand);
-            // 与判定同一条正数下限（见 TryComputeReadyTimesBySource 同处注释）：
-            //   0/负不覆盖，保留台账口径。
-            if (landedByEdge.TryGetValue(pair, out var landedRequired) && landedRequired > 0m)
+            if (landedByEdge.TryGetValue(pair, out var landedRequired))
             {
-                required = landedRequired > edge.RequiredQty ? edge.RequiredQty : landedRequired;
-                reqBasis = "LANDED";
+                landedRequiredForDiagnostic = landedRequired;
             }
         }
+        var required = edge is null
+            ? 0m
+            : SharedSupplyLedger.RequiredQtyForEdge(edge.RequiredQty, landedRequiredForDiagnostic);
+        var reqBasis = landedRequiredForDiagnostic > 0m ? "LANDED" : "EDGE";
 
         var index = SharedSupplyLedger.SupplyLedgerIndex.Build(constraints);
         var byParentSource = index.ForChild(pair.Child);
@@ -5232,7 +5449,7 @@ internal class PhaseFiveCompression
         //   而真实失败可能是 ownTotal < required（账本漏扣）。
         var ownResolved = TryComputeParentOwnReach(
             timeline, byParentSource, pair.Parent, required, 0.0001m,
-            out var reachedOwn, out var ownTotal);
+            out var reachedOwn, out var ownTotal, out var ownFailReason);
 
         var sb = new System.Text.StringBuilder(768);
         sb.Append("|LGR{parent=").Append(San(pair.Parent))
@@ -5248,7 +5465,9 @@ internal class PhaseFiveCompression
           // 池口径（仅供对照；判定不用它）
           .Append(",reached=").Append(reached is { } reachedAt ? T(reachedAt) : "null")
           // 判定口径（本父足迹）：null = 足迹不足以达到 required；UNRESOLVED = 账本错位
-          .Append(",reachedOwn=").Append(!ownResolved ? "UNRESOLVED" : reachedOwn is { } ro ? T(ro) : "null")
+          .Append(",reachedOwn=").Append(!ownResolved
+              ? "UNRESOLVED:" + ownFailReason   // SOURCE_NOT_LIVE / CAPACITY_EXCEEDED
+              : reachedOwn is { } ro ? T(ro) : "null")
           .Append(",ownTotal=").Append(Q(ownTotal))
           .Append('}');
 
@@ -6391,10 +6610,11 @@ internal class PhaseFiveCompression
 
         var ledgerReadyForValidation = ComputeLedgerReadyTimes(
             request, tasks, constraints, reportSupplyGaps: true, landedOriginalShareByDemand,
-            out var knownInsufficientEdges);
+            out var knownInsufficientEdges, out _);
 
         // 0号位 v2.24 §2.2 反例③：已被证明「已知不足」的边，不得因算不出时点而退回 upEnd 静默放行。
-        var insufficientViolation = CheckKnownInsufficientEdges(knownInsufficientEdges, tasks, taskDependencies);
+        var insufficientViolation = CheckKnownInsufficientEdges(
+            knownInsufficientEdges, tasks, taskDependencies, constraints);
         if (insufficientViolation != null)
         {
             return insufficientViolation;

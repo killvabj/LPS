@@ -187,7 +187,11 @@ public class SolverBenchmark
                 finalTaskTarget: target,
                 resources: fixedResources > 0 ? fixedResources : Math.Max(8, target / 500),
                 seed: 20261008,
-                maxBatchQty: EnvInt("LPS_BENCH_MAX_BATCH_QTY", 2));
+                maxBatchQty: EnvInt("LPS_BENCH_MAX_BATCH_QTY", 2),
+                // 2026-12-09（G5）：父/子维度 —— 子件物料池可独立变化（默认与 100k 用例一致取 500）。
+                materialPool: EnvInt("LPS_BENCH_MATERIAL_POOL", 500),
+                continuationRatio: EnvDouble("LPS_BENCH_CONTINUATION_RATIO", 0.30),
+                preferredRatio: EnvDouble("LPS_BENCH_PREFERRED_RATIO", 0.20));
 
             await RunProfile($"规模扫描 FinalTask≈{target:N0} (resources={request.Resources.Count})", request);
         }
@@ -366,6 +370,8 @@ public class SolverBenchmark
             ("CloneTaskList", SolverDiagnostics.Hotspot.CloneTaskList),
             ("CloneShares", SolverDiagnostics.Hotspot.CloneShares),
             ("SlotSearch", SolverDiagnostics.Hotspot.SlotSearch),
+            ("EligibleResolve(资格+排序)", SolverDiagnostics.Hotspot.EligibleResolve),
+            ("OccSortedCheck(占用有序自检)", SolverDiagnostics.Hotspot.OccSortedCheck),
             ("BatchPlanTrial(含嵌套)", SolverDiagnostics.Hotspot.BatchPlanTrial),
             ("DemandSchedule(含嵌套)", SolverDiagnostics.Hotspot.DemandSchedule),
             ("Phase4Propagation", SolverDiagnostics.Hotspot.Phase4Propagation),

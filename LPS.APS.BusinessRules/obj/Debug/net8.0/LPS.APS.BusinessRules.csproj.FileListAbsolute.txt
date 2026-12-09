@@ -1,9 +1,14 @@
+D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.deps.json
+D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.dll
+D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.BusinessRules.deps.json
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.BusinessRules.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.BusinessRules.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Core.dll
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Engine.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Shared.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Core.pdb
+D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Engine.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Shared.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug\net8.0\LPS.APS.BusinessRules.csproj.AssemblyReference.cache
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug\net8.0\LPS.APS.BusinessRules.GeneratedMSBuildEditorConfig.editorconfig
@@ -15,8 +20,3 @@ D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug\net8.0\refint\LPS.APS.BusinessRules.dll
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug\net8.0\LPS.APS.BusinessRules.pdb
 D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\obj\Debug\net8.0\ref\LPS.APS.BusinessRules.dll
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Engine.dll
-D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.BusinessRules\bin\Debug\net8.0\LPS.APS.Engine.pdb
-D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.deps.json
-D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.dll
-D:\tmp\binx2\Debug\net8.0\LPS.APS.BusinessRules.pdb

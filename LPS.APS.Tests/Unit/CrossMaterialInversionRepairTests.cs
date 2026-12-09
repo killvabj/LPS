@@ -101,6 +101,42 @@ public class CrossMaterialInversionRepairTests
             $"父件 [{p.PlannedStartTime:O}, {p.PlannedEndTime:O}] 落在 WORK [{Work0:O}, {Work1:O}] 之外");
     }
 
+    /// <summary>
+    /// 0号位 v2.29 §2.4：「P5 `RepairCrossMaterialInversions` 在 ATS 生成前用账口径的中间路径
+    /// 亦应使用**可证明必要份额**（**不可得则不做不安全移动**）」。
+    ///
+    /// <para>同一夹具，但该边四账自相矛盾（逐父明细 1、边提交 0.5）⇒ **错账**：
+    /// 不得再拿 `childEnd + lag` 兜底把父件后移 —— 那是不可证的移动。</para>
+    ///
+    /// <para>对照：真实无账（连边都没有）时仍按 `childEnd + lag` 合法后移，
+    /// 见 `父件早于子件完工_按日历找到合法槽后移`。</para>
+    /// </summary>
+    [Fact]
+    public void 账本错位_不得用childEnd兜底移动父件()
+    {
+        var childEnd = Work0.AddHours(2);
+        var tasks = new List<FinalTaskDraft>
+        {
+            Task("P1", "parent", 172051, 900, Work0, Work0.AddMinutes(30)),
+            Task("C1", "child", 824097, 901, childEnd.AddHours(-1), childEnd, "J103", "CN_MACH"),
+        };
+
+        var ctx = Ctx("parent", "child", calendars: Cal(900, 901));
+        ctx.CrossMaterialEdges[("parent", "child")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "parent", ChildKey = "child", RequiredQty = 1m, LagMinutes = 0m }
+        };
+        ctx.SharedSupplyCommittedByParentSource[("parent", "child", "TASK:#C1")] = 1m;
+        ctx.SharedSupplyConsumedBySource[("child", "TASK:#C1")] = 1m;
+        ctx.SharedSupplyConsumedQty["child"] = 1m;
+        ctx.SharedSupplyCommittedByEdge[("parent", "child")] = 0.5m;   // 与逐父明细 1 不符 ⇒ 错账
+
+        PhaseFiveCompression.RepairCrossMaterialInversionsForTest(tasks, Req(), ctx);
+
+        var p = tasks.Single(x => x.FinalDraftId == "P1");
+        Assert.Equal(Work0, p.PlannedStartTime);   // 不移动：不可证 ⇒ 不做不安全移动
+    }
+
     // ───────── 2) OFF / 跨窗：子件完工在 WORK 末端 ⇒ 不得排到非工作时间 ─────────
     [Fact]
     public void 子件完工晚于当日WORK_不得排到非工作时间()

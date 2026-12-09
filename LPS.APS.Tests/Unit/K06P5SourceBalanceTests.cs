@@ -19,8 +19,9 @@ namespace LPS.APS.Tests.Unit;
 ///     需 T1 20 + T2 20 ⇒ **T2**（与实际承接一致）。</item>
 /// </list>
 ///
-/// <para>同时钉住零回归与保守方向：逐父来源账缺失或与总量对不上时，退回旧口径，
-/// 不据此把父件算早。</para>
+/// <para>同时钉住保守方向（0号位 v2.29 §2.4）：**只有「真实无账」才许可退回业务顺序连续前缀**；
+/// 错账（与总量对不上 / 等总错位）、边身份未知（歧义/多边）、时间未知（无可用事件）
+/// 一律**不给时点**——错账不得 prefix、退 upEnd 或借空闲源。</para>
 /// <para>纯内存、合成夹具，不连库。</para>
 /// </summary>
 public sealed class K06P5SourceBalanceTests
@@ -64,11 +65,37 @@ public sealed class K06P5SourceBalanceTests
     }
 
     /// <summary>
-    /// 同一条基线，**只保留两个总量账**（旧快照/旧写入路径缺逐父来源账）⇒ 退回业务顺序前缀：
-    /// B 前缀 40 ⇒ T1、A 前缀 80 ⇒ T2。与上一条成对，证明差异来自逐父来源账。
+    /// **真实无账**（三本账全空）⇒ 允许退回业务顺序前缀：B 前缀 40 ⇒ T1、A 前缀 80 ⇒ T2。
+    /// 与上一条成对，证明差异来自逐父来源账。
+    ///
+    /// <para>v2.29 §2.4：只有「真实无账」才许可前缀；若只是**缺一本账**（总量有量、逐父明细为空），
+    /// 属错账，见下一条。</para>
     /// </summary>
     [Fact]
-    public void 缺逐父来源账_旧口径把A推到T2()
+    public void 三本账全空_退回业务顺序前缀()
+    {
+        var t1 = D0.AddHours(1);
+        var t2 = D0.AddHours(3);
+        var request = RequestWithT1T2(t1, t2);
+        var constraints = Baseline();
+        constraints.SharedSupplyCommittedByParentSource.Clear();
+        constraints.SharedSupplyCommittedByEdge.Clear();
+        constraints.SharedSupplyConsumedQty.Clear();
+        constraints.SharedSupplyConsumedBySource.Clear();
+
+        var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
+            request, new List<FinalTaskDraft>(), constraints);
+
+        Assert.Equal(t1, ready[("B", "C")]);
+        Assert.Equal(t2, ready[("A", "C")]);
+    }
+
+    /// <summary>
+    /// **四账集合不对称**（0号位 v2.29 §2.4）：只缺逐父明细、总量与来源账还在
+    /// ⇒ 这是**缺一本账**（错账），不是「真实无账」⇒ 不注记任何时点，也不退前缀。
+    /// </summary>
+    [Fact]
+    public void 缺逐父明细但总量非零_错账_不注记()
     {
         var t1 = D0.AddHours(1);
         var t2 = D0.AddHours(3);
@@ -79,8 +106,8 @@ public sealed class K06P5SourceBalanceTests
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
             request, new List<FinalTaskDraft>(), constraints);
 
-        Assert.Equal(t1, ready[("B", "C")]);
-        Assert.Equal(t2, ready[("A", "C")]);
+        Assert.DoesNotContain(("A", "C"), ready.Keys);
+        Assert.DoesNotContain(("B", "C"), ready.Keys);
     }
 
     /// <summary>释放后序 B：B 的逐来源足迹清空，A 仍只剩自己的 T1 40（不虚增）。</summary>
@@ -136,9 +163,13 @@ public sealed class K06P5SourceBalanceTests
         Assert.Equal(t2, ready[("A", "C")]);
     }
 
-    /// <summary>逐父来源账与两个总量账对不上 ⇒ 不用逐来源口径（不据此算早）。</summary>
+    /// <summary>
+    /// 逐父来源账与两个总量账对不上 ⇒ **错账**（0号位 v2.29 §2.4）：
+    /// 「错账不得 prefix、退 upEnd 或借空闲源」⇒ 本子件**一个时点都不注记**，
+    /// 也不拿前缀把 A 推到 T2（那仍然是用错位的账推出来的日期）。
+    /// </summary>
     [Fact]
-    public void 逐父来源账与总量对不上_退回旧口径()
+    public void 逐父来源账与总量对不上_错账_不得退回前缀()
     {
         var t1 = D0.AddHours(1);
         var t2 = D0.AddHours(3);
@@ -150,14 +181,16 @@ public sealed class K06P5SourceBalanceTests
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
             request, new List<FinalTaskDraft>(), constraints);
 
-        // 旧口径：B 前缀 40 ⇒ T1；A 前缀 80 ⇒ T2。
-        Assert.Equal(t1, ready[("B", "C")]);
-        Assert.Equal(t2, ready[("A", "C")]);
+        Assert.DoesNotContain(("A", "C"), ready.Keys);
+        Assert.DoesNotContain(("B", "C"), ready.Keys);   // 错账 ⇒ 不再按前缀给合法父件猜一个时点
     }
 
-    /// <summary>歧义边 ⇒ 该父件不注记（与旧口径同判：遇歧义即停，不猜）。</summary>
+    /// <summary>
+    /// 歧义边 ⇒ **边身份未知**（0号位 v2.29 §2.4）：不能证明哪条边消费了哪些来源，
+    /// 因此**整个子件**都不注记 —— 不再给「合法父件」按前缀猜一个时点。
+    /// </summary>
     [Fact]
-    public void 多义边_该父件不注记()
+    public void 多义边_边身份未知_整子件不注记()
     {
         var t1 = D0.AddHours(1);
         var t2 = D0.AddHours(3);
@@ -168,19 +201,17 @@ public sealed class K06P5SourceBalanceTests
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
             request, new List<FinalTaskDraft>(), constraints);
 
-        // 歧义父件一律不给台账下界（调用方按 max(子件完工)+lag 保守处理）。
         Assert.DoesNotContain(("A", "C"), ready.Keys);
-        // 其余合法父件仍按旧口径注记（B 在前，前缀 40 ⇒ T1）。
-        Assert.Equal(t1, ready[("B", "C")]);
+        Assert.DoesNotContain(("B", "C"), ready.Keys);
     }
 
     /// <summary>
-    /// 0号位 v2.23 §2.2：**总数全相等但来源错位**必须被拒（旧实现只比三个子件级总数会照样通过）。
+    /// 0号位 v2.23 §2.2 + v2.29 §2.4：**总数全相等但来源错位**必须被拒。
     /// 把 A/B 的 T1 明细互换后，来源总账仍是 60/20、子件总 80、逐父边 40/40 —— 只看总数完全一致，
-    /// 但 A 的边提交 40 ≠ A 的来源明细 20 ⇒ 必须退回业务顺序前缀：B 前缀 40 ⇒ T1、A 前缀 80 ⇒ T2。
+    /// 但 A 的边提交 40 ≠ A 的来源明细 20 ⇒ 属**错账**，不得退回前缀（前缀会替错账圆场）。
     /// </summary>
     [Fact]
-    public void 等总错位_逐父明细与边不对应_退回前缀口径()
+    public void 等总错位_逐父明细与边不对应_错账_不得退回前缀()
     {
         var t1 = D0.AddHours(1);
         var t2 = D0.AddHours(3);
@@ -193,8 +224,8 @@ public sealed class K06P5SourceBalanceTests
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
             request, new List<FinalTaskDraft>(), constraints);
 
-        Assert.Equal(t1, ready[("B", "C")]);
-        Assert.Equal(t2, ready[("A", "C")]);   // 退回前缀，不是逐来源口径给出的 T1
+        Assert.DoesNotContain(("A", "C"), ready.Keys);
+        Assert.DoesNotContain(("B", "C"), ready.Keys);
     }
 
     /// <summary>
@@ -217,11 +248,14 @@ public sealed class K06P5SourceBalanceTests
         constraints.SharedSupplyConsumedBySource[("C", "LINEAGE:1")] = 20m;
         constraints.SharedSupplyCommittedByParentSource[("A", "C", "LINEAGE:1")] = 20m;
 
+        // v2.29 §2.4：必要量必须由**合法已落需求份额**推导，不能拿台账已提交量调小。
+        //   父件 A 净量 40、本次只落 20 ⇒ fraction 0.5 ⇒ 边需求 40 × 0.5 = 20。
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
-            request, new List<FinalTaskDraft>(), constraints);
+            request, new List<FinalTaskDraft>(), constraints,
+            landedOriginalShareByDemand: new Dictionary<string, decimal> { ["A"] = 20m });
 
         Assert.True(ready.ContainsKey(("A", "C")),
-            "应按已落批 20 给出时点；实际键=" + string.Join(",", ready.Keys));
+            "应按已落份额推导的 20 给出时点；实际键=" + string.Join(",", ready.Keys));
         Assert.Equal(t1, ready[("A", "C")]);
     }
 

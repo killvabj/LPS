@@ -39,7 +39,7 @@ public class MesDispatchController : ControllerBase
     /// P11 状态查询列表（**B6，11-17；Q-d 裁读面=5号位**）：`GET /api/mes/status?planVersionId=…`——
     /// 一行=一个 Stage 执行批（TaskNo）。**三层状态分列互不冒充**：
     /// 下发计数（TaskDispatch 原词表）／工单状态（MESWorkOrderSnapshot）／报工数量（OperationProgressSnapshot）。
-    /// 筛选：`from/to`（计划窗，NULL 时刻恒保留=同甘特语义）、`stageCodes`/`departmentCodes`（逗号）、
+    /// 筛选：`from/to`（计划窗；12-09 裁甲=**批入选条件**，计数/起止按整批不随窗截短；NULL 时刻恒保留）、`stageCodes`/`departmentCodes`（逗号）、
     /// `piNo`、`workOrderNo`、`keyword`（物料码/TaskNo/PI 三路）、`dispatchStatus`（**批内含该态工序行**才命中，HAVING 级）。
     /// Scope：PV 域＋Factory＋Department 三重 fail-closed；越权=200+`scopeDenied`、PV 缺=`versionExists=false`。
     /// 顶层 `woSnapshotSourceUpdatedAt/opsSnapshotSourceUpdatedAt/dataCutoffTime`=快照同步面（"数据截至"列权威）；
@@ -61,7 +61,9 @@ public class MesDispatchController : ControllerBase
         [FromQuery] string? keyword = null,
         [FromQuery] string? dispatchStatus = null,
         [FromQuery] string? resourceIds = null,        // P11 H3：设备 Id 逗号多值
-        [FromQuery] string? workOrderStatuses = null,  // P11 H3：MES 工单状态逗号多值（批内任一工单命中）
+        [FromQuery] string? workOrderStatuses = null,  // P11 H3：MES 工单状态逗号多值（批内任一工单命中；12-09 E 修=补 PI 前缀 seek，52s→亚秒）
+        [FromQuery] string? instructionNo = null,      // P11 R6（12-09）：真实出荷号等值
+        [FromQuery] string? operationCodes = null,     // P11 R7（12-09）：工序码逗号多值
         [FromQuery] int pageIndex = 1,
         [FromQuery] int pageSize = 50,
         CancellationToken cancellationToken = default)
@@ -82,12 +84,16 @@ public class MesDispatchController : ControllerBase
             var woSt = string.IsNullOrWhiteSpace(workOrderStatuses)
                 ? null
                 : workOrderStatuses.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+            var opCodes = string.IsNullOrWhiteSpace(operationCodes)
+                ? null
+                : operationCodes.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
 
             var scope = await _dataScopeService.ResolveScopeAsync(GetCurrentUserId(), cancellationToken);
             var result = await _statusRepository.QueryAsync(
                 planVersionId: planVersionId, from: from, to: to, stageCodes: stages,
                 piNo: piNo, workOrderNo: workOrderNo, keyword: keyword, dispatchStatus: dispatchStatus,
                 departmentCodes: depts, resourceIds: resIds, workOrderStatuses: woSt,
+                instructionNo: instructionNo, operationCodes: opCodes,
                 allowedDomains: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Domain),
                 allowedFactories: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Factory),
                 allowedDepartments: scope.IsGlobal ? null : scope.GetValues(DataScopeTypes.Department),

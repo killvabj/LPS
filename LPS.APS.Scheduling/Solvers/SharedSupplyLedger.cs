@@ -156,6 +156,18 @@ internal static class SharedSupplyLedger
         {
             if (s.Quantity <= 0m) continue;
 
+            // ── 0号位 v2.29 §2.1：`NEW_REQUIREMENT` 是**需求自身生产占位**（`AvailableAt = DueDate`），
+            //   不是真实物料供给 ⇒ **不得作为可消费供给入账**。
+            //   ① 与真实产出叠加 ⇒「自制 14@12-10」+「真实落定 14@T1」= 事件 28，真实只有 14；
+            //   ② 需用日会被当成「料在 12-10 到」⇒ **未知 LT 也能靠需用日变成可消费时间**。
+            //   保留 DTO 与 Pegging 原分配/血缘（不删、不改 DueDate），只是 Solver 侧不当供给。
+            //   剔除后该边若**无任何可用事件** ⇒ 按主账 v1.47 `:141` ②「供给时间未知 ⇒ 不可判/未闭合」，
+            //   不是「已知不足」（不是 U），也不得据此报越序。
+            if (string.Equals(s.SupplyType, "NEW_REQUIREMENT", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             DateTime at;
             if (s.AvailableAt is { } known)
             {
@@ -249,22 +261,50 @@ internal static class SharedSupplyLedger
                 }
                 if (batchQty == decimal.MaxValue) batchQty = 0m;
 
-                // 本批的**完工时点** = 最晚那道工序的结束。
-                var lastTask = batch
-                    .Where(t => t is not null)
-                    .OrderByDescending(t => t.PlannedEndTime)
-                    .FirstOrDefault();
+                // ── 0号位 v2.29 §2.2（2026-12-09）：**缺整道必要 OP 不得发事件** ──
+                //   旧实现只对「观测到的 OP」取 min：必要 Stage 有 2 道必要 OP、只落 1 道，
+                //   照样发一笔供给事件（原文点名的洞）。现按已选真实链核该 Stage 的**每一道 OP**。
+                //   ⚠ 只在调用方传了 request/lpd/constraints 时启用（不传 ⇒ 与改前逐字一致）。
+                if (!useLeadTimeFallback
+                    && request is not null && lpd is not null && constraints is not null
+                    && !string.IsNullOrEmpty(requiredStageCode))
+                {
+                    if (!TryProveRequiredStageOpsComplete(
+                            lpd, constraints, batch.FirstOrDefault()?.ExecutionBatchDraftKey,
+                            requiredStageCode, batch.ToList(), out var provedStageQty))
+                    {
+                        continue;
+                    }
+                    batchQty = provedStageQty;
+                }
 
+                // 本批的**完工时点** = 最晚那道工序的结束。
+                //   ⚠ fallback 分支里这个「最晚完工」会被**必要链内**的最晚完工覆盖
+                //     （见 `TryProveLeadTimeOnlyCompletion` 的 `provedAt`）—— 不认链外 Task 的时间。
                 var at = batch.Max(t => t.PlannedEndTime);
                 if (useLeadTimeFallback)
                 {
-                    // 0号位 v2.28 §一：「实际必要前序」——从**本批最后完工的那道工序所在 Stage**
-                    //   推进到必要 Stage。不能随便取 StageCode（同批多 Stage 时顺序不可靠）。
-                    var fromStage = lastTask?.StageCode;
+                    // ── 0号位 v2.29 §2.2（2026-12-09）：纯 LT 段必须**逐条可证**才发事件 ──
+                    //   旧实现只要「必要 Stage 无 Task」就启用 fallback：这**不能证明**
+                    //   该段无 Routing、真实必要 Path、全部前序完成 ⇒ **缺整道必要 OP 也可能发事件**
+                    //   （放大可用供给，父件假通过）。原文要求：
+                    //   「按已选真实链、合法 time-only 身份、完整必要 OP/DAG、正确厂、匹配 LT 和 WORK
+                    //     逐段完成……**不自动退回最后有 Task 或跨不相干 Stage/Path，不增 Supply**」。
+                    //   ⇒ 任一条件证不出来就 continue（不产事件）—— 不猜、不靠「最后完工的那条 Task」。
+                    if (!TryProveLeadTimeOnlyCompletion(
+                            request!, lpd!, constraints!, batch.Key, requiredStageCode!, batch.ToList(),
+                            out var provedQty, out var provedAt, out var fromStage,
+                            out var tailHours, out var tailFact))
+                    {
+                        continue;
+                    }
+
+                    batchQty = provedQty;   // 只认**必要链上各 OP** 的瓶颈量（不夹带链外 Task）
+                    at = provedAt;          // 只认**必要链上**的最晚完工（不认链外 Task 的时间）
 
                     RoutelessLeadTimePolicy.TryAdvance(
                         request, constraints!, lpd!, fromStage, requiredStageCode, at,
-                        out var advancedAt, out var resolved);
+                        out var advancedAt, out var resolved, out var anyLegRegistered);
 
                     // ── 链尾兜底（0号位 v2.28 §一「甲」的必要补充）──────────────────
                     //   `BuildRoutelessLeadSteps` 对**链尾那段**（无 ToStageCode）**不登记**
@@ -273,60 +313,57 @@ internal static class SharedSupplyLedger
                     //   ⇒ 拿不到 leg ⇒ resolved=false ⇒ 若就此放弃，本例仍只会看到 12-10。
                     //   甲 的口径本来就是「以**真实 StageLeadTimeParam**、实际必要前序、适用 WORK 窗口」，
                     //   不依赖「是否登记成 leg」⇒ 这里直接按 (MaterialId, StageCode) 精确命中取 LT。
-                    if (!resolved && request is not null)
+                    //
+                    //   ⚠ `tailHours` / `tailFact` 由 `TryProveLeadTimeOnlyCompletion` 按
+                    //     `StageTimingNodeBuilder.ResolveLeadTime` **同源**口径解析并已校验：
+                    //     MISSING（含值域外脏层级）/ 负 LT / `IsLeadTimeOnly != true` ⇒ 那里就直接
+                    //     continue 了，走不到这里 —— 不存在「把 72h 兜底当真实 LT」的路径。
+                    //
+                    //   ── 0号位 v2.29 §2.2（2026-12-09）：**不能掩盖中间缺段** ──
+                    //     `resolved == false` 有两种原因，必须分开：
+                    //       ① **整段没有任何 leg 登记**（链尾段本来就不登记）⇒ 才许用链尾参数兜底；
+                    //       ② **有 leg、但某一片未解析/窗口不足**（中间缺段）⇒ 若还拿链尾参数兜底，
+                    //          等于跳过中间那段等待时间 ⇒ 齐套时点**算早**。此时不产事件。
+                    if (!anyLegRegistered)
                     {
-                        // ── 缺 LT 判据必须与 `StageTimingNodeBuilder` **同源** ─────────────────────
-                        //   0号位 v2.28 §一 逐字：「缺真实LT按**既有 STAGE_LEADTIME_MISSING**及
-                        //   原未排/未闭合治理；**未知不得作可消费时间**」。
-                        //   「既有」实现的口径（`StageTimingNodeBuilder.BuildCore:509`）：见到
-                        //   `MatchLevel == STAGE_LEADTIME_MISSING` ⇒ 该段**不产段、不推游标**，
-                        //   只留 Issue（`:185-197` 注释：「不产出时间段、不推进游标，不使用 0 或 72h 臆造时长」）。
-                        //   ⚠ 2026-12-09 实测（`PeggingOrchestrator.cs:13416-13423`）：MISSING 行的
-                        //     `LeadTimeHours` 是 **72**（3 天兜底），**不是 0**。若这里直接读
-                        //     `LeadTimeHours`，等于把 72h 臆造时长当成真实 LT 用 ——
-                        //     正是 0号位 2026-10-15 第九轮 §3.1「**不使用 0 或 72h 臆造时间**」禁止的。
-                        //   ⇒ 复用 `ResolveLeadTime`（它已封装「4 值合法 ⇒ 透传值；否则回落 MISSING」），
-                        //     不另写一份值域判断：两处口径一旦分叉，「排程约束」与「事后描述」就对不上
-                        //     （`StageTimingNodeBuilder.MissingLevel:59-61` 的既有告诫）。
-                        var tailIndex = new Dictionary<(int MaterialId, string StageCode), StageLeadTimeFact>();
-                        foreach (var fact in request.StageLeadTimes)
+                        // ── 0号位 v2.29 §2.2「**连续多个纯 LT**」──────────────────────────
+                        //   旧实现只拿「必要 Stage 自己那一段」的 LT：链尾若连续两段以上
+                        //   无 Routing（如 BJ_SURF → CN_SURF），中间那段等待被整段漏掉 ⇒ 算早。
+                        //   现按 Phase1 以 `ToStageCode = 空` 登记的**链尾段**逐段推进；
+                        //   没有这类登记（无工艺链数据）才退回单段口径（零回归）。
+                        var trailingStatus = TryAdvanceTrailingRoutelessStages(
+                            request, constraints!, lpd!, fromStage, requiredStageCode!, at,
+                            out var trailingEnd);
+
+                        if (trailingStatus == TrailingAdvance.Unprovable)
                         {
-                            if (fact is null) continue;
-                            if (!string.Equals(fact.StageCode, requiredStageCode, StringComparison.Ordinal)) continue;
-                            tailIndex[(fact.MaterialId, fact.StageCode ?? string.Empty)] = fact;
+                            // 链尾段存在但证明不了（必要时点不在段内 / 某段缺 LT / 窗口不足）
+                            //   ⇒ 不产事件，不用单段口径把它"补"回去。
+                            continue;
                         }
 
-                        var (hours, tailLevel) = StageTimingNodeBuilder.ResolveLeadTime(
-                            tailIndex, lpd!.MaterialId, requiredStageCode!);
-                        var tailFact = tailIndex.GetValueOrDefault((lpd!.MaterialId, requiredStageCode!));
-
-                        // MISSING（含值域外的脏层级）⇒ 与「未解析」同判，不产事件。
-                        // 负 LT 仍按「不产事件」处理（负值会让时钟倒退，见既有口径：不做符号判断，
-                        //   但本函数不作为可消费时间使用）。
-                        if (!string.Equals(tailLevel, StageTimingNodeBuilder.MissingLevel, StringComparison.Ordinal)
-                            && hours >= 0m)
+                        if (trailingStatus == TrailingAdvance.Applied)
                         {
-                            if (hours <= 0m)
-                            {
-                                // LT = 0 是合法命中值：时间确定，不需要 WORK 窗口。
-                                resolved = true;
-                                advancedAt = at;
-                            }
-                            else if (StageTimingNodeBuilder.TryAdvanceByWorkHours(
-                                         request, lpd!, requiredStageCode!, at, hours,
-                                         out var tailEnd, out _,
-                                         // 2026-12-09 修正（独立审查 MEDIUM）：链尾无工序段正是典型的
-                                         //   time-only 段，必须把 `IsLeadTimeOnly` 传下去 —— 它决定走
-                                         //   「FACTORY_LEVEL 窗口」还是「查部门上下文再按 DEPARTMENT_LEVEL」。
-                                         //   不传 ⇒ 链尾多无部门上下文 ⇒ 直接返回 false ⇒ **不产事件**，
-                                         //   正是本修复要解决的洞对 LT>0 静默失效
-                                         //   （`StageTimingNodeBuilder.BuildCore:551-557` 是传的，两处必须一致）。
-                                         isLeadTimeOnly: tailFact?.IsLeadTimeOnly ?? false,
-                                         stageFactoryIdByDemandStage: constraints!.StageFactoryIdByDemandStage))
-                            {
-                                resolved = true;
-                                advancedAt = tailEnd;
-                            }
+                            resolved = true;
+                            advancedAt = trailingEnd;
+                        }
+                        else if (tailHours <= 0m)
+                        {
+                            // LT = 0 是合法命中值：时间确定，不需要 WORK 窗口。
+                            resolved = true;
+                            advancedAt = at;
+                        }
+                        else if (StageTimingNodeBuilder.TryAdvanceByWorkHours(
+                                     request, lpd!, requiredStageCode!, at, tailHours,
+                                     out var tailEnd, out _,
+                                     // 链尾无工序段正是典型 time-only 段：必须传 `IsLeadTimeOnly`，
+                                     //   它决定走「FACTORY_LEVEL 窗口」还是「查部门上下文再按 DEPARTMENT_LEVEL」
+                                     //   （`StageTimingNodeBuilder.BuildCore:551-557` 同样传，两处必须一致）。
+                                     isLeadTimeOnly: tailFact!.IsLeadTimeOnly,
+                                     stageFactoryIdByDemandStage: constraints!.StageFactoryIdByDemandStage))
+                        {
+                            resolved = true;
+                            advancedAt = tailEnd;
                         }
                     }
 
@@ -353,61 +390,407 @@ internal static class SharedSupplyLedger
     }
 
     /// <summary>
-    /// 同一 `(Stage, OP)` 内多笔 Task 的**可用量**：按计划时间区间判断是「合法独立片」还是「重复表示」。
+    /// 纯 LT 段（必要 Stage 无工序）的**完成可证性**（0号位 v2.29 §2.2）。
     ///
-    /// <para>0号位 v2.28 §二 只给了口径（「同 OP 合法独立片可累加，不盲取 max、sum、min」；
-    /// 最小反例「同 OP 合法 4+6 与重复记录」），**没给判据**。本方法取：
-    /// 时间区间**互不重叠** ⇒ 合法独立片，量累加；**重叠** ⇒ 无法断言是两次独立生产，
-    /// 按同一物理片的重复表示处理，簇内取 **max**（100,100 ⇒ 100）。</para>
+    /// <para>逐条核，缺一不可 —— 任一条证不出来就返回 <c>false</c>，调用方**不产事件**：</para>
+    /// <list type="number">
+    ///   <item><b>已选真实链</b>：能解析出本批（或本需求）选定的 Path 及其 `RoutingGraph`；
+    ///         无图 / 空图 / 路径不可解析 ⇒ 证明不了必要 OP 与 DAG；</item>
+    ///   <item><b>time-only 身份</b>：该 Path 在必要 Stage **没有任何工序**（有工序 = 真必要 OP 没排，
+    ///         不得用 LT 冒充完成），且 LT 事实显式 `IsLeadTimeOnly = true`；</item>
+    ///   <item><b>匹配 LT</b>：`ResolveLeadTime` 不得回落 MISSING、不得为负；</item>
+    ///   <item><b>完整必要 OP</b>：链上**每一道**工序在本批都必须有落定 Task；同 OP 多笔按
+    ///         <see cref="TrySumIndependentPieces"/> 可证（不可证 ⇒ 不放行）；</item>
+    ///   <item><b>链尾身份</b>：DAG 汇点（无后继的工序）**唯一**；多个汇点 ⇒ 链尾不唯一，
+    ///         不猜「最后有 Task 的那个 Stage」。</item>
+    /// </list>
     ///
-    /// <para>区间按 `[PlannedStartTime, PlannedEndTime)` 处理：前一片结束 **≤** 后一片开始即视为
-    /// 不重叠（相邻两道不算重复；零时长片同刻开始 ⇒ 视为重叠）。</para>
+    /// <para>输出：<paramref name="batchQty"/> = 链上各 OP 的**瓶颈量**（取最小，按本批计划量封顶）；
+    /// <paramref name="at"/> = 链上最晚完工；<paramref name="fromStage"/> = 汇点所在 Stage
+    /// （LT 从它推进到必要 Stage）；<paramref name="tailHours"/>/<paramref name="tailFact"/> 供链尾兜底复用。</para>
+    /// </summary>
+    /// <summary>
+    /// 解析**已选真实链**：本批 → 本需求 → 需求自述 `(RouteCode, PathId)`，取对应 `RoutingGraph`。
+    /// 无图 / 空图 / 路径不可解析 ⇒ <c>null</c>（调用方按「证明不了 ⇒ 不发事件」处理）。
+    /// </summary>
+    private static (RoutingGraph Graph, IReadOnlyList<(OperationNodeKey Key, OperationNode Node)> Ops)?
+        TryResolveChosenPath(LogicalProductionDemand lpd, ConstraintContext constraints, string? batchKey)
+    {
+        if (!constraints.RoutingGraphs.TryGetValue(lpd.MaterialId, out var byPath) || byPath.Count == 0)
+        {
+            return null;
+        }
+
+        RoutePathKey? path = null;
+        if (!string.IsNullOrEmpty(batchKey)
+            && constraints.ChosenBatchRoutePaths.TryGetValue(batchKey!, out var chosenBatchPath))
+        {
+            path = chosenBatchPath;
+        }
+        else if (!string.IsNullOrEmpty(lpd.LogicalDemandKey)
+                 && constraints.ChosenRoutePaths.TryGetValue(lpd.LogicalDemandKey, out var chosenDemandPath))
+        {
+            path = chosenDemandPath;
+        }
+        else if (!string.IsNullOrEmpty(lpd.RouteCode) && lpd.PathId is int pathId)
+        {
+            path = RoutePathKey.Of(lpd.RouteCode!, pathId);
+        }
+
+        if (path is null || !byPath.TryGetValue(path.Value, out var graph) || graph is null)
+        {
+            return null;
+        }
+
+        var ops = new List<(OperationNodeKey Key, OperationNode Node)>();
+        foreach (var pair in graph.Operations)
+        {
+            if (pair.Value is null || string.IsNullOrEmpty(pair.Value.OperationCode)) continue;
+            ops.Add((pair.Key, pair.Value));
+        }
+
+        return ops.Count == 0 ? null : (graph, ops);
+    }
+
+    /// <summary>
+    /// 非 fallback 路径（必要 Stage **有** Task）的**必要 OP 完整性**（0号位 v2.29 §2.2）。
     ///
-    /// <para>⚠ 判据只用 Task 自带的计划区间，不引入路由图；「整道必要 OP 缺失」仍看不出来
-    /// （§4.1 同一洞，不在此伪判）。</para>
+    /// <para>旧实现只对「观测到的 OP」取 min：必要 Stage 有 2 道必要 OP、只落 1 道，
+    /// 照样发一笔供给事件 —— 即原文点名的「**缺整道必要 OP 仍可能发事件**」。</para>
+    ///
+    /// <para>现按已选真实链核：图里该必要 Stage 的**每一道 OP** 都必须在本批落定
+    /// （同 OP 多笔按 <see cref="TrySumIndependentPieces"/> 可证）；量取这些 OP 的瓶颈值。
+    /// 无图 / 图里没有该 Stage 的工序 / 缺任一道 OP ⇒ 不产事件。</para>
+    /// </summary>
+    private static bool TryProveRequiredStageOpsComplete(
+        LogicalProductionDemand lpd,
+        ConstraintContext constraints,
+        string? batchKey,
+        string requiredStageCode,
+        IReadOnlyList<FinalTaskDraft> batchTasks,
+        out decimal batchQty)
+    {
+        batchQty = 0m;
+
+        var resolvedPath = TryResolveChosenPath(lpd, constraints, batchKey);
+        if (resolvedPath is null) return false;
+
+        var requiredOps = new List<OperationNode>();
+        foreach (var (_, node) in resolvedPath.Value.Ops)
+        {
+            if (string.Equals(node.StageCode, requiredStageCode, StringComparison.Ordinal))
+            {
+                requiredOps.Add(node);
+            }
+        }
+        if (requiredOps.Count == 0) return false;   // 图里没有该必要 Stage 的工序 ⇒ 身份不自洽
+
+        var minQty = decimal.MaxValue;
+        foreach (var node in requiredOps)
+        {
+            var pieces = new List<FinalTaskDraft>();
+            foreach (var task in batchTasks)
+            {
+                if (task is null) continue;
+                if (!string.Equals(task.StageCode, node.StageCode, StringComparison.Ordinal)) continue;
+                if (!string.Equals(task.OperationCode, node.OperationCode, StringComparison.Ordinal)) continue;
+                pieces.Add(task);
+            }
+
+            if (pieces.Count == 0) return false;   // 缺整道必要 OP ⇒ 不得发事件
+            if (!TrySumIndependentPieces(pieces, out var qty)) return false;
+
+            if (lpd.NetOutputQty > 0m && qty > lpd.NetOutputQty) qty = lpd.NetOutputQty;
+            if (qty < minQty) minQty = qty;
+        }
+        if (minQty == decimal.MaxValue) return false;
+
+        batchQty = minQty;
+        return true;
+    }
+
+    /// <summary>链尾「连续多个纯 LT」的推进结果。</summary>
+    private enum TrailingAdvance
+    {
+        /// <summary>没有以 `ToStageCode = 空` 登记的链尾段 ⇒ 调用方按既有单段口径处理。</summary>
+        NotRegistered,
+
+        /// <summary>已按链尾段**逐段**推进到必要 Stage。</summary>
+        Applied,
+
+        /// <summary>链尾段存在但**证明不了** ⇒ 不产事件（不得退回单段口径把它补回去）。</summary>
+        Unprovable
+    }
+
+    /// <summary>
+    /// 按**链尾段**（Phase1 以 `ToStageCode = 空` 登记）从 <paramref name="fromStage"/> 起
+    /// 逐段推进到必要 Stage（0号位 v2.29 §2.2「连续多个纯 LT」）。
+    ///
+    /// <para>每一段都必须：LT 已解析、非负；有 `IsLeadTimeOnly = true` 的事实；
+    /// 按**该段自己的** WORK 窗口推进成功。任一段不满足 ⇒ <see cref="TrailingAdvance.Unprovable"/>。
+    /// 必要 Stage 不在链尾段里 ⇒ 顺序不可证，同样 <see cref="TrailingAdvance.Unprovable"/>。</para>
+    /// </summary>
+    private static TrailingAdvance TryAdvanceTrailingRoutelessStages(
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        LogicalProductionDemand lpd,
+        string? fromStage,
+        string requiredStageCode,
+        DateTime cursor,
+        out DateTime end)
+    {
+        end = cursor;
+        if (string.IsNullOrEmpty(lpd.LogicalDemandKey)) return TrailingAdvance.NotRegistered;
+        if (!constraints.RoutelessLeadStepsByDemand.TryGetValue(lpd.LogicalDemandKey, out var steps)
+            || steps is null || steps.Count == 0)
+        {
+            return TrailingAdvance.NotRegistered;
+        }
+
+        IReadOnlyList<ConstraintContext.RoutelessLeadLeg>? run = null;
+        foreach (var step in steps)
+        {
+            if (!string.IsNullOrEmpty(step.ToStageCode)) continue;   // 只认链尾段
+            if (!string.Equals(step.FromStageCode, fromStage ?? string.Empty, StringComparison.Ordinal)) continue;
+            run = step.Legs;
+            break;
+        }
+        if (run is null || run.Count == 0) return TrailingAdvance.NotRegistered;
+
+        var requiredIndex = -1;
+        for (var i = 0; i < run.Count; i++)
+        {
+            if (string.Equals(run[i].StageCode, requiredStageCode, StringComparison.Ordinal))
+            {
+                requiredIndex = i;
+                break;
+            }
+        }
+        if (requiredIndex < 0) return TrailingAdvance.Unprovable;   // 顺序不可证
+
+        for (var i = 0; i <= requiredIndex; i++)
+        {
+            var leg = run[i];
+            if (!leg.LeadTimeResolved) return TrailingAdvance.Unprovable;
+            if (leg.Hours < 0m) return TrailingAdvance.Unprovable;
+            if (leg.Hours <= 0m) continue;
+
+            StageLeadTimeFact? fact = null;
+            foreach (var leadFact in request.StageLeadTimes)
+            {
+                if (leadFact is null) continue;
+                if (leadFact.MaterialId != lpd.MaterialId) continue;
+                if (!string.Equals(leadFact.StageCode, leg.StageCode, StringComparison.Ordinal)) continue;
+                fact = leadFact;
+                break;
+            }
+            if (fact is null || fact.IsLeadTimeOnly != true) return TrailingAdvance.Unprovable;
+
+            if (!StageTimingNodeBuilder.TryAdvanceByWorkHours(
+                    request, lpd, leg.StageCode, end, leg.Hours,
+                    out var next, out _,
+                    isLeadTimeOnly: true,
+                    stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
+            {
+                return TrailingAdvance.Unprovable;
+            }
+
+            end = next;
+        }
+
+        return TrailingAdvance.Applied;
+    }
+
+    private static bool TryProveLeadTimeOnlyCompletion(
+        DomainSolveRequest request,
+        LogicalProductionDemand lpd,
+        ConstraintContext constraints,
+        string? batchKey,
+        string requiredStageCode,
+        IReadOnlyList<FinalTaskDraft> batchTasks,
+        out decimal batchQty,
+        out DateTime at,
+        out string? fromStage,
+        out decimal tailHours,
+        out StageLeadTimeFact? tailFact)
+    {
+        batchQty = 0m;
+        at = DateTime.MinValue;
+        fromStage = null;
+        tailHours = 0m;
+        tailFact = null;
+
+        // ① 已选真实链：本批 → 本需求 → 需求自述 Path（与 P4 `ResolveRequiredOperations` 同序）。
+        var resolvedPath = TryResolveChosenPath(lpd, constraints, batchKey);
+        if (resolvedPath is null) return false;
+
+        var (graph, pathOps) = resolvedPath.Value;
+
+        // ② time-only 身份（结构侧）：必要 Stage 在**真实链**上必须无工序。
+        foreach (var (_, node) in pathOps)
+        {
+            if (string.Equals(node.StageCode, requiredStageCode, StringComparison.Ordinal)) return false;
+        }
+
+        // ② time-only 身份（事实侧）+ 匹配 LT：解析口径与 `StageTimingNodeBuilder` 同源。
+        var tailIndex = new Dictionary<(int MaterialId, string StageCode), StageLeadTimeFact>();
+        foreach (var leadFact in request.StageLeadTimes)
+        {
+            if (leadFact is null) continue;
+            if (!string.Equals(leadFact.StageCode, requiredStageCode, StringComparison.Ordinal)) continue;
+            tailIndex[(leadFact.MaterialId, leadFact.StageCode ?? string.Empty)] = leadFact;
+        }
+
+        var (hours, level) = StageTimingNodeBuilder.ResolveLeadTime(tailIndex, lpd.MaterialId, requiredStageCode);
+        var fact = tailIndex.GetValueOrDefault((lpd.MaterialId, requiredStageCode));
+        if (fact is null || fact.IsLeadTimeOnly != true) return false;
+        if (string.Equals(level, StageTimingNodeBuilder.MissingLevel, StringComparison.Ordinal)) return false;
+        if (hours < 0m) return false;   // 负 LT 会让时钟倒退 ⇒ 不作可消费时间
+
+        // ④ 完整必要 OP：链上每道工序都必须在本批落定；同 OP 多笔必须可证独立。
+        var minQty = decimal.MaxValue;
+        var maxEnd = DateTime.MinValue;
+        foreach (var (_, node) in pathOps)
+        {
+            var pieces = new List<FinalTaskDraft>();
+            foreach (var task in batchTasks)
+            {
+                if (task is null) continue;
+                if (!string.Equals(task.StageCode, node.StageCode, StringComparison.Ordinal)) continue;
+                if (!string.Equals(task.OperationCode, node.OperationCode, StringComparison.Ordinal)) continue;
+                pieces.Add(task);
+            }
+
+            if (pieces.Count == 0) return false;   // 缺整道必要 OP ⇒ 不得发事件
+            if (!TrySumIndependentPieces(pieces, out var qty)) return false;
+
+            if (lpd.NetOutputQty > 0m && qty > lpd.NetOutputQty) qty = lpd.NetOutputQty;
+            if (qty < minQty) minQty = qty;
+
+            foreach (var task in pieces)
+            {
+                if (task.PlannedEndTime > maxEnd) maxEnd = task.PlannedEndTime;
+            }
+        }
+        if (minQty == decimal.MaxValue) return false;
+
+        // ⑤ 链尾身份：DAG 汇点必须唯一（不猜「最后有 Task 的那个 Stage」）。
+        var hasSuccessor = new HashSet<OperationNodeKey>();
+        foreach (var edges in graph.Dependencies.Values)
+        {
+            if (edges is null) continue;
+            foreach (var edge in edges)
+            {
+                if (edge is null) continue;
+                hasSuccessor.Add(edge.From);   // `Dependencies` 的值是前驱边：出现过 `From` ⇒ 该节点有后继
+            }
+        }
+
+        OperationNodeKey? sink = null;
+        foreach (var (key, _) in pathOps)
+        {
+            if (hasSuccessor.Contains(key)) continue;
+            if (sink is not null) return false;   // 多个汇点 ⇒ 链尾不唯一
+            sink = key;
+        }
+        if (sink is null) return false;
+
+        fromStage = graph.Operations[sink.Value].StageCode;
+        batchQty = minQty;
+        at = maxEnd;
+        tailHours = hours;
+        tailFact = fact;
+        return true;
+    }
+
+    /// <summary>
+    /// 同一 `(Stage, OP)` 内多笔 Task 的**可用量**：判「合法独立片」还是「同一物理片的重复表示」。
+    ///
+    /// <para><b>判据 = 真实执行身份，不是时间</b>（0号位 v2.29 §2.2 明确不认可时间区间判据：
+    /// 「时间相邻/不重叠不证物理独立，重叠也不证重复」）：</para>
+    /// <list type="number">
+    ///   <item>`ExecutionBatchDraftKey` **不同** ⇒ 不同物理批 ⇒ 独立生产 ⇒ **累加**；</item>
+    ///   <item>同一物理批内，`StageExecutionBatchDraftKey` **互不相同且都非空**
+    ///         ⇒ 独立 Stage 执行批（MES 工单级）⇒ **累加**；</item>
+    ///   <item>其余（同批同 Stage 批 / 有键为空 / 有重复键）⇒ **无法证明是两次独立生产**
+    ///         ⇒ 不可判，保守取 **max**，**绝不静默累加**。</item>
+    /// </list>
+    ///
+    /// <para>⚠ 为什么同批同 Stage 批不累加：Phase4 的有限拆分（`TrySplitOperation`）与
+    /// 「同一物理片被记录两次」在现有 Task 载体上**同形**（同批键、同 OP），无法区分。
+    /// 按 v2.29「缺证据诚实不可判，不猜」⇒ 取保守值；要判定请补真实 Slice/ATS/Allocation 身份。</para>
+    ///
+    /// <para>⚠ 本方法只看 Task 自带身份，不引入路由图；「整道必要 OP 缺失」仍看不出来。</para>
     /// </summary>
     private static decimal SumNonOverlappingPieces(IEnumerable<FinalTaskDraft> pieces)
     {
-        var ordered = pieces
-            .Where(p => p is not null)
-            .OrderBy(p => p.PlannedStartTime)
-            .ThenBy(p => p.PlannedEndTime)
-            .ThenBy(p => p.Quantity)
-            .ToList();
+        // 可证独立 ⇒ 累加；不可证 ⇒ 核心已在歧义组内取保守 max（本函数必须给出一个数）。
+        TrySumIndependentPieces(pieces, out var total);
+        return total;
+    }
 
-        if (ordered.Count == 0) return 0m;
-
-        decimal total = 0m;
-        DateTime spanStart = ordered[0].PlannedStartTime;
-        DateTime spanEnd = ordered[0].PlannedEndTime;
-        decimal spanMax = ordered[0].Quantity;
-
-        for (var i = 1; i < ordered.Count; i++)
+    /// <summary>
+    /// 同 `(Stage, OP)` 多笔 Task 的**可证独立量** —— 供给时间线与 P4 完成判定**共用同一份判据**
+    /// （0号位 v2.29 §2.2「统一必要完成判据」「不得仅按 max/min/sum 或时段判断」）。
+    ///
+    /// <para>返回 <c>true</c> ⇒ 能证明是独立生产，<paramref name="total"/> 为累加值；
+    /// 返回 <c>false</c> ⇒ **无法证明**（同物理批且 Stage 批键缺失/重复）。
+    /// 调用方按各自语义处理不可证：供给时间线取保守 max（不能不给数），
+    /// P4 判**不可判**（不给数、不改事实）。</para>
+    ///
+    /// <para>判据见 <see cref="SumNonOverlappingPieces"/> 的三条：物理批不同 ⇒ 累加；
+    /// 同批但 Stage 执行批互不相同且非空 ⇒ 累加；其余 ⇒ 不可证。</para>
+    /// </summary>
+    internal static bool TrySumIndependentPieces(IEnumerable<FinalTaskDraft> pieces, out decimal total)
+    {
+        // 同一 FinalDraftId 出现多次 ⇒ 同一条 Task 被重复喂入，先按身份去重（不是按时间猜）。
+        var list = new List<FinalTaskDraft>();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var piece in pieces)
         {
-            var piece = ordered[i];
+            if (piece is null) continue;
+            var id = piece.FinalDraftId;
+            if (!string.IsNullOrEmpty(id) && !seenIds.Add(id)) continue;
+            list.Add(piece);
+        }
 
-            // 2026-12-09 修正（独立审查 MEDIUM）：**零时长片必须按「同刻重复」处理**。
-            //   [T1,T1) 与 [T1,T1) 若只按 `Start >= spanEnd` 判会各自成簇 ⇒ 100+100=200，
-            //   正是本方法要防的「重复表示被累加」；本方法 XML 注释也写的是
-            //   「零时长片同刻开始 ⇒ 视为重叠」，此前实现与注释不符。
-            var zeroSpanOverlap = spanStart == spanEnd && piece.PlannedStartTime == spanEnd;
+        total = 0m;
+        if (list.Count == 0) return true;
 
-            if (piece.PlannedStartTime >= spanEnd && !zeroSpanOverlap)
+        var provable = true;
+
+        // ① 先按**真实物理批**分组：不同物理批 = 独立生产。
+        foreach (var byBatch in list.GroupBy(
+                     p => p.ExecutionBatchDraftKey ?? string.Empty, StringComparer.Ordinal))
+        {
+            var batchPieces = byBatch.ToList();
+            if (batchPieces.Count == 1)
             {
-                // 与前一个簇不重叠 ⇒ 合法独立片：结算上一簇，另起一簇。
-                total += spanMax;
-                spanStart = piece.PlannedStartTime;
-                spanEnd = piece.PlannedEndTime;
-                spanMax = piece.Quantity;
+                total += batchPieces[0].Quantity;
                 continue;
             }
 
-            // 与当前簇重叠 ⇒ 同一物理片的重复表示：取 max，不累加。
-            if (piece.PlannedEndTime > spanEnd) spanEnd = piece.PlannedEndTime;
-            if (piece.Quantity > spanMax) spanMax = piece.Quantity;
+            // ② 同一物理批内多笔：只有 Stage 批键**互不相同且都非空**才能证明独立。
+            var stageKeys = batchPieces
+                .Select(p => p.StageExecutionBatchDraftKey)
+                .ToList();
+
+            var allNonEmpty = stageKeys.All(k => !string.IsNullOrEmpty(k));
+            var allDistinct = allNonEmpty
+                              && stageKeys.Distinct(StringComparer.Ordinal).Count() == batchPieces.Count;
+
+            if (allDistinct)
+            {
+                total += batchPieces.Sum(p => p.Quantity);   // 独立 Stage 执行批 ⇒ 累加
+            }
+            else
+            {
+                provable = false;
+                total += batchPieces.Max(p => p.Quantity);   // 不可证 ⇒ 保守值（不放大）
+            }
         }
 
-        return total + spanMax;
+        return provable;
     }
 
     /// <summary>来源标识序号部分：`LINEAGE:{seq}` 取数值；其它来源按字典序排在后面。</summary>
@@ -1021,8 +1404,14 @@ internal static class SharedSupplyLedger
     /// <para>语义（沿用 0号位 v2.23 §2.2）：父件本次只合法承接了部分量时，只要求这部分齐套；
     /// 但**已提交量为 0 时退回整条边必要量**（无预留可依据，只能按全量保守判）。</para>
     /// </summary>
-    internal static decimal RequiredQtyForEdge(decimal edgeCommitted, decimal edgeRequiredQty)
-        => edgeCommitted > 0m && edgeCommitted < edgeRequiredQty ? edgeCommitted : edgeRequiredQty;
+    internal static decimal RequiredQtyForEdge(decimal edgeRequiredQty, decimal landedRequired)
+        // 0号位 v2.24 §2.2 / v2.29 §2.4：有合法已落份额 ⇒ 按它（边需求封顶）；
+        //   **拿不到 landed ⇒ 整条边需求** —— 不得再拿台账已提交量把它调小
+        //   （v2.29 §2.4 点名旧式 `edgeCommitted>0 && edgeCommitted<RequiredQty ? edgeCommitted : RequiredQty`
+        //    是「账上记多少就算多少」的镜像，并要求核「未取得 landed 的回退」）。
+        => landedRequired > 0m
+            ? (landedRequired > edgeRequiredQty ? edgeRequiredQty : landedRequired)
+            : edgeRequiredQty;
 
     /// <summary>在可用供给序列上求「累计首次 ≥ <paramref name="required"/>」的时点；凑不够返回 <c>null</c>。</summary>
     internal static DateTime? EarliestReach(IReadOnlyList<SupplyEvent> available, decimal required)
@@ -1176,6 +1565,171 @@ internal static class SharedSupplyLedger
             if (left > 0m) constraints.SharedSupplyConsumedQty[kv.Key] = left;
             else constraints.SharedSupplyConsumedQty.Remove(kv.Key);
             releasedByChild[kv.Key] = kv.Value;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// **按量部分释放**（0号位 v1.47 §3「真实物理移动/拆合」与 `:3191`「B 合法拆 20」）。
+    ///
+    /// <para>与 <see cref="TryReleaseCommittedParent"/> 用**同一套足迹校验**（有足迹 / 非负 /
+    /// 足迹合计等于逐父边提交量 / 不超总账 / 来源仍在当前 timeline），差别只在
+    /// **按量取足迹**而不是整片删：只撤走被释放父件在指定子件上的**指定量**，其余仍留在其名下。</para>
+    ///
+    /// <para>取足迹顺序 = **供给事件时间序**（`BuildTimelineForDemand` 的顺序），先到先撤；
+    /// 同一时点内按来源键定序 ⇒ 结果确定，不依赖字典枚举顺序。</para>
+    ///
+    /// <para>⚠ 本方法**只动账**。真实数量拆分（Task 40 → 20 + 20）要连带重算工时、
+    /// Stage 批量、下游份额，属**生产数量链**，不在本方法内。调用方拿不到该链时必须拒绝提交
+    /// （见 `K06CrossParentReleasePrototype` 的 SPLIT 分支），不得只改账不改量。</para>
+    /// </summary>
+    internal static bool TryReleaseCommittedParentPartial(
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        string parentKey,
+        IReadOnlyList<FinalTaskDraft> currentTasks,
+        IReadOnlyDictionary<string, decimal> releaseByChild,
+        out Dictionary<string, decimal> releasedByChild,
+        out string failure)
+    {
+        releasedByChild = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        failure = string.Empty;
+
+        if (releaseByChild is null || releaseByChild.Count == 0)
+        {
+            failure = "NO_RELEASE_QTY";
+            return false;
+        }
+
+        // 先全量校验并算出「撤哪些来源的多少」，任何一条不满足就整体拒绝（此时一本账都没动）。
+        var takings = new Dictionary<(string Child, string Source), decimal>();
+
+        foreach (var kv in releaseByChild)
+        {
+            var child = kv.Key;
+            var want = kv.Value;
+
+            if (want <= 0m)
+            {
+                failure = "RELEASE_QTY_NOT_POSITIVE:" + child;
+                return false;
+            }
+
+            if (!constraints.SharedSupplyCommittedByEdge.TryGetValue((parentKey, child), out var committed)
+                || committed <= 0m)
+            {
+                failure = "NO_COMMITTED:" + child;
+                return false;
+            }
+
+            if (want > committed + 0.0001m)
+            {
+                failure = $"RELEASE_EXCEEDS_COMMITTED:{child}({want}/{committed})";
+                return false;
+            }
+
+            var footprint = constraints.SharedSupplyCommittedByParentSource
+                .Where(x => string.Equals(x.Key.Parent, parentKey, StringComparison.Ordinal)
+                            && string.Equals(x.Key.Child, child, StringComparison.Ordinal)
+                            && x.Value != 0m)
+                .ToList();
+
+            if (footprint.Count == 0)
+            {
+                failure = "SOURCE_FOOTPRINT_MISSING:" + child;
+                return false;
+            }
+
+            if (footprint.Any(x => x.Value < 0m))
+            {
+                failure = "SOURCE_FOOTPRINT_NEGATIVE:" + child;
+                return false;
+            }
+
+            var footprintSum = footprint.Sum(x => x.Value);
+            if (Math.Abs(footprintSum - committed) > 0.0001m)
+            {
+                failure = $"SOURCE_FOOTPRINT_MISMATCH:{child}({footprintSum}/{committed})";
+                return false;
+            }
+
+            // 2026-12-09：与判定路径同源（传 constraints），不传会少掉「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」
+            //   那批 TASK 事件，使真实足迹被判 SOURCE_NOT_LIVE。
+            var timeline = BuildTimelineForDemand(request, currentTasks, child, constraints);
+
+            var order = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < timeline.Count; i++)
+            {
+                if (!order.ContainsKey(timeline[i].SourceId)) order[timeline[i].SourceId] = i;
+            }
+
+            var liveSources = new HashSet<string>(timeline.Select(e => e.SourceId), StringComparer.Ordinal);
+
+            var ordered = footprint
+                .OrderBy(x => order.TryGetValue(x.Key.SourceId, out var idx) ? idx : int.MaxValue)
+                .ThenBy(x => x.Key.SourceId, StringComparer.Ordinal)
+                .ToList();
+
+            var remaining = want;
+            foreach (var row in ordered)
+            {
+                if (remaining <= 0m) break;
+
+                var recorded = constraints.SharedSupplyConsumedBySource
+                    .GetValueOrDefault((child, row.Key.SourceId));
+                if (recorded + 0.0001m < row.Value)
+                {
+                    failure = $"SOURCE_LEDGER_UNDERFLOW:{child}/{row.Key.SourceId}({recorded}/{row.Value})";
+                    return false;
+                }
+
+                if (!liveSources.Contains(row.Key.SourceId))
+                {
+                    failure = $"SOURCE_NOT_LIVE:{child}/{row.Key.SourceId}";
+                    return false;
+                }
+
+                var take = row.Value < remaining ? row.Value : remaining;
+                remaining -= take;
+
+                var key = (child, row.Key.SourceId);
+                takings[key] = takings.GetValueOrDefault(key) + take;
+            }
+
+            if (remaining > 0.0001m)
+            {
+                failure = $"RELEASE_UNSATISFIED:{child}({remaining})";
+                return false;
+            }
+
+            releasedByChild[child] = want;
+        }
+
+        // ── 全部校验通过后才动账 ──
+        foreach (var kv in takings)
+        {
+            var current = constraints.SharedSupplyConsumedBySource.GetValueOrDefault(kv.Key);
+            var left = current - kv.Value;
+            if (left > 0m) constraints.SharedSupplyConsumedBySource[kv.Key] = left;
+            else constraints.SharedSupplyConsumedBySource.Remove(kv.Key);
+
+            var parentSourceKey = (parentKey, kv.Key.Child, kv.Key.Source);
+            var leftParent = constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) - kv.Value;
+            if (leftParent > 0m) constraints.SharedSupplyCommittedByParentSource[parentSourceKey] = leftParent;
+            else constraints.SharedSupplyCommittedByParentSource.Remove(parentSourceKey);
+        }
+
+        foreach (var kv in releasedByChild)
+        {
+            var edgeKey = (parentKey, kv.Key);
+            var leftEdge = constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(edgeKey) - kv.Value;
+            if (leftEdge > 0m) constraints.SharedSupplyCommittedByEdge[edgeKey] = leftEdge;
+            else constraints.SharedSupplyCommittedByEdge.Remove(edgeKey);
+
+            var leftConsumed = constraints.SharedSupplyConsumedQty.GetValueOrDefault(kv.Key) - kv.Value;
+            if (leftConsumed > 0m) constraints.SharedSupplyConsumedQty[kv.Key] = leftConsumed;
+            else constraints.SharedSupplyConsumedQty.Remove(kv.Key);
         }
 
         return true;

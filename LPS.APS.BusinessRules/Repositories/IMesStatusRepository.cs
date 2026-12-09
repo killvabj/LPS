@@ -22,6 +22,8 @@ public interface IMesStatusRepository
         IReadOnlyList<string>? departmentCodes = null,
         IReadOnlyList<int>? resourceIds = null,
         IReadOnlyList<string>? workOrderStatuses = null,
+        string? instructionNo = null,               // P11 R6（12-09）：真实出荷号等值筛选
+        IReadOnlyList<string>? operationCodes = null, // P11 R7（12-09）：工序码逗号多值
         IReadOnlySet<string>? allowedDomains = null,
         IReadOnlySet<string>? allowedFactories = null,
         IReadOnlySet<string>? allowedDepartments = null,

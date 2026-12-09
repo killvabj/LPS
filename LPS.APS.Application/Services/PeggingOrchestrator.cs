@@ -15403,8 +15403,13 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// Routing **0 条** ⇒ 起点恒空；而 5号位 计算器按同一份 StagePath 已算出 `FIRST_STAGE_PENDING @ TJ_OUTS`。
     /// 本方法把两边对齐，**不另造 Stage、不猜**。</para>
     ///
-    /// <para>只取 `FIRST_STAGE_PENDING` / `STAGE_WAITING` 两类（真实待执行 Stage）；
-    /// `UNLOCATED` 不补（位置不可证，不得当可信起点）；无 Position ⇒ 保持空（真缺数据）。</para>
+    /// <para>起点仍以 5号位 `NextOperationContext.StartStageCode` 为准（不是 `Position.StageCode`）。
+    /// 唯一例外（2026-12-09 PM v1.5）：PI **只有 XC 位置**时，计算器按设计不产 `NextOperationContext`
+    /// （XC 是 Stage 内线边仓，见 `ProductionInstructionPositionCalculator.cs:1212-1214`）；
+    /// 此时若 XC 所在 Stage 去重后唯一，按 5号位 2026-12-04 规则取 **XC 本段**补起点，
+    /// 避免落进 `FillStartStageCodesFromStageChains` 的链首兜底而把同一物理份额从上游重做。
+    /// `UNLOCATED` 不补（位置不可证，不得当可信起点）；多条 XC 不同 Stage 也不补（不猜）；
+    /// 无 Position ⇒ 保持空（真缺数据）。</para>
     /// </summary>
     // 2026-11-27：由 private 改 internal —— 供 LPS.APS.Tests 钉 Q2／Q3／Q5（权威起点 + 多片不取首）。
     internal static void FillPiStartStageCodesFromPositions(
@@ -15450,6 +15455,31 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 .ToList();
             if (starts.Count == 1)
                 startStageByPi[kv.Key] = starts[0];
+
+            // 2026-12-09（PM v1.5 两 PI 事实链）：**XC-only PI 的起点缺口**。
+            //   5号位 `CalculateNextOperationContexts` 按设计跳过 XC（XC 是 Stage 内线边仓，
+            //   不产独立执行起点）⇒ 一个 PI 只有 XC 位置时 `NextOperationContexts` 为空；
+            //   本方法随后无法填起点，`FillStartStageCodesFromStageChains` 的「链首兜底」会把
+            //   需求放到链的**最前 Stage**，可能把已在 XC 所在 Stage 的同一物理份额再上游重做一遍。
+            //   5号位 2026-12-04（冻结 07:4222）已定：XC 的下一执行阶段＝**XC 所在本段**
+            //   （`ResolveNextStageCode` 同口径）。故仅在「无任何 NextOperationContext 起点」且
+            //   XC 所在 Stage 去重后唯一时，用本段补起点；多条 XC 不同 Stage 仍留空（不猜）。
+            if (starts.Count == 0)
+            {
+                var xcStarts = kv.Value.Positions
+                    .Where(p => p.PositionType == PositionType.XC
+                                && !string.IsNullOrWhiteSpace(p.StageCode))
+                    .Select(p => p.StageCode!.Trim())
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                // 只有**全部** Position 都是 XC，且 XC Stage 唯一时，才把 XC 本段当起点；
+                //   XC + FSP/STAGE_WAITING/UNLOCATED/在途等混合形态存在“到底哪片先做”的歧义，
+                //   NextOp 又为空 ⇒ 不猜，留空交原门禁（PM v1.8 P0-F：混合/多 Stage 不唯一不猜）。
+                var allPositionsAreXc = kv.Value.Positions.Count > 0
+                                        && kv.Value.Positions.All(p => p.PositionType == PositionType.XC);
+                if (allPositionsAreXc && xcStarts.Count == 1)
+                    startStageByPi[kv.Key] = xcStarts[0];
+            }
         }
 
         if (startStageByPi.Count == 0 && ctxByPiWo.Count == 0) return;
@@ -22238,6 +22268,12 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     ///       逐片口径优先（<c>ExistingExecutionContextDto.Slices[].SliceQty</c>，T5-02 的「MES 工单执行剩余切片量」），
     ///       无片时退**工单级兼容投影**（<c>DerivedRemainingQty</c>，N=1 时二者镜像一致，见该 DTO 注释）。
     ///       按 <c>MaterialCode</c> 匹配物料身份，避免同 PI 跨物料串味（T5-03）。
+    ///       **2026-12-09（5号位 F5-Q v2.0 §三.3）**：<c>committed</c> 按三桶键分类，不再用
+    ///       “同 Stage 全部 Existing 求和”或 `IsUnlocated` 标签：
+    ///       ① 带 `LastReportResourceCode` 的实据占用；② `LocationKey=PiInventory:` 的池外待转
+    ///       （C 全为仓库位时与 Stage 实据为两桶，池内实据∩C=0）；③ 无报工设备码的派生/UNKNOWN
+    ///       （不扣、不入自由量，仅留痕）。17288733 的三桶为 805 实据 / 67 入库待转 / 128 派生，
+    ///       ⇒ StageFree=67、committed=0。
     ///
     /// 【fail-closed 与不变量（三条，任一不成立即不产该行，**绝不伪造**）】
     ///   ① 缺 <c>PI Position</c> 事实 或 该 Stage 毛量 ≤ 0 ⇒ **不产行**（1号位 记「缺 Stage 合法自由量上下文」显式未满足）；
@@ -22326,16 +22362,28 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             }
 
             // ── 毛量：同一物理池的两个视图取小（保守，不做加法；5号位 2026-10-10 五轮 §三@1「可能重叠」）──
-            var positionQty = position.Positions
+            var eligiblePositions = position.Positions
                 .Where(p => (p.PositionType == PositionType.FIRST_STAGE_PENDING
                              || p.PositionType == PositionType.STAGE_WAITING)
                             && string.Equals(p.StageCode, stage, StringComparison.Ordinal))
-                .Sum(p => p.Quantity);
+                .ToList();
+            var positionQty = eligiblePositions.Sum(p => p.Quantity);
 
             var nextOpQty = position.NextOperationContexts
                 .Where(c => c.MaterialId == materialId
                             && string.Equals(c.StartStageCode, stage, StringComparison.Ordinal))
                 .Sum(c => c.SliceQty);
+
+            // 2026-12-09 5号位 F5-Q v2.0 §三.3：**三桶键**。
+            //   ① 实据占用 = ExistingExecutionContext.Slices 中带 LastReportResourceCode 的切片；
+            //   ② 池外待转 = Position `LocationKey=PiInventory:{M工号库}`（如 17288733 的 67），独立桶；
+            //   ③ 派生/UNKNOWN = 无 LastReportResourceCode 的切片（如 128），不入扣减、不入自由量，只留痕。
+            //   若该 Stage 的 eligible Position 全部是 PiInventory 仓库位，则 Stage 侧实据执行不在 C 池内
+            //   （5号位：StageFree=C(67)−Σ(池内实据∩C)=67；805/128 均不在 C 67 池）。
+            //   ⛔ 不得再按 `IsUnlocated` 标签扣减（PM v1.8 P0-Q / 5号位 F5-Q 明确禁止）。
+            var allEligibleArePiInventory = eligiblePositions.Count > 0
+                && eligiblePositions.All(p =>
+                    (p.LocationKey ?? string.Empty).StartsWith("PiInventory:", StringComparison.OrdinalIgnoreCase));
 
             var stageFree = Math.Min(positionQty, nextOpQty);
 
@@ -22348,8 +22396,9 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
                 continue;
             }
 
-            // ── 入口已占：既有 MES 执行连续份额（A/B）在该 Stage 的执行剩余量（逐片优先，缺片退工单级兼容投影）──
-            var committed = 0m;
+            // ── 入口已占：按 5号位 F5-Q v2.0 §三.3 三桶键分类，不再用“同 Stage 全部 Existing 求和”──
+            var committedReal = 0m;      // ① 带 LastReportResourceCode 的实据执行
+            var committedDerived = 0m;   // ③ 无报工设备码的派生/UNKNOWN（不扣、不入自由量）
             if (materialCodeByKey.TryGetValue((pi, materialId), out var materialCode))
             {
                 foreach (var execution in position.ExistingExecutionContexts)
@@ -22359,17 +22408,31 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
 
                     if (execution.Slices.Count > 0)
                     {
-                        committed += execution.Slices
+                        var stageSlices = execution.Slices
                             .Where(s => string.Equals(s.StartStageCode, stage, StringComparison.Ordinal))
+                            .ToList();
+                        committedReal += stageSlices
+                            .Where(s => !string.IsNullOrWhiteSpace(s.LastReportResourceCode))
+                            .Sum(s => s.SliceQty);
+                        committedDerived += stageSlices
+                            .Where(s => string.IsNullOrWhiteSpace(s.LastReportResourceCode))
                             .Sum(s => s.SliceQty);
                     }
                     else if (string.Equals(execution.StartStageCode, stage, StringComparison.Ordinal))
                     {
-                        // 兼容投影：旧单值字段（N=1 时与唯一 Slice 镜像一致，见 ExistingExecutionContextDto 注释）
-                        committed += execution.DerivedRemainingQty;
+                        // 兼容投影：旧单值字段无报工设备码 ⇒ 只能算派生/UNKNOWN，不能当实据已占。
+                        committedDerived += execution.DerivedRemainingQty;
                     }
                 }
             }
+
+            // ② 池外待转（PiInventory 仓库位）不并入 C 的 Stage 自由池：
+            //   若 eligible Position 全是 PiInventory，则 C 池与 Stage 实据执行是两桶，池内实据∩C=0。
+            var committed = allEligibleArePiInventory ? 0m : committedReal;
+
+            _logger.LogInformation(
+                "[Pegging] §1.4(a) Stage 入口基线三桶：PI={Pi} × 物料 {MaterialId} × Stage {Stage} 位置量 {PositionQty}（全PiInventory={AllInv}）／实据占用 {CommittedReal}／派生无凭 {CommittedDerived} ⇒ 用于已占 {Committed}",
+                pi, materialId, stage, positionQty, allEligibleArePiInventory, committedReal, committedDerived, committed);
 
             // ③ clamp：位置量与执行量可能重叠，已占溢出会让门禁出负而**错误放行** ⇒ 上限取毛量。
             //   钳制前后差值**逐条记账**（不静默）：负值 = 计算/事实异常；溢出 = 「A/B 已占 ⊄ 该 Stage 自由池」，
@@ -22377,7 +22440,7 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             if (committed < 0m || committed > stageFree)
             {
                 overlapContradictions.Add(
-                    $"PI={pi}/物料{materialId}/Stage={stage}: 已占 {committed} vs 毛量 {stageFree}（差 {committed - stageFree}）");
+                    $"PI={pi}/物料{materialId}/Stage={stage}: 已占 {committed}（实据 {committedReal}，派生 {committedDerived}） vs 毛量 {stageFree}（差 {committed - stageFree}）");
             }
             if (committed < 0m) committed = 0m;
             if (committed > stageFree) committed = stageFree;

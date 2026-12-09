@@ -67,9 +67,12 @@ public sealed class K06SupplyGapClassificationTests
         Assert.Contains("A→C", note.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>台账里一个可用供给事件都没有 ⇒ 时间表为空，本方法直接返回，不产生误报。</summary>
+    /// <summary>
+    /// 台账里一个可用供给事件都没有 ⇒ **时间未知**（0号位 v2.29 §2.4 要求独立区分的四类之一）：
+    /// 不给任何时点、**不退前缀**；诊断只按「时间未知」计数，不得误报成已知不足或不可判。
+    /// </summary>
     [Fact]
-    public void 无任何可用供给事件_时间表为空_不产生诊断()
+    public void 无任何可用供给事件_时间未知_只按时间未知计数()
     {
         var request = RequestWithSupply(0m, D0.AddHours(1));   // 显式 0 行 ⇒ 时间表为空
         var constraints = new ConstraintContext();
@@ -82,8 +85,11 @@ public sealed class K06SupplyGapClassificationTests
             request, new List<FinalTaskDraft>(), constraints, reportSupplyGaps: true);
 
         Assert.Empty(ready);
-        Assert.DoesNotContain(constraints.TraceNotes,
-            n => n.ReasonCode == "K06_SHARED_SUPPLY_GAP_CLASSIFIED");
+
+        var note = Assert.Single(constraints.TraceNotes
+            .Where(n => n.ReasonCode == "K06_SHARED_SUPPLY_GAP_CLASSIFIED"));
+        Assert.Contains("已知不足 0 条边", note.Message, StringComparison.Ordinal);
+        Assert.Contains("时间未知 1 个", note.Message, StringComparison.Ordinal);
     }
 
     private static DomainSolveRequest RequestWithSupply(decimal qty, DateTime at)

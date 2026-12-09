@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading;
 using LPS.APS.Core.Dto;
 using LPS.APS.Shared.Models;
@@ -1077,13 +1078,25 @@ internal class PhaseFourLocalRepair
                     continue;
                 }
 
+                // v2.29 §2.3：**先核完整写集再提交** —— 任一子件明细缺失/合计不符 ⇒ 整单元撤销。
+                //   改前：边写边跳过，最后 Task 已 AddRange、账只提交了一部分 ⇒ 半本账 + 幽灵 Task。
+                if (!CommitSharedSupplyReservations(
+                        request, scheduleResult, result.RepairedTasks, constraints, demandKey, unitReservations,
+                        unitReservationDetails, out var reservationRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 共享供给预留明细不完整，本单元整体撤销：{reservationRefusal}"
+                    });
+                    continue;
+                }
+
                 repairedBatchCount++;
                 result.RepairedTasks.AddRange(repairedTasks);
-
-                // v2.21 §3.1-3：本单元成功才提交其实际预留（失败单元已在上面 continue，不虚占）。
-                CommitSharedSupplyReservations(
-                    request, scheduleResult, result.RepairedTasks, constraints, demandKey, unitReservations,
-                    unitReservationDetails);
 
                 landedNet[demandKey] = landedNet.TryGetValue(demandKey, out var acc0) ? acc0 + unitDemand.NetOutputQty : unitDemand.NetOutputQty;
 
@@ -1515,13 +1528,24 @@ internal class PhaseFourLocalRepair
                     continue;
                 }
 
+                // v2.29 §2.3：**先核完整写集再提交** —— 任一子件明细缺失/合计不符 ⇒ 整单元撤销。
+                if (!CommitSharedSupplyReservations(
+                        request, scheduleResult, result.RepairedTasks, constraints, unitDemandKey, unitReservations,
+                        unitReservationDetails, out var reservationRefusal))
+                {
+                    unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, scheduleResult.ScheduledTasks);
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = demandKey ?? string.Empty,
+                        ReasonCode = "K06_UNIT_REJECTED",
+                        Level = "Warning",
+                        Message = $"批 `{unitBatchKey}` 共享供给预留明细不完整，本单元整体撤销：{reservationRefusal}"
+                    });
+                    continue;
+                }
+
                 repairedBatchCount++;
                 result.RepairedTasks.AddRange(repairedTasks);
-
-                // v2.21 §3.1-3：本单元成功才提交其实际预留（失败单元不虚占整边份额）。
-                CommitSharedSupplyReservations(
-                    request, scheduleResult, result.RepairedTasks, constraints, unitDemandKey, unitReservations,
-                    unitReservationDetails);
 
                 // ── 2026-10-28（跨物料越序真因）：修复出的 Task 必须回灌 `demandCompletion` ──
                 //   原实现 `demandCompletion` 只在本方法开头由 `scheduleResult.ScheduledTasks` **建一次**、
@@ -1916,72 +1940,105 @@ internal class PhaseFourLocalRepair
     /// <summary>
     /// 0号位 v2.23 §3.3：某执行批的**真实剩余量**与「是否已完整落定」。
     ///
-    /// <para>完整性判据（优先用路由图）：该批**每一道必要工序**都已排产，且各道的最小完成量 ≥ 批净量。
+    /// <para>完整性判据：该批**每一道必要工序**都已排产，且各道的最小完成量 ≥ 批净量。
     /// 多 OP 不能直接 `Σ Task.Quantity` —— 同一批数量会在每道工序各出现一次，求和必然重复计数。</para>
     ///
-    /// <para>路由图不可解析时退回「按 (Stage, OperationCode) 分组取各组最大量、再取各组最小」：
-    /// 比旧的「有任一 Task 即算落定」严格（能识别同一工序量不足），但仍无法识别「整道工序缺失」——
-    /// 此时**宁可把该批当未落定送进修复入口**，也不把未完成当完成。</para>
+    /// <para>都是按**路由图的必要 OP 集**逐道判（0号位 v1.47 §4.1）：图缺失/空图 ⇒ 不可判；
+    /// 同 OP 多笔 ⇒ 按真实执行身份（<see cref="SharedSupplyLedger.TrySumIndependentPieces"/>）
+    /// 判可证独立，否则也不可判（0号位 v2.29 §2.2）—— 不再有「按已出现 OP 取最小」的回落。</para>
     /// </summary>
-    private static (bool Complete, decimal Remaining) BatchRemainingQty(
+    /// <summary>执行批的完成判定（0号位 v1.47 §4.1）。</summary>
+    internal enum BatchCompletion
+    {
+        /// <summary>每道必要 OP 都达到本批计划量。</summary>
+        Complete,
+
+        /// <summary>未完成，且剩余量**可算** ⇒ 可修。</summary>
+        Remaining,
+
+        /// <summary>
+        /// **不可判**：① 路由图不可解析（或为空图）⇒ 无法证明完整，也不能盲修整批（会造成重复）；
+        /// ② 同 OP 多笔但**无独立生产身份证据** ⇒ 合法分片与重复登记在 Task 载体上同形，
+        /// 取 max 会重复生产、取 sum 会少生产（0号位 v2.29 §2.2「缺证据诚实不可判，不猜」）。
+        /// 0号位 v1.47 §4.1 逐字：「图缺失不可证明完整也不能盲修整批造成重复；**局部不可判、保留合法事实**」。
+        /// </summary>
+        Undecidable
+    }
+
+    /// <summary>
+    /// 测试钩子：直接跑 <see cref="BatchRemainingQty"/>（逐字同一份实现），
+    /// 供「同 OP 多笔 ⇒ 不可判」这类**状态级**断言使用 —— 只看「有没有修复单元」
+    /// 无法区分「判完整」与「不可判」（两者都不产单元），会假通过。
+    /// </summary>
+    internal static (BatchCompletion State, decimal Remaining) BatchRemainingQtyForTest(
+        LogicalProductionDemand demand,
+        ConstraintContext constraints,
+        string batchKey,
+        decimal plannedQty,
+        IReadOnlyList<FinalTaskDraft> batchTasks)
+        => BatchRemainingQty(demand, constraints, batchKey, plannedQty, batchTasks);
+
+    private static (BatchCompletion State, decimal Remaining) BatchRemainingQty(
         LogicalProductionDemand demand,
         ConstraintContext constraints,
         string batchKey,
         decimal plannedQty,
         IReadOnlyList<FinalTaskDraft> batchTasks)
     {
-        if (plannedQty <= 0m) return (true, 0m);
-        if (batchTasks.Count == 0) return (false, plannedQty);
+        if (plannedQty <= 0m) return (BatchCompletion.Complete, 0m);
+        if (batchTasks.Count == 0) return (BatchCompletion.Remaining, plannedQty);
 
         decimal landed;
         var requiredOps = ResolveRequiredOperations(demand, constraints, batchKey);
-        if (requiredOps is { Count: > 0 })
+
+        // ── 0号位 v1.47 §4.1（2026-12-09）：**图缺失 ≠ 完整** ──
+        //   原文：「无图仅已出现 OP 分组取最小，**无法知道未出现的必要 OP，仍可能直接判 complete**。
+        //   反例：另一必要 OP 完全缺失、图无法解析，现只有一个 10 的 Task 会被判完整。」
+        //   「图缺失不可证明完整，也不能盲修整批造成重复；**局部不可判、保留合法事实**。」
+        //   ⇒ 既不算 Complete（不可证明），也不给 Remaining（盲修会重复）—— 现有 Task 原样保留。
+        if (requiredOps is null || requiredOps.Count == 0)
+        {
+            return (BatchCompletion.Undecidable, 0m);
+        }
+
         {
             landed = decimal.MaxValue;
             foreach (var (stage, op) in requiredOps)
             {
-                // ── 0号位 v2.24 §4.1（2026-12-08）：同 OP 的**合法分片必须相加**，不能取最大 ──
-                //   反例：一个合法执行批 10，同 OP 分两资源/跨窗落成 4+6。
-                //   旧实现 `max = 6` ⇒ 判「已完成 6、还剩 4」⇒ 重复修 4 件（虚增）。
-                //   封顶到本批计划量：同 OP 若出现**重复登记**（非分片），也不会把已完成算超。
-                var landedForOp = 0m;
+                // ── 0号位 v2.29 §2.2（2026-12-09）：同 OP 多笔的判据 = **真实执行身份**，不是 sum/max/时段 ──
+                //   两条冻结裁决把另外两种数字都堵死了：
+                //     · v2.24 §4.1：合法分片 4+6 **不得取 max**（会把做完 10 说成 6 ⇒ 重复修 4）；
+                //     · v2.29 §2.2：也**不得裸 sum 后封顶**（重复登记 4+4 会虚报 8）——
+                //       原话「不得仅按 max/min/sum 或时段判断」「缺证据诚实不可判，不猜」。
+                //   ⇒ 同 OP 多笔且**无独立生产身份证据**时，唯一诚实的出口是**不可判**：
+                //     不以 max 少算（重复生产），也不以 sum 多算（少生产），保留既有 Task 原样。
+                //   身份判据与供给时间线**同一份实现**（`SharedSupplyLedger.TrySumIndependentPieces`），
+                //   本合同不另写第二套，避免两处口径分叉。
+                var opPieces = new List<FinalTaskDraft>();
                 foreach (var t in batchTasks)
                 {
                     if (t is null) continue;
                     if (!string.Equals(t.OperationCode, op, StringComparison.Ordinal)) continue;
                     if (stage is not null && !string.Equals(t.StageCode, stage, StringComparison.Ordinal)) continue;
-                    landedForOp += t.Quantity;
+                    opPieces.Add(t);
                 }
+
+                if (!SharedSupplyLedger.TrySumIndependentPieces(opPieces, out var landedForOp))
+                {
+                    // 同物理批 + 同/缺 Stage 执行批键 ⇒ 合法分片与重复登记在 Task 载体上同形，
+                    //   无法证明是两次独立生产 ⇒ **局部不可判、保留合法事实**（不生成修复单元）。
+                    return (BatchCompletion.Undecidable, 0m);
+                }
+
                 if (landedForOp > plannedQty) landedForOp = plannedQty;
                 if (landedForOp < landed) landed = landedForOp;
             }
             if (landed == decimal.MaxValue) landed = 0m;
         }
-        else
-        {
-            // 回落分支同一口径：同 (Stage, OP) 的合法分片相加，封顶到本批计划量；
-            //   不同 OP 之间取**瓶颈**（最小），因为一个批要算完成必须每道必要工序都做完。
-            var landedByOp = new Dictionary<string, decimal>(StringComparer.Ordinal);
-            foreach (var t in batchTasks)
-            {
-                if (t is null) continue;
-                var key = (t.StageCode ?? string.Empty) + "|" + (t.OperationCode ?? string.Empty);
-                landedByOp[key] = landedByOp.GetValueOrDefault(key) + t.Quantity;
-            }
-
-            landed = 0m;
-            var first = true;
-            foreach (var kv in landedByOp)
-            {
-                var capped = kv.Value > plannedQty ? plannedQty : kv.Value;
-                if (first || capped < landed) landed = capped;
-                first = false;
-            }
-        }
 
         var remaining = plannedQty - landed;
-        if (remaining <= 0.0001m) return (true, 0m);
-        return (false, remaining);
+        if (remaining <= 0.0001m) return (BatchCompletion.Complete, 0m);
+        return (BatchCompletion.Remaining, remaining);
     }
 
     /// <summary>
@@ -2081,9 +2138,10 @@ internal class PhaseFourLocalRepair
                 var tasks = tasksByBatch.TryGetValue(f.ExecutionBatchDraftKey, out var list)
                     ? (IReadOnlyList<FinalTaskDraft>)list
                     : Array.Empty<FinalTaskDraft>();
-                var (complete, remaining) = BatchRemainingQty(
+                var (completion, remaining) = BatchRemainingQty(
                     demand, constraints, f.ExecutionBatchDraftKey, f.BatchQty, tasks);
-                if (complete || remaining <= 0m) continue;
+                // 只有「确实未完成且剩余可算」才修；Complete 与 **Undecidable**（图缺失）都跳过。
+                if (completion != BatchCompletion.Remaining || remaining <= 0m) continue;
 
                 var process = f.BatchQty > 0m ? f.BatchPlannedProcessQty * remaining / f.BatchQty : f.BatchPlannedProcessQty;
                 units.Add((f.ExecutionBatchDraftKey,
@@ -2105,9 +2163,9 @@ internal class PhaseFourLocalRepair
                 var tasks = tasksByBatch.TryGetValue(plan.BatchKey, out var list)
                     ? (IReadOnlyList<FinalTaskDraft>)list
                     : Array.Empty<FinalTaskDraft>();
-                var (complete, remaining) = BatchRemainingQty(
+                var (completion, remaining) = BatchRemainingQty(
                     demand, constraints, plan.BatchKey, plan.NetOutputQty, tasks);
-                if (complete || remaining <= 0m) continue;
+                if (completion != BatchCompletion.Remaining || remaining <= 0m) continue;
 
                 var process = plan.NetOutputQty > 0m
                     ? plan.PlannedProcessQty * remaining / plan.NetOutputQty
@@ -3157,36 +3215,44 @@ internal class PhaseFourLocalRepair
     /// 测试钩子：与生产**同一份实现**（不另写公式），用于钉住
     /// 「明细缺失 / 合计不符 ⇒ 四账一笔都不写」这条 0号位 v2.24 §2.1-2 的硬要求。
     /// </summary>
-    internal static void CommitSharedSupplyReservationsForTest(
+    internal static bool CommitSharedSupplyReservationsForTest(
         DomainSolveRequest request,
         InitialScheduleResult scheduleResult,
         List<FinalTaskDraft> repairedSoFar,
         ConstraintContext constraints,
         string demandKey,
         IReadOnlyDictionary<string, decimal> reservations,
-        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails = null)
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails,
+        out string failure)
         => CommitSharedSupplyReservations(
-            request, scheduleResult, repairedSoFar, constraints, demandKey, reservations, reservationDetails);
+            request, scheduleResult, repairedSoFar, constraints, demandKey, reservations, reservationDetails, out failure);
 
-    private static void CommitSharedSupplyReservations(
+    private static bool CommitSharedSupplyReservations(
         DomainSolveRequest request,
         InitialScheduleResult scheduleResult,
         List<FinalTaskDraft> repairedSoFar,
         ConstraintContext constraints,
         string demandKey,
         IReadOnlyDictionary<string, decimal> reservations,
-        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails = null)
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? reservationDetails,
+        out string failure)
     {
-        if (reservations.Count == 0) return;
+        failure = string.Empty;
+        if (reservations.Count == 0) return true;
 
-        var combinedTasks = scheduleResult.ScheduledTasks.Concat(repairedSoFar).ToList();
+        // ── 0号位 v2.29 §2.3：**先核完整写集，再一次性写** ──
+        //   改前：逐子件「缺明细 / 合计不符 ⇒ 留痕后 continue、其余照写」⇒
+        //     一个单元里部分子件提交、部分跳过，落下**半本账**；P5 再用它算齐套时点，分叉无从察觉。
+        //     而且「拒绝单个台账写入 ≠ 拒绝候选」——调用方已经把 Task 加进去了。
+        //   改后：两趟。第①趟只校验不写；任一条不满足 ⇒ 返回 false，**一本账都不动**，
+        //     由调用方连 Task/占用/两侧 Setup 一起撤销（整单元拒绝，不是部分提交）。
+        var plan = new List<(string ChildKey, List<(string SourceId, decimal Qty)> Slices, decimal Total)>();
+
         foreach (var reservation in reservations)
         {
             if (reservation.Value <= 0m) continue;
 
-            // ── 0号位 v2.23 §2.1：优先提交**检查时选中的逐来源份额** ──
-            //   旧实现用 `AllocateRange(timeline, 已消费总量, take)` 按 FIFO 重推来源 ⇒
-            //   检查说「A 占 S1 40」、提交却落成「S1 20 + S2 20」。这里改为提交同一份明细。
+            // ── 0号位 v2.23 §2.1：提交**检查时选中的逐来源份额**，不按 FIFO 重推 ──
             List<(string SourceId, decimal Qty)>? slices = null;
             if (reservationDetails is not null)
             {
@@ -3198,57 +3264,46 @@ internal class PhaseFourLocalRepair
                 if (slices.Count == 0) slices = null;
             }
 
-            // ── 0号位 v2.24 §2.1-2（2026-12-08）：明细缺失 / 合计不符 ⇒ **拒绝提交** ──
-            //   旧实现两处都「留痕后继续」：缺明细按 FIFO 重推来源并把总量记成 reservation.Value；
-            //   合计不符只提交明细部分。两者都等于**默认接受一份不同源的账**，
-            //   下游 P5 再用它算齐套时点，分叉无法察觉。
             if (slices is null)
             {
-                constraints.TraceNotes.Add(new SolveTraceNote
-                {
-                    Key = demandKey,
-                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
-                    Level = "Warning",
-                    Message = $"共享供给预留缺少逐来源明细（子件 {reservation.Key}，量 {reservation.Value}） ⇒ 本子件不提交预留；"
-                              + "未排量按真实 U 保留。"
-                });
-                continue;
+                failure = $"缺少逐来源明细（子件 {reservation.Key}，量 {reservation.Value}）";
+                return false;
             }
 
             var sliceSum = slices.Sum(s => s.Qty);
             if (Math.Abs(sliceSum - reservation.Value) > 0.0001m)
             {
-                constraints.TraceNotes.Add(new SolveTraceNote
-                {
-                    Key = demandKey,
-                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
-                    Level = "Warning",
-                    Message = $"预留明细合计 {sliceSum} ≠ 汇总预留 {reservation.Value}（子件 {reservation.Key}） ⇒ 本子件不提交预留；"
-                              + "未排量按真实 U 保留。"
-                });
-                continue;
+                failure = $"预留明细合计 {sliceSum} ≠ 汇总预留 {reservation.Value}（子件 {reservation.Key}）";
+                return false;
             }
 
-            var committed = sliceSum;
+            plan.Add((reservation.Key, slices, sliceSum));
+        }
+
+        // 第②趟：全部校验通过后才动账。
+        foreach (var (childKey, slices, total) in plan)
+        {
             foreach (var (sourceId, qty) in slices)
             {
-                var sourceKey = (reservation.Key, sourceId);
+                var sourceKey = (childKey, sourceId);
                 constraints.SharedSupplyConsumedBySource[sourceKey] =
                     constraints.SharedSupplyConsumedBySource.GetValueOrDefault(sourceKey) + qty;
                 // v2.22 §2.1：逐父 + 逐来源账，与上一条同点写入（P5 用它区分「谁占着哪一笔来源」）。
-                var parentSourceKey = (demandKey, reservation.Key, sourceId);
+                var parentSourceKey = (demandKey, childKey, sourceId);
                 constraints.SharedSupplyCommittedByParentSource[parentSourceKey] =
                     constraints.SharedSupplyCommittedByParentSource.GetValueOrDefault(parentSourceKey) + qty;
             }
 
-            constraints.SharedSupplyConsumedQty[reservation.Key] =
-                constraints.SharedSupplyConsumedQty.GetValueOrDefault(reservation.Key) + committed;
+            constraints.SharedSupplyConsumedQty[childKey] =
+                constraints.SharedSupplyConsumedQty.GetValueOrDefault(childKey) + total;
 
             // 逐父边提交账（v2.19 §2.2）：只记真实已提交量，供 P2/P4 的业务顺序前缀使用。
-            var edgeKey = (demandKey, reservation.Key);
+            var edgeKey = (demandKey, childKey);
             constraints.SharedSupplyCommittedByEdge[edgeKey] =
-                constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(edgeKey) + committed;
+                constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(edgeKey) + total;
         }
+
+        return true;
     }
 
     private static void ReportRequiredQuantityFallback(
@@ -3549,6 +3604,31 @@ internal class PhaseFourLocalRepair
     }
 
     /// <summary>
+    /// 测试钩子（K06 v1.47 §3 第三项「两侧 Setup」）：暴露**后继侧** Setup 的重解析结果。
+    ///
+    /// <para>为什么需要：`FindSlotAvoidingSuccessorSetup` 只回答「这个槽会不会顶到后继」，
+    /// 拿不到「后继的 Setup 应该改成多少」。而一次真实物理移动**两侧都要改**：
+    /// 前侧 = 本 Task 自己的 Setup（`FindSlotWithDynamicSetup` 已处理）；
+    /// 后侧 = 同资源紧邻后继的 Setup（前序物料换了 ⇒ 换型时间变了）。
+    /// 只改前侧 ⇒ 后继仍按旧物料的换型时间占资源，占用图与任务表**不一致**。</para>
+    ///
+    /// <para>⚠ 纯判定、不改值（`FinalTaskDraft` 全字段 `init`）；落值仍走
+    /// <see cref="ApplySuccessorSetupRewritesForTest"/>。</para>
+    /// </summary>
+    internal static (string? SuccessorId, decimal SetupMinutes) EvaluateSuccessorSetupForTest(
+        int resourceId,
+        TimeWindow occSlot,
+        int materialId,
+        ConstraintContext constraints,
+        List<FinalTaskDraft> tasks)
+    {
+        var successorLookup = new SuccessorLookup(tasks);
+        var (_, successor, setupMinutes) =
+            EvaluateSuccessorSetup(resourceId, occSlot, materialId, constraints, successorLookup);
+        return (successor?.FinalDraftId, setupMinutes);
+    }
+
+    /// <summary>
     /// 测试钩子（K07/R08）：把后继 Setup 重算值落到任务与占用图，验证「占用起点同步」。
     /// <para>生产调用方仍是 `TryResourceSwitchOnGraph`；本钩子不改变其行为。</para>
     /// </summary>
@@ -3815,7 +3895,11 @@ internal class PhaseFourLocalRepair
         //        故只需从「第一个 `End > windowStart` 的窗」起扫（`Start >= windowStart` 的二分位再向前回溯），
         //        被跳过的窗 `End <= windowStart <= cursor` ⇒ 对 cursor **零影响**，结果逐位一致。
         var occupied = resourceOccupancy.TryGetValue(resourceId, out var occList) ? occList : null;
-        if (occupied is not null && !IsAscendingByStart(occupied))
+        // 2026-12-09（G5）：有序自检本身单独计时（纯观测，未开作用域零开销）。
+        long swSortedCheck = SolverDiagnostics.HotspotStart();
+        var occupiedAscending = occupied is null || IsAscendingIncremental(occupied);
+        SolverDiagnostics.HotspotEnd(swSortedCheck, SolverDiagnostics.Hotspot.OccSortedCheck);
+        if (occupied is not null && !occupiedAscending)
         {
             // ── 2026-10-28：顺序**原地写回**（原实现把排好序的副本丢掉 ⇒ 每次调用都白排一遍）──
             //   实测（PV190，42,501 需求）：Phase4 20/20 栈采样落在 `RepairUnscheduledDemands`，
@@ -3834,6 +3918,8 @@ internal class PhaseFourLocalRepair
             var sortedByStart = occupied.OrderBy(w => w.Start).ToList();
             occupied.Clear();
             occupied.AddRange(sortedByStart);
+            // 2026-12-09（G5）：重排后立即标记已核，避免下一次调用再整趟重扫。
+            MarkSorted(occupied);
         }
 
         // ── 2026-12-02（K07 生产候选适配器，v2.8 §2.2「再 P4/P5」）：受控入口 ──
@@ -3959,6 +4045,84 @@ internal class PhaseFourLocalRepair
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 每条占用列表的「已核有序水位」：上次核到哪、末元素是什么。
+    /// <para>按**列表实例**弱引用存放（求解结束后自动回收，不延长生命周期）。</para>
+    /// </summary>
+    private sealed class SortedWatermark
+    {
+        public int Count;
+        public long LastStartTicks = long.MinValue;
+        public long LastEndTicks = long.MinValue;
+    }
+
+    private static readonly ConditionalWeakTable<List<TimeWindow>, SortedWatermark> _sortedWatermarks = new();
+
+    /// <summary>
+    /// **增量有序自检**（2026-12-09，G5）——与 <see cref="IsAscendingByStart"/> **判定等价**，只少扫已核过的前缀。
+    ///
+    /// <para><b>为什么可以少扫</b>：占用列表的写入方只有三类 ——
+    /// ① `AddOccupancyWindow`（有序插入）；② 建表（可能无序，首次进来在此修正一次）；
+    /// ③ `PhaseFiveCompression.CompactGaps`（摘除自身窗后按有序插入加回，见该处注释）。
+    /// 三者都只在**尾部增长或整体删短**，不重排已有前缀
+    /// ⇒ 「前缀已核有序 + 新尾部递增」⇒ 整表有序。</para>
+    ///
+    /// <para><b>不靠猜的兜底</b>：数量未变时还会比对**末元素**（起点/终点 ticks）；
+    /// 末元素变了（CompactGaps 摘+加同一数量）⇒ 退回整趟重核。
+    /// 数量变短 ⇒ 水位清零重核。**任何一处不符都退回整趟扫描**，不会把无序表当有序。</para>
+    ///
+    /// <para>返回 false 时调用方仍按原逻辑**原地重排**（语义与改前逐字一致）。</para>
+    /// </summary>
+    private static bool IsAscendingIncremental(List<TimeWindow> windows)
+    {
+        if (windows.Count <= 1)
+        {
+            MarkSorted(windows);
+            return true;
+        }
+
+        var mark = _sortedWatermarks.GetValue(windows, _ => new SortedWatermark());
+        var last = windows[windows.Count - 1];
+        var lastStart = last.Start.Ticks;
+        var lastEnd = last.End.Ticks;
+
+        // 数量或末元素与上次不一致 ⇒ 无法证明前缀仍有效 ⇒ 整趟重核。
+        var canTrustPrefix = mark.Count > 0
+                             && mark.Count <= windows.Count
+                             && mark.LastStartTicks == lastStart
+                             && mark.LastEndTicks == lastEnd;
+
+        var from = canTrustPrefix ? mark.Count - 1 : 0;
+        for (var i = from + 1; i < windows.Count; i++)
+        {
+            if (windows[i].Start < windows[i - 1].Start)
+            {
+                mark.Count = 0;
+                return false;
+            }
+        }
+
+        MarkSorted(windows);
+        return true;
+    }
+
+    private static void MarkSorted(List<TimeWindow> windows)
+    {
+        var mark = _sortedWatermarks.GetValue(windows, _ => new SortedWatermark());
+        mark.Count = windows.Count;
+        if (windows.Count > 0)
+        {
+            var last = windows[windows.Count - 1];
+            mark.LastStartTicks = last.Start.Ticks;
+            mark.LastEndTicks = last.End.Ticks;
+        }
+        else
+        {
+            mark.LastStartTicks = long.MinValue;
+            mark.LastEndTicks = long.MinValue;
+        }
     }
 
     /// <summary>

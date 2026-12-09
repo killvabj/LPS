@@ -164,6 +164,13 @@ internal static class BatchChangeTransaction
 
         var ordered = idx.OrderBy(i => tasks[i].PlannedStartTime).ToList();
 
+        // ── 0号位 v1.47 §3 第三项「资源占用/WORK/**两侧 Setup**」──
+        //   前侧 Setup：本 Task 自己的换型由 `FindSlotWithDynamicSetup` 解析（既有）。
+        //   后侧 Setup：本 Task 挪走后，同资源**紧邻后继**的前序物料变了 ⇒ 后继换型时间要重解析。
+        //   两件事必须一起做，否则任务表与占用图不一致（后继仍按旧物料占资源）。
+        //   这里先收集、全部成员落位后统一落值（`ApplySuccessorSetupRewrites` 对同一后继取最后一次）。
+        var successorRewrites = new List<(string FinalDraftId, decimal SetupMinutes)>();
+
         // **边试边写隔离视图**（v1.31 K06-3）：每个成员落位后立即写回 `tasks`，
         // 后续成员建占用时能看到前一个的提案；失败由调用方整体回滚，不会提交半成品。
         foreach (var pos in ordered)
@@ -192,8 +199,10 @@ internal static class BatchChangeTransaction
             var found = SetupOptimizer.FindSlotWithDynamicSetup(
                 requiredStart, duration, rid, task.OperationCode, dept, task.StageCode, task.MaterialId,
                 constraints.ProductTimeline, constraints.SetupExactRules, constraints.SetupDefaultRules,
-                (f, total) => PhaseFourLocalRepair.FindForwardSlot(
-                    f, total, rid, constraints, occupancy, request.PlanningEnd));
+                // 找槽即带**后继侧**校验：若插入后把后继的换型时间撑大、会顶到我，就跳过该后继继续往后找
+                //   （`FindSlotAvoidingSuccessorSetup` 在无后继/无冲突时与 `FindForwardSlot` 逐位一致）。
+                (f, total) => PhaseFourLocalRepair.FindSlotAvoidingSuccessorSetupForTest(
+                    f, total, rid, task.MaterialId, constraints, occupancy, tasks, request.PlanningEnd));
 
             if (!found.HasValue)
             {
@@ -206,7 +215,27 @@ internal static class BatchChangeTransaction
                 task, found.Value.Slot.Start + setup, found.Value.Slot.End,
                 found.Value.SetupMinutes,
                 SetupOptimizer.SetupOutcomeToSource(found.Value.Resolution.Outcome));
+
+            // 后侧 Setup：本 Task 已成为该资源上的新前序 ⇒ 紧邻后继的换型按**新物料**重解析。
+            //   先落位再判定，避免把「自己旧位置」当成后继；且排除自身。
+            var (successorId, successorSetup) = PhaseFourLocalRepair.EvaluateSuccessorSetupForTest(
+                rid, found.Value.Slot, task.MaterialId, constraints, tasks);
+            if (successorId is not null
+                && !string.Equals(successorId, task.FinalDraftId, StringComparison.Ordinal))
+            {
+                successorRewrites.Add((successorId, successorSetup));
+            }
         }
+
+        // 统一落值：一次性重建占用图（此时任务表已是本轮提案后的状态），
+        //   后继 Setup 改动与其占用窗同步；失败由调用方整体回滚。
+        if (successorRewrites.Count > 0)
+        {
+            var rewriteOccupancy = PhaseFourLocalRepair.BuildResourceOccupancy(tasks, constraints);
+            PhaseFourLocalRepair.ApplySuccessorSetupRewritesForTest(
+                tasks, rewriteOccupancy, successorRewrites);
+        }
+
         return true;
     }
 

@@ -116,6 +116,26 @@ public sealed class K06ChainTailLeadTimeEntryTests
             new() { ParentKey = Parent, ChildKey = Child, RequiredQty = 50m, LagMinutes = 0m }
         };
 
+        // ── 0号位 v2.29 §2.2：纯 LT 段必须按**已选真实链**逐条可证才发事件 ──
+        //   夹具给出子件的真实路径（`NC`/7，与 Task 的 RouteCode/PathId 一致）：
+        //   链上只有 BJ_MACH/J703，必要 Stage `CN_SURF` **在链上无工序**（= 真 time-only 段）。
+        //   缺这张图 ⇒ 证明不了必要 OP/DAG ⇒ 不产事件（负例见 `K06RequiredStageTimelineGapTests`）。
+        var graph = new RoutingGraph();
+        graph.Operations[OperationNodeKey.Of("BJ_MACH", "J703")] = new OperationNode
+        {
+            StageCode = "BJ_MACH",
+            OperationCode = "J703",
+            RouteCode = "NC",
+            PathId = 7
+        };
+
+        var path = RoutePathKey.Of("NC", 7);
+        constraints.RoutingGraphs[901] = new Dictionary<RoutePathKey, RoutingGraph>
+        {
+            [path] = graph
+        };
+        constraints.ChosenBatchRoutePaths[ChildBatch] = path;
+
         // 父件占的是**已排产出的那一批**（TASK 事件），不是 12-10 的虚拟供给。
         var source = "TASK:" + ChildBatch;
         constraints.SharedSupplyCommittedByEdge[(Parent, Child)] = 50m;
@@ -149,12 +169,17 @@ public sealed class K06ChainTailLeadTimeEntryTests
     }
 
     /// <summary>
-    /// 反例（同夹具，只把链尾 LT 换成 MISSING+72h）：不得用 72h 臆造时长，
-    /// 时间线退回只有 12-10 ⇒ 齐套 12-10 ⇒ 依赖检查必须报 `DEPORD`。
-    /// 这正是 0号位 2026-10-15 §3.1「不使用 0 或 72h 臆造时间」的可执行反证。
+    /// 反例（同夹具，只把链尾 LT 换成 MISSING+72h）：**不得用 72h 臆造时长**。
+    ///
+    /// <para>v2.29 §2.1 之后本夹具的形态变了：唯一那笔「12-10」是 `NEW_REQUIREMENT` 自身生产占位，
+    /// 已不再作为供给入账 ⇒ 该边**没有任何可用事件**。</para>
+    ///
+    /// <para>按主账 v1.47 `:141` ②「**供给时间未知 ⇒ 按原不可判/未闭合处理**」（并见 `:43`
+    /// 「已知不足须局部拒绝/真实 U，**未知须不可判**」）：这里既不能臆造 11-24 的齐套，
+    /// 也不能反过来判越序——**不可判**，依赖检查不得报 `DEPORD`。</para>
     /// </summary>
     [Fact]
-    public void 入口级_链尾LT为MISSING_不得用72h_仍报DEPORD()
+    public void 入口级_链尾LT为MISSING_不得用72h_也不得据此判越序()
     {
         // 实测缺口行的值就是 72（`PeggingOrchestrator.cs:13416-13423`）。
         var request = Request(StageTimingNodeBuilder.MissingLevel, 72m);
@@ -165,15 +190,19 @@ public sealed class K06ChainTailLeadTimeEntryTests
         var ready = PhaseFiveCompression.ComputeLedgerReadyTimesForTest(
             request, tasks, constraints, reportSupplyGaps: true);
 
-        // 不得出现「按 11-24 完成」这种由臆造 LT 得出的结论。
+        // ① 不得出现「按 11-24 完成」这种由臆造 LT 得出的结论。
         Assert.False(ready.TryGetValue((Parent, Child), out var at) && at == ChildDone,
             "MISSING+72h 被当成真实 LT 用掉了");
 
+        // ② 占位供给已剔除 ⇒ 无可用事件 ⇒ 不给确定齐套时点（不可判，不是 0、不是 12-10）。
+        Assert.False(ready.ContainsKey((Parent, Child)),
+            "无真实供给事件时不得给出确定齐套时点");
+
+        // ③ 不可判 ≠ 不足：不得据此判越序。
         var violation = PhaseFiveCompression.CheckTaskDependenciesForTest(
             tasks, Dependencies(), ready, demandFloor: null, constraints, request);
 
-        Assert.NotNull(violation);
-        Assert.Contains("DEPORD", violation, StringComparison.Ordinal);
+        Assert.Null(violation);
     }
 
     /// <summary>

@@ -169,6 +169,11 @@ public sealed class K06CrossParentReleasePrototypeTests
         Assert.Contains("A", closure.TransitiveConsumerKeys);
         Assert.Contains("D", closure.TransitiveConsumerKeys);          // 第二层
         Assert.DoesNotContain("B", closure.TransitiveConsumerKeys);    // 被释放父件自身不计
+
+        // 0号位 v1.47 §3「去重、停止预算、防振荡」：正常 DAG 不得被预算截断。
+        //   （截断分支需要 >8192 节点夹具，此处只钉「未截断」与字段接线；
+        //     真实超长链触发截断时的标记由 `ClosureTruncated` 承载。）
+        Assert.False(closure.ClosureTruncated);
     }
 
     /// <summary>
@@ -216,6 +221,55 @@ public sealed class K06CrossParentReleasePrototypeTests
         var closure = K06CrossParentReleasePrototype.BuildClosure(request, constraints, tasks, "B");
 
         Assert.Equal(1, closure.SharedBatchMemberCount);
+
+        // 0号位 v1.47 §3 第二项：**保留身份**，不只是一个计数 ——
+        //   要能指出「谁」占了「哪一批」，后续搬批时才谈得上逐身份保留。
+        Assert.NotNull(closure.SharedBatchDemandKeys);
+        Assert.Contains("A", closure.SharedBatchDemandKeys!);          // 占用方身份
+        Assert.DoesNotContain("B", closure.SharedBatchDemandKeys!);    // 被释放父自身不算
+        Assert.Contains("EB|SH|1", closure.SharedBatchKeys!);          // 被共享的物理批键
+        Assert.DoesNotContain("EB|B|2", closure.SharedBatchKeys!);     // B 的私有批不算
+    }
+
+    /// <summary>
+    /// **0号位 v1.47 §3 第二项**：「锁定或**外 Domain 阻挡一律不侵入**」。
+    ///
+    /// <para>占用同一物理批的需求若**不在本 request 的需求集**内 ⇒ 它是别的 Domain/Run 的需求，
+    /// 本号位拿不到它的份额/锁定/四账 ⇒ 一律不可侵入。判定只按「请求里有没有这个需求」，
+    /// 不猜它属于哪个域（域身份归 2号位）。</para>
+    /// </summary>
+    [Fact]
+    public void 占用方不在本域需求集_判外部域不侵入()
+    {
+        var request = Request();          // 需求集 = A / B / C
+        var constraints = new ConstraintContext();
+        constraints.CrossMaterialEdges[("B", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "B", ChildKey = "C", RequiredQty = 40m, LagMinutes = 0m }
+        };
+
+        var tasks = new List<FinalTaskDraft>
+        {
+            new()
+            {
+                FinalDraftId = "TB1", SourceDraftId = "B", MaterialId = 902,
+                StageCode = Stage, OperationCode = "OP10", ExecutionBatchDraftKey = "EB|SH|1",
+                PlannedStartTime = T1, PlannedEndTime = T1.AddHours(1), Quantity = 20m
+            },
+            new()
+            {
+                // 占用方 OUTSIDE 不在 request.LogicalProductionDemands 里 ⇒ 外部域
+                FinalDraftId = "TZ1", SourceDraftId = "OUTSIDE", MaterialId = 999,
+                StageCode = Stage, OperationCode = "OP10", ExecutionBatchDraftKey = "EB|SH|1",
+                PlannedStartTime = T1, PlannedEndTime = T1.AddHours(1), Quantity = 20m
+            }
+        };
+
+        var closure = K06CrossParentReleasePrototype.BuildClosure(request, constraints, tasks, "B");
+
+        Assert.False(closure.ReleasedParentMovable, "外部域占着同一物理批，不得判可移动");
+        Assert.Equal("FOREIGN_DOMAIN_BATCH", closure.MovabilityReason);
+        Assert.Contains("OUTSIDE", closure.SharedBatchDemandKeys!);
     }
 
     // ── 夹具 ─────────────────────────────────────────────────────────────

@@ -2225,7 +2225,24 @@ internal class PhaseTwoInitialScheduler
 
             long swLanding = SolverDiagnostics.HotspotStart();
             BatchPlanRunOutcome outcome;
+
+            // ── 0号位 v2.29 §2.3（2026-12-09）：**采纳之前**先核共享供给明细同源 ──
+            //   旧顺序是「先采纳（任务/占用/份额/时间线/选路五样整表替换）→ 再核明细」；
+            //   不通过时只能拒账，**退不回已采纳的任务** ⇒ 做不到「多边一错整候选撤销」。
+            //   现在把校验提前：不通过 ⇒ **整候选一处不采纳**，本需求按真实 U 保留。
+            //   ⚠ 只对候选分支可用（明细随候选试排产出）；直跑分支仍走下方现有校验（残余，如实登记）。
+            string? preAdoptRefusal = null;
             if (pickedBatchPlan is not null)
+            {
+                preAdoptRefusal = ValidateSharedCommitDetails(
+                    pickedBatchPlan.Reservations,
+                    pickedBatchPlan.ReservationDetails,
+                    sharedSupplyReservations,
+                    sharedSupplyReservationDetails,
+                    ReservationScaleFor(demand, batches, pickedBatchPlan.Outcome));
+            }
+
+            if (pickedBatchPlan is not null && preAdoptRefusal is null)
             {
                 // ── 2026-10-20 性能（第二刀）：**采纳胜出批方案的试排状态**，取代「在真实表上再跑一遍」 ──
                 //   旧实现：`SelectBestBatchPlan` 已把胜出候选在**克隆缓冲**上完整跑过（`RunBatchPlan`），
@@ -2394,6 +2411,24 @@ internal class PhaseTwoInitialScheduler
                         batchSupplyCommittedDetails.GetValueOrDefault(kv.Key) + kv.Value;
                 }
             }
+            else if (pickedBatchPlan is not null)
+            {
+                // 整候选拒绝（`preAdoptRefusal != null`）：**一处不采纳**，按「全部批未落定」登记，
+                //   后续走既有 U 出口；不写任务 / 占用 / 份额 / 时间线 / 选路，也不提交任何预留。
+                var refusedIndices = new List<int>(batches.Count);
+                for (var i = 0; i < batches.Count; i++) refusedIndices.Add(i);
+                outcome = new BatchPlanRunOutcome(
+                    BatchFailed: true,
+                    NewTasks: new List<FinalTaskDraft>(),
+                    SetupTotal: 0m,
+                    Completion: DateTime.MinValue,
+                    FailedBatchIndex: 0,
+                    Direction: direction,
+                    BatchDirections: new Dictionary<string, string>(StringComparer.Ordinal),
+                    MergedTargets: Array.Empty<(string DemandKey, DateTime Start, DateTime End)>(),
+                    FailedBatchIndices: refusedIndices,
+                    LandedBatchIndices: Array.Empty<int>());
+            }
             else
             {
                 // ── 2026-11-10 B-01：**分支 B 分账**（纯观测）──
@@ -2438,34 +2473,7 @@ internal class PhaseTwoInitialScheduler
             //   · 全成功 / 有 Merge 落定 ⇒ 1.0；
             //   · 部分落定 ⇒ 已落定批净量 / 需求净量（0..1）；
             //   · 零落定 ⇒ 0（整体撤销）。
-            var reservationScale = 1m;
-            if (batchFailed)
-            {
-                var hasMerge = outcome.MergedTargets is { Count: > 0 };
-                if (demandTasksAll.Count == 0 && !hasMerge)
-                {
-                    reservationScale = 0m;
-                }
-                else if (demandTasksAll.Count > 0 && demand.NetOutputQty > 0m)
-                {
-                    decimal landedQty = 0m;
-                    if (outcome.LandedBatchIndices is { } landedIndices)
-                    {
-                        foreach (var i in landedIndices)
-                        {
-                            if (i >= 0 && i < batches.Count) landedQty += batches[i].NetOutputQty;
-                        }
-                    }
-                    else
-                    {
-                        for (var i = 0; i < outcome.FailedBatchIndex && i < batches.Count; i++)
-                        {
-                            landedQty += batches[i].NetOutputQty;
-                        }
-                    }
-                    reservationScale = Math.Clamp(landedQty / demand.NetOutputQty, 0m, 1m);
-                }
-            }
+            var reservationScale = ReservationScaleFor(demand, batches, outcome);
 
             CommitQuantityReservations(childConsumedByParents, quantityReservations, reservationScale);
 
@@ -2497,7 +2505,38 @@ internal class PhaseTwoInitialScheduler
                     constraints.SharedSupplyCommittedByEdge.GetValueOrDefault(committedEdgeKey) + committed;
             }
 
+            // ── 0号位 v2.29 §2.3：**先核完整写集，再写** ──
+            //   改前：逐子件「明细缺失 / 合计不符 ⇒ 留痕后 continue、其余照写」⇒ 落下**半本账**；
+            //     后续父件按分叉的账算业务前缀与齐套时点，等于把错误静默传下去。
+            //   改后：两趟。本段是第①趟（只校验、不写）；任一条不满足 ⇒ 四账**整份不提交**，
+            //     只留一条汇总拒绝。第②趟（写入）由下方两个循环在 `sharedCommitRefusal` 为空时执行。
+            //   ⚠ 任务级撤销（`outcome.NewTasks` 已并入 `result.ScheduledTasks`）本段**未做** ——
+            //     P2 侧没有「胜出批整体 undo」的现成契约，不猜；如实登记为剩余。
+            var sharedCommitRefusal = preAdoptRefusal ?? string.Empty;
+            if (sharedCommitRefusal.Length == 0)
+            {
+                // 判定与「采纳前预校验」「单批闸」**同一份实现**（0号位 v2.29 §2.3「统一判据」），
+                //   不再在此重复写第三遍。
+                sharedCommitRefusal = ValidateSharedCommitDetails(
+                    batchSupplyCommitted, batchSupplyCommittedDetails,
+                    sharedSupplyReservations, sharedSupplyReservationDetails,
+                    reservationScale) ?? string.Empty;
+            }
+
+            if (sharedCommitRefusal.Length > 0)
+            {
+                constraints.TraceNotes.Add(new SolveTraceNote
+                {
+                    Key = demand.LogicalDemandKey,
+                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                    Level = "Warning",
+                    Message = sharedCommitRefusal
+                              + " ⇒ 本次共享供给预留**整份不提交**（四账一本不动，不留半本账）；未排量按真实 U 保留。"
+                });
+            }
+
             var sharedSupplyCommittedChildren = new HashSet<string>(StringComparer.Ordinal);
+            if (sharedCommitRefusal.Length == 0)
             foreach (var reservation in batchSupplyCommitted)
             {
                 if (reservation.Value <= 0m) continue;
@@ -2529,7 +2568,7 @@ internal class PhaseTwoInitialScheduler
             // 共享供给台账预留（**无逐批明细时**的回落路径）：
             // 与数量闸同一比例（零落定 0 / 部分 landed÷Q / 全落定 1），
             // 并按**实际供给来源**逐条归属（0号位 v2.16 §3「不是通用比例」）。
-            if (sharedSupplyReservations.Count > 0 && reservationScale > 0m)
+            if (sharedCommitRefusal.Length == 0 && sharedSupplyReservations.Count > 0 && reservationScale > 0m)
             {
                 foreach (var reservation in sharedSupplyReservations)
                 {
@@ -2961,6 +3000,10 @@ internal class PhaseTwoInitialScheduler
             });
         }
         _k07Adapter = null;
+
+        // 2026-12-09（0号位 v2.30 §G6）：PI 累计账随结果交出，供检查点保全。
+        //   纯只读快照（键 `PI|MaterialId|Stage`），不改账、不改任何判定。
+        result.PiStageCommitted = piStageLedger.Snapshot();
 
         return result;
     }
@@ -3714,6 +3757,151 @@ internal class PhaseTwoInitialScheduler
     }
 
     /// <summary>
+    /// Q11 预留提交比例（0 / 部分 / 全量）—— 只由「实际落定批」决定。
+    /// **判定与采纳前预校验共用同一份**（0号位 v2.29 §2.3「先核完整写集」），不另写一遍。
+    /// </summary>
+    private static decimal ReservationScaleFor(
+        LogicalProductionDemand demand,
+        IReadOnlyList<ExecutionBatchDraft> batches,
+        BatchPlanRunOutcome outcome)
+    {
+        if (!outcome.BatchFailed) return 1m;
+
+        var hasMerge = outcome.MergedTargets is { Count: > 0 };
+        if (outcome.NewTasks.Count == 0 && !hasMerge) return 0m;   // 零落定 ⇒ 整体撤销
+        if (outcome.NewTasks.Count == 0 || demand.NetOutputQty <= 0m) return 1m;
+
+        decimal landedQty = 0m;
+        if (outcome.LandedBatchIndices is { } landedIndices)
+        {
+            foreach (var i in landedIndices)
+            {
+                if (i >= 0 && i < batches.Count) landedQty += batches[i].NetOutputQty;
+            }
+        }
+        else
+        {
+            for (var i = 0; i < outcome.FailedBatchIndex && i < batches.Count; i++)
+            {
+                landedQty += batches[i].NetOutputQty;
+            }
+        }
+
+        return Math.Clamp(landedQty / demand.NetOutputQty, 0m, 1m);
+    }
+
+    /// <summary>
+    /// 共享供给预留的**明细同源校验**（0号位 v2.29 §2.3）：
+    /// 每笔预留的数量必须等于其逐来源明细合计，否则**整份不提交**。
+    /// 返回 <c>null</c> = 通过；否则为拒绝原因（调用方原样写进 TraceNote）。
+    /// </summary>
+    private static string? ValidateSharedCommitDetails(
+        IReadOnlyDictionary<string, decimal> batchReservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> batchDetails,
+        IReadOnlyDictionary<string, decimal> fallbackReservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> fallbackDetails,
+        decimal reservationScale)
+    {
+        foreach (var reservation in batchReservations)
+        {
+            if (reservation.Value <= 0m) continue;
+
+            var (count, sum) = DetailSumFor(batchDetails, reservation.Key);
+            if (count == 0 || Math.Abs(sum - reservation.Value) > 0.0001m)
+            {
+                return $"逐批共享供给预留与来源明细不同源（子件 {reservation.Key}：预留 {reservation.Value}，明细合计 {sum}）";
+            }
+        }
+
+        if (fallbackReservations.Count > 0 && reservationScale > 0m)
+        {
+            foreach (var reservation in fallbackReservations)
+            {
+                var alreadyPlanned = false;
+                foreach (var planned in batchReservations)
+                {
+                    if (planned.Value > 0m
+                        && string.Equals(planned.Key, reservation.Key, StringComparison.Ordinal))
+                    {
+                        alreadyPlanned = true;
+                        break;
+                    }
+                }
+                if (alreadyPlanned) continue;
+
+                var take = reservation.Value * reservationScale;
+                if (take <= 0m) continue;
+
+                var (count, sum) = DetailSumFor(fallbackDetails, reservation.Key);
+                if (count == 0 || Math.Abs(sum - reservation.Value) > 0.0001m)
+                {
+                    return $"共享供给预留与来源明细不同源（子件 {reservation.Key}：预留 {reservation.Value}，明细合计 {sum}）";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>测试钩子：与生产**同一份实现**（不另写判据）。返回 null = 通过。</summary>
+    internal static string? ValidateSharedCommitDetailsForTest(
+        IReadOnlyDictionary<string, decimal> batchReservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> batchDetails,
+        IReadOnlyDictionary<string, decimal> fallbackReservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> fallbackDetails,
+        decimal reservationScale)
+        => ValidateSharedCommitDetails(
+            batchReservations, batchDetails, fallbackReservations, fallbackDetails, reservationScale);
+
+    /// <summary>
+    /// 单批预留与其逐来源明细是否**自洽**（0号位 v2.29 §2.3）。
+    /// 每一笔正预留都必须有一份合计相等的明细；缺项或对不上 ⇒ <c>false</c>（本批不得落定）。
+    /// </summary>
+    private static bool SharedSupplyReservationDetailsConsistent(
+        IReadOnlyDictionary<string, decimal> reservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> details,
+        out string refusal)
+    {
+        refusal = string.Empty;
+        foreach (var kv in reservations)
+        {
+            if (kv.Value <= 0m) continue;
+
+            var (count, sum) = DetailSumFor(details, kv.Key);
+            if (count == 0 || Math.Abs(sum - kv.Value) > 0.0001m)
+            {
+                refusal = $"子件 {kv.Key}：预留 {kv.Value}，明细合计 {sum}";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>测试钩子：与生产**同一份实现**。</summary>
+    internal static bool SharedSupplyReservationDetailsConsistentForTest(
+        IReadOnlyDictionary<string, decimal> reservations,
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> details,
+        out string refusal)
+        => SharedSupplyReservationDetailsConsistent(reservations, details, out refusal);
+
+    private static (int Count, decimal Sum) DetailSumFor(
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal> details,
+        string childKey)
+    {
+        var count = 0;
+        var sum = 0m;
+        foreach (var kv in details)
+        {
+            if (kv.Value <= 0m) continue;
+            if (!string.Equals(kv.Key.ChildKey, childKey, StringComparison.Ordinal)) continue;
+            sum += kv.Value;
+            count++;
+        }
+        return (count, sum);
+    }
+
+    /// <summary>
     /// P1-01：一个候选**批方案**在给定工作缓冲上的试跑/落定结果。
     ///   · <c>BatchFailed</c>：任一批落不下（与既有 `batchFailed` 同口径）；
     ///   · <c>NewTasks</c>：本方案新产出的 Task（Merge 落定的批不产新 Task）；
@@ -3998,6 +4186,28 @@ internal class PhaseTwoInitialScheduler
                 if (failedBatchIndex < 0) failedBatchIndex = batchIndex;
                 failedBatchIndices.Add(batchIndex);
                 // v2.22 §2.3：共享供给不足**不自动证明**后批也不足 ⇒ 继续尝试后批（独立可排的批不得误拒）。
+                continue;
+            }
+
+            // ── 0号位 v2.29 §2.3（2026-12-09）：**本批**共享供给明细必须先自洽，再落定 ──
+            //   旧实现在**全部任务已写入之后**（提交点）才核明细；核不过时只能拒账，
+            //   本批 Task / 占用 / 份额已经写进去了 —— 单候选（直跑）分支正是这个形态。
+            //   现在提前到本批写入之前：明细缺项/合计对不上 ⇒ 本批**不落定**（与供给不足同出口），
+            //   不写任务/占用/份额、不累计预留；前序已落定批保留、独立后批继续尝试。
+            if (!SharedSupplyReservationDetailsConsistent(
+                    batchSupplyReservations, batchSupplyReservationDetails, out var detailRefusal))
+            {
+                constraints.TraceNotes.Add(new SolveTraceNote
+                {
+                    Key = actualDemand.LogicalDemandKey ?? string.Empty,
+                    ReasonCode = "K06_RESERVATION_DETAIL_MISMATCH",
+                    Level = "Warning",
+                    Message = $"批 `{batch.BatchDraftKey}` 共享供给预留与来源明细不同源（{detailRefusal}）"
+                              + " ⇒ 本批不落定（一处不写）；未排量按真实 U 保留。"
+                });
+                batchFailed = true;
+                if (failedBatchIndex < 0) failedBatchIndex = batchIndex;
+                failedBatchIndices.Add(batchIndex);
                 continue;
             }
 
@@ -4440,7 +4650,14 @@ internal class PhaseTwoInitialScheduler
                 //   胜出。不是「批数多者优先」（那是第④层）。故比较器无需改动。
                 //   判据：续作链的批之间有连续身份 ⇒ 后批不独立 ⇒ 仍停止并如实登记未试批；
                 //   非续作 ⇒ 每个后批用自己的候选/资源/Setup/四账独立试排，不预先判它失败。
-                if (actualDemand.IsContinuation)
+                // ── 冻结文档 v2.3 §4.2A（2026-11-27 G4 正式冻结版）逐字 ──
+                //   「每个连续份额至少表达：ContinuationKey、PI身份、StartStage/StartOperation、
+                //     NetOutputQty、PlannedProcessQty、**NoSplitMerge 或等价身份保护**……」
+                //   「**多个 MES 工单必须形成多个独立连续份额。**」
+                //   ⇒ 身份保护是 **`NoSplitMerge`**，不是 `IsContinuation`；多个工单之间**独立**。
+                //   此前用 `IsContinuation` 作停止判据，等于「以续作标志代替真实批间关系」
+                //   （0号位 v1.47 逐字禁止），现按文档改为只认真实身份保护。
+                if (actualDemand.NoSplitMerge)
                 {
                     for (var later = batchIndex + 1; later < batches.Count; later++)
                     {
@@ -4594,10 +4811,13 @@ internal class PhaseTwoInitialScheduler
                     //   0号位 判其证据不足：
                     //     · 不证明该目标接不下**更小的批**（后批净量可能更小）；
                     //     · 不证明后批**不能另选资源/目标**。
-                    //   现改为：只有**续作链**（前后批连续身份，真实批间顺序）才停；
+                    //   现改为：只有**真实身份保护**才停（冻结文档 v2.3 §4.2A：连续份额的
+                    //   身份保护是「`NoSplitMerge` 或等价」，且「多个 MES 工单必须形成多个独立
+                    //   连续份额」）；`IsContinuation` 只是「这是既存连续份额」的标记，
+                    //   **不构成批间依赖**，故不再作停止判据（0号位 v1.47「不以续作标志代替真实批间关系」）。
                     //   其余一律继续试后批 —— 真排不下的后批会自己失败并如实登记，
                     //   失败信息只会更全（多一条真实尝试），不会更少。
-                    if (actualDemand.IsContinuation)
+                    if (actualDemand.NoSplitMerge)
                     {
                         for (var later = batchIndex + 1; later < batches.Count; later++)
                         {
@@ -5041,6 +5261,7 @@ internal class PhaseTwoInitialScheduler
         //   ⇒ 比较前先剔除「零进展」候选；**部分成功仍可参与**（不改变既有部分落定语义）。
         //   全部候选都是零进展时，保持原口径（靠前者胜 = 基线），由既有失败出口如实登记未排量。
         BatchPlanTrialState? best = null;
+        var bestIndex = -1;
         for (int i = 0; i < candidates.Count; i++)
         {
             var trial = results[i]!;
@@ -5053,6 +5274,7 @@ internal class PhaseTwoInitialScheduler
                                      constraints, actualDemand, policy) < 0)
             {
                 best = trial;
+                bestIndex = i;
             }
         }
 
@@ -5061,6 +5283,50 @@ internal class PhaseTwoInitialScheduler
         {
             // 全部候选都是「零进展」⇒ 保持原口径：靠前者（= 基线）胜，由既有失败出口登记未排量。
             best = results[0]!;
+            bestIndex = 0;
+        }
+
+        // ── 0号位 v1.47 §4.2（2026-12-09）：候选比较的**可核证据** ────────────────
+        //   原回执拿「P4 事后补齐到 10」反推「P2 比较器第①层胜出」，但比较发生在 P2，
+        //   P4 事后补齐不能证明选择因果。这里把**本需求实际候选**、各候选的真实落定态与胜者
+        //   一并留痕，供核证「比较键 → 胜者」的因果。
+        //   ⚠ 只留痕：不改权重、不改选择逻辑、不另造评分（0号位 逐字「不改既有权重、不另造评分」）。
+        if (candidates.Count > 1)
+        {
+            // 比较键：① BatchFailed（全部落定 > 有批落不下）；② DelayMinutes（延期短者优先）。
+            //   两者都随候选输出，读的人可直接复算 CompareBatchPlans 前两层的胜负。
+            var dueBoundForTrace = constraints.EffectiveDueJudgementBound(actualDemand);
+            var sb = new System.Text.StringBuilder();
+            sb.Append("候选数=").Append(candidates.Count).Append(";胜者=#").Append(bestIndex);
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var r = results[i];
+                if (r is null)
+                {
+                    sb.Append("|#").Append(i).Append(":null");
+                    continue;
+                }
+                var qty = 0m;
+                foreach (var t in r.Outcome.NewTasks) qty += t.Quantity;
+                sb.Append("|#").Append(i)
+                  .Append(":failed=").Append(r.Outcome.BatchFailed ? 1 : 0)
+                  .Append(",failedIdx=").Append(r.Outcome.FailedBatchIndex)
+                  .Append(",tasks=").Append(r.Outcome.NewTasks.Count)
+                  .Append(",qty=").Append(qty.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(",completion=")
+                  .Append(r.Outcome.Completion.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(",delayMin=")
+                  .Append(DelayMinutes(r.Outcome.Completion, dueBoundForTrace)
+                      .ToString("0.####", System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = actualDemand.LogicalDemandKey,
+                ReasonCode = "K06_BATCH_PLAN_CANDIDATES",
+                Level = "Information",
+                Message = sb.ToString()
+            });
         }
 
         return best!;
@@ -6089,12 +6355,15 @@ internal class PhaseTwoInitialScheduler
             }
 
             // 查找合格资源（P1-11：软偏好资源优先，Preferred 最前、Fallback 次之）
+            // 2026-12-09（G5）：把「资格解析 + 排序」单独计时（纯观测，未开作用域零开销）。
+            long swEligible = SolverDiagnostics.HotspotStart();
             var eligibleResources = OrderResourcesByPreference(
                 demand,
                 GetEligibleResources(demand.MaterialId, operation, constraints),
                 constraints,
                 operation.OperationCode,
                 operation.StageCode);   // P1-02：软偏好仅作用于当前承接工序（身份 = StageCode + OperationCode）
+            SolverDiagnostics.HotspotEnd(swEligible, SolverDiagnostics.Hotspot.EligibleResolve);
             if (eligibleResources.Count == 0)
             {
                 RecordPhase2Block(constraints, demand.LogicalDemandKey,
@@ -6391,12 +6660,15 @@ internal class PhaseTwoInitialScheduler
             }
 
             // 查找合格资源（P1-11：软偏好资源优先，Preferred 最前、Fallback 次之）
+            // 2026-12-09（G5）：把「资格解析 + 排序」单独计时（纯观测，未开作用域零开销）。
+            long swEligible = SolverDiagnostics.HotspotStart();
             var eligibleResources = OrderResourcesByPreference(
                 demand,
                 GetEligibleResources(demand.MaterialId, operation, constraints),
                 constraints,
                 operation.OperationCode,
                 operation.StageCode);   // P1-02：软偏好仅作用于当前承接工序（身份 = StageCode + OperationCode）
+            SolverDiagnostics.HotspotEnd(swEligible, SolverDiagnostics.Hotspot.EligibleResolve);
             if (eligibleResources.Count == 0)
             {
                 // 2026-11-02（纯观测）：五元组未命中时，把该物料**实际有哪些**资格键打出来 ——
@@ -8711,6 +8983,22 @@ internal class PhaseTwoInitialScheduler
                 _journal.RemoveAt(i);
             }
             SolverDiagnostics.CountPiStageLedgerRollback();
+        }
+
+        /// <summary>
+        /// **只读快照**（2026-12-09，0号位 v2.30 §G6）：把当前累计账摊平成
+        /// `"PI|MaterialId|Stage" → 累计量`，供诊断检查点保全。
+        /// <para>只读：不登记、不回滚、不改内部字典；键序由调用方再排，保证可重放。</para>
+        /// </summary>
+        public Dictionary<string, decimal> Snapshot()
+        {
+            var snapshot = new Dictionary<string, decimal>(_committed.Count, StringComparer.Ordinal);
+            foreach (var kv in _committed)
+            {
+                snapshot[kv.Key.Pi + "|" + kv.Key.MaterialId + "|" + kv.Key.Stage] = kv.Value;
+            }
+
+            return snapshot;
         }
 
         /// <summary>候选试排隔离：深拷贝一份独立账（试排的登记不污染真实账）。</summary>
@@ -13990,6 +14278,14 @@ internal class InitialScheduleResult
 {
     public List<FinalTaskDraft> ScheduledTasks { get; set; } = new();
     public List<string> UnscheduledDemandKeys { get; set; } = new();
+
+    /// <summary>
+    /// **PI 累计账快照**（2026-12-09，0号位 v2.30 §G6）：P2 结束时
+    /// <see cref="PiStageCommitLedger"/> 的真实累计量，键 = `PI|MaterialId|Stage`。
+    /// <para>只供诊断检查点保全；**不参与任何求解判定**，为空即表示本 Run 没有 PI 批登记。
+    /// 早期出口（全域成环）不填，保持空表 —— 不伪造。</para>
+    /// </summary>
+    public Dictionary<string, decimal> PiStageCommitted { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 2026-11-26（0号位 v1.8 §2.1）：各需求**已合法落定的净产出总量**，

@@ -349,6 +349,36 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void MesStatusDto_1209_BatchUomBlockAndWoList()
+    {
+        // 12-09 P11 R1/R4/R5：批行 +uom/blockCode/blockReason；批详情 +workOrders（H 判据=既有键全保留）。
+        var row = typeof(LPS.APS.Core.Dto.MesStatusBatchRowDto);
+        Assert.Equal(typeof(string), Prop(row, "Uom")!.PropertyType);
+        Assert.Equal(typeof(string), Prop(row, "BlockCode")!.PropertyType);
+        Assert.Equal(typeof(string), Prop(row, "BlockReason")!.PropertyType);
+        // 既有键不回归（H）：
+        Assert.NotNull(Prop(row, "CreatedCount")); Assert.NotNull(Prop(row, "WorkOrderCount"));
+        Assert.NotNull(Prop(row, "Reported")); Assert.NotNull(Prop(row, "MesRequirementCategory"));
+        var det = typeof(LPS.APS.Core.Dto.MesStatusBatchDetailDto);
+        Assert.NotNull(Prop(det, "Batch"));
+        Assert.Equal(typeof(List<LPS.APS.Core.Dto.MesStatusWorkOrderDto>), Prop(det, "WorkOrders")!.PropertyType);
+        var wo = typeof(LPS.APS.Core.Dto.MesStatusWorkOrderDto);
+        Assert.Equal(typeof(string), Prop(wo, "WorkOrderStatus")!.PropertyType);
+        Assert.Equal(typeof(DateTime?), Prop(wo, "SourceUpdatedAt")!.PropertyType);
+    }
+
+    [Fact]
+    public void ResourceLoadResultDto_1209_DevicePagination()
+    {
+        // 12-09 方案甲：设备分页三键（ResourceTotal 可 null=未判定≠0；Offset/Limit 恒出）。
+        var d = typeof(LPS.APS.Core.Dto.ResourceLoadResultDto);
+        Assert.Equal(typeof(int?), Prop(d, "ResourceTotal")!.PropertyType);
+        Assert.Equal(typeof(int), Prop(d, "ResourceOffset")!.PropertyType);
+        Assert.Equal(typeof(int), Prop(d, "ResourceLimit")!.PropertyType);
+        Assert.NotNull(Prop(d, "ResourcesTruncated"));
+    }
+
+    [Fact]
     public void PeggingTraceDto_1209_LateTriple()
     {
         // 12-09 P08-Q1：逐笔晚到三列（键名逐字；LateState 三值域与 count 谓词同一表达式）。

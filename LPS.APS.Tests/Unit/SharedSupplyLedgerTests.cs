@@ -16,7 +16,7 @@ public sealed class SharedSupplyLedgerTests
     private static readonly DateTime T1 = Day.AddHours(10);
     private static readonly DateTime T2 = Day.AddHours(14);
 
-    private static FinalTaskDraft Batch(string id, DateTime end, decimal qty, string? stageBatch = null, string source = "X", string stage = "S1", string op = "OP10")
+    private static FinalTaskDraft Batch(string id, DateTime end, decimal qty, string? stageBatch = null, string source = "X", string stage = "S1", string op = "OP10", string? physicalBatch = null)
         => new()
         {
             FinalDraftId = id,
@@ -31,7 +31,7 @@ public sealed class SharedSupplyLedgerTests
             PlannedStartTime = end.AddHours(-1),
             PlannedEndTime = end,
             Duration = 60m,
-            ExecutionBatchDraftKey = stageBatch ?? id,
+            ExecutionBatchDraftKey = physicalBatch ?? stageBatch ?? id,
             StageExecutionBatchDraftKey = stageBatch ?? id
         };
 
@@ -129,23 +129,47 @@ public sealed class SharedSupplyLedgerTests
     }
 
     /// <summary>
-    /// **0号位 v2.28 §二（已批准）**：同一 OP 被合法拆成两片（4+6）⇒ 可供量必须 **10**。
-    /// 旧口径取 `max` 会给 6，把「已做完 10」说成「只做了 6」。
+    /// **0号位 v2.29 §2.2 直接反证**：「时间相邻/不重叠**不证**物理独立」。
+    ///
+    /// <para>同物理批、同 Stage 执行批、同 OP，两片时间**完全不重叠**（4@T1、6@T1+1h）——
+    /// 旧实现按区间累加得 10，v2.29 明确不认可该判据：这两片既可能是 Phase4 的批内合法拆分，
+    /// 也可能是同一物理片被记录两次，**在现有 Task 载体上同形**。</para>
+    ///
+    /// <para>⇒ 不可判，保守取 **max = 6**（不放大供给；要累加请补真实 Slice/ATS/Allocation 身份）。
+    /// 本条替代 v2.28 时期「4+6 ⇒ 10」的时间区间口径。</para>
     /// </summary>
     [Fact]
-    public void 同OP合法分片_可供量按累加()
+    public void 同批同Stage批_时间不重叠也不累加()
     {
         var tasks = new[]
         {
-            Batch("O1", T1, 4m, "SB1", op: "OP10"),
-            Batch("O2", T1.AddHours(1), 6m, "SB1", op: "OP10")
+            Batch("O1", T1, 4m, "SEB|PB1|S1", op: "OP10", physicalBatch: "PB1"),
+            Batch("O2", T1.AddHours(1), 6m, "SEB|PB1|S1", op: "OP10", physicalBatch: "PB1")
         };
 
         var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
 
         var only = Assert.Single(timeline);
-        Assert.Equal(10m, only.Qty);
-        Assert.Equal(T1.AddHours(1), only.At);   // 时间取该批最晚完工
+        Assert.Equal(6m, only.Qty);              // 不可判 ⇒ 保守 max，不猜
+    }
+
+    /// <summary>
+    /// **v2.29 §2.2**：「重叠也不证重复」——不同 Stage 执行批本来就按身份各自成一个事件，
+    /// 互不叠加（4 与 6 各一笔，不是合成 10，也不是只留 6）。
+    /// </summary>
+    [Fact]
+    public void 不同Stage执行批_各自成事件不互相叠加()
+    {
+        var tasks = new[]
+        {
+            Batch("O1", T1, 4m, "SEB|PB1|S1", op: "OP10", physicalBatch: "PB1"),
+            Batch("O2", T1, 6m, "SEB|PB2|S1", op: "OP10", physicalBatch: "PB1")
+        };
+
+        var timeline = SharedSupplyLedger.BuildTimeline(null, tasks, Day);
+
+        Assert.Equal(2, timeline.Count);
+        Assert.Equal(10m, timeline.Sum(e => e.Qty));
     }
 
     /// <summary>
