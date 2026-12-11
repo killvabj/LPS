@@ -1,4 +1,25 @@
 ﻿<script setup lang="ts">
+/**
+ * APS V1 4号位 — dhtmlx-gantt 封装组件（甘特图 / 资源计划共用）
+ *
+ * 2026-12-05：**工序码单独调浅**（用户「工序码的颜色稍微浅一点」）。
+ *   - 条标签与左表首列的形如「工序名(工序码)」，工序码用**精确 token `(code)`** 单独裹
+ *     `<span class="dhx-op-code">` ⇒ 工序名保持正常色、工序码用 opacity 0.7 变浅
+ *     （白字条上 / 深字左表两种底色都成立 ⇒ 不用写死颜色）。
+ *   - 精确匹配而非「找第一对括号」⇒ 工序名本身带括号不会被误伤。
+ *
+ * 2026-12-04：**资源负荷带图层整块撤除**（用户 2026-12-04 截图 + 拍板「按甲方案执行」）。
+ *   - 症状：该带子贴在**整张网格的最底部**而不是自己那行底边 —— dhtmlx 的 addTaskLayer
+ *     容器是排在行背景块之后的普通块级 div ⇒ 静态位置＝网格底边，整体偏移了一个「网格总高」。
+ *     实测：未筛选时 11 段全落在 top≈241865px（可见行只到 1018px ⇒ 整段看不见）；
+ *     筛到 1 条时悬在末行下方 37px ⇒ 用户看到的是一条「认不出归属」的浅蓝小条。
+ *   - 撤除理由（三条同时成立）：① 与「资源负荷」页签**同源同口径**（`/buckets` 的**任务数**），
+ *     而 2026-12-02 已把资源负荷页那张「任务数热力图」整块撤除（拆批越多越虚、无分母、
+ *     资源行混人工）；② 按资源维度时行＝资源、条＝任务，带子与图上条数重复；
+ *     ③ 深浅实测**全是最浅一档**（opacity 0.251），且图例里没有它 ⇒ 用户无从解读。
+ *   - 负荷信息改由**行悬停文案**给出（页面层，见 `Gantt.vue` 泳道 tooltipLines 的「工时」行）。
+ *   - `/buckets` 端点**保留**：页面仍用它出「未排期 N」提示与空窗兜底的任务真实区间。
+ */
 import '@vendor/dhtmlx-gantt/codebase/dhtmlxgantt.css'
 import gantt from '@vendor/dhtmlx-gantt/codebase/dhtmlxgantt.es.js'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -8,7 +29,6 @@ import type {
   DhxGanttDragRejectedPayload,
   DhxGanttDragStartContext,
   DhxGanttDropValidationPayload,
-  DhxGanttLoadBand,
   DhxGanttPayload,
   DhxGanttScaleUnit,
   DhxGanttTask
@@ -32,10 +52,15 @@ const props = withDefaults(
     scaleUnit?: DhxGanttScaleUnit
     dateFrom?: string
     dateTo?: string
-    /** 资源×时间桶负荷带（页面层算好，组件只负责画到底层泳道条上） */
-    loadBands?: DhxGanttLoadBand[]
     /** 「数量」列的单位：任务单位一致时由页面传入（表头写「数量(PS)」，格子只留数字）；空串 = 表头只写「数量」 */
     qtyUnit?: string
+    /**
+     * 左表首列表头文案（2026-12-04 起由页面下发）。
+     *
+     * ⚠️ 页面按「首列第三段到底显品番还是物料」切换文案（甘特页 `firstColumnLabel`）
+     *   ⇒ 组件**不再硬编码**「工序 / 阶段 / 指示号 / 物料」；空串 = 回落旧文案。
+     */
+    firstColumnLabel?: string
     beforeTaskDrag?: (context: DhxGanttDragStartContext) => boolean | string
     validateTaskDrop?: (payload: DhxGanttDropValidationPayload) => boolean | string
   }>(),
@@ -53,8 +78,8 @@ const props = withDefaults(
     scaleUnit: 'day',
     dateFrom: undefined,
     dateTo: undefined,
-    loadBands: () => [],
     qtyUnit: '',
+    firstColumnLabel: '',
     beforeTaskDrag: undefined,
     validateTaskDrop: undefined
   }
@@ -81,7 +106,6 @@ let compareLayerId: string | number | null = null
 let actualLayerId: string | number | null = null
 let laneOverlayLayerId: string | number | null = null
 let progressLayerId: string | number | null = null
-let loadBandLayerId: string | number | null = null
 let outerLabelLayerId: string | number | null = null
 let todayMarkerId: string | number | null = null
 const dragSnapshots = new Map<string | number, DhxGanttTask>()
@@ -154,6 +178,23 @@ const escapeHtml = (value: unknown): string =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+
+/**
+ * 把标签里的**工序码那段**单独裹一层 span ⇒ 工序码能单独调浅（工序名保持正常色）。
+ *
+ * 2026-12-05 用户要求「工序码的颜色稍微浅一点」——工序码与工序名同权显示时抢眼。
+ *
+ * ⚠️ 用**精确匹配** `(code)` 而不是「找第一对括号」⇒ 工序名本身带括号也不会误伤；
+ *   文本已转义 ⇒ 码里若含被转义字符，转义后再匹配（`escapeHtml` 不动括号本身）。
+ */
+const highlightOpCode = (escapedText: string, code: unknown): string => {
+  const c = escapeHtml(String(code ?? '').trim())
+  if (!c) return escapedText
+  const token = `(${c})`
+  const i = escapedText.indexOf(token)
+  if (i < 0) return escapedText
+  return `${escapedText.slice(0, i)}<span class="dhx-op-code">${token}</span>${escapedText.slice(i + token.length)}`
+}
 
 /**
  * 条宽 vs 标签宽：撑得下写条内，撑不下写在条右侧（外挂层）。
@@ -452,16 +493,26 @@ const applyConfig = () => {
   //   同列不同义易被读成算错）⇒ 改为「开始 / 结束 / 数量」，工时看悬停
   // 物料并入首列（「物料」独立列在窄屏下只剩半截编码，且拉低左表信息密度）
   // 放不下时用原生 title 悬停显示完整文本（与「任务清单」页签的溢出提示同一套交互）
+  // 2026-12-04：首列表头文案**改由页面下发**（`firstColumnLabel`）——首列内容改了
+  //   （工序去码、去阶段、第三段由物料改成品番）⇒ 表头跟着走，组件不再硬编码。
   // dhtmlx 官方 d.ts 的 GanttColumn 未声明 template，运行时支持 ⇒ 走 any 通道
   const titleTemplate = (field: string) => (task: any) =>
     `<span title="${escapeHtml(task?.[field] ?? '')}">${escapeHtml(task?.[field] ?? '')}</span>`
+  /**
+   * 首列模板：**工序码那段调浅**（2026-12-05）——首列形如「工序名(工序码)|指示号 | 品番」，
+   *   工序码用精确 token `(code)` 匹配 ⇒ 工序名里带括号不会误伤；title 仍是纯文本。
+   */
+  const firstColumnTemplate = (task: any) => {
+    const plain = String(task?.text ?? '')
+    return `<span title="${escapeHtml(plain)}">${highlightOpCode(escapeHtml(plain), task?.operationCode)}</span>`
+  }
   gantt.config.columns = [
     {
       name: 'text',
-      label: '工序 / 阶段 / 指示号 / 物料',
+      label: props.firstColumnLabel || '工序 / 阶段 / 指示号 / 物料',
       tree: true,
       width: 340,
-      template: titleTemplate('text')
+      template: firstColumnTemplate
     } as any,
     {
       // 用页面拼好的 startText 而不是 start_date：空泳道（该窗口内没任务）要显示空白，
@@ -542,7 +593,7 @@ const applyConfig = () => {
         : ''
       return `<span class="dhx-lane-inner">${count}${delayMark}</span>`
     }
-    const label = `<span class="dhx-bar-label">${escapeHtml(task.barLabel)}</span>`
+    const label = `<span class="dhx-bar-label">${highlightOpCode(escapeHtml(task.barLabel), task.operationCode)}</span>`
     const markClass = task.barMark === 'done' ? 'is-done' : 'is-delay'
     const mark = task.barMarkText
       ? `<span class="dhx-bar-mark ${markClass}">${escapeHtml(task.barMarkText)}</span>`
@@ -737,75 +788,6 @@ const renderLaneOverlay = (task: DhxGanttTask) => {
   return container
 }
 /**
- * 负荷带：资源×时间桶的负荷强度，画在泳道行底部。
- *
- * ⚠️ 桶起点可能**早于窗口 from**（周桶锚=周一，5号位 2026-10-30 复函 Q1-b 已书面确认
- *   「前端不裁首桶是对的」）⇒ 这里直接按桶起点画，不按窗口裁剪。
- * ⚠️ 强度口径 = 本桶任务数 / **全部泳道**内最大桶任务数 ⇒ 深浅跨泳道可比
- *   （早期版本按行内归一，结果每条泳道看着都"很满"，横向比较是假的；
- *     与「资源负荷」页签的热力图口径保持一致）。
- */
-let loadBandCache: {
-  key: DhxGanttLoadBand[]
-  map: Map<string, DhxGanttLoadBand[]>
-  maxCount: number
-} | null = null
-const loadBandMap = (): {
-  map: Map<string, DhxGanttLoadBand[]>
-  maxCount: number
-} => {
-  const bands = props.loadBands ?? []
-  if (loadBandCache && loadBandCache.key === bands) return loadBandCache
-  const map = new Map<string, DhxGanttLoadBand[]>()
-  let maxCount = 0
-  for (const band of bands) {
-    if (band.taskCount > maxCount) maxCount = band.taskCount
-    const list = map.get(band.laneId)
-    if (list) list.push(band)
-    else map.set(band.laneId, [band])
-  }
-  loadBandCache = { key: bands, map, maxCount }
-  return loadBandCache
-}
-
-const renderLoadBand = (task: DhxGanttTask) => {
-  if (task.type !== 'project') return null
-  const { map, maxCount } = loadBandMap()
-  const bands = map.get(String(task.id))
-  if (!bands || !bands.length) return null
-  const row = ganttApi.getTaskPosition(
-    task as any,
-    task.start_date,
-    gantt.calculateEndDate(task.start_date, task.duration)
-  )
-  if (!row) return null
-  if (maxCount <= 0) return null
-  const container = document.createElement('div')
-  container.className = 'dhx-load-band'
-  for (const band of bands) {
-    const start = parseShadowDate(band.start)
-    const end = parseShadowDate(band.end)
-    if (!start || !end || end <= start) continue
-    const pos = ganttApi.getTaskPosition(task as any, start, end)
-    if (!pos || pos.width <= 0) continue
-    const cell = document.createElement('div')
-    cell.className = 'dhx-load-band-cell'
-    cell.style.left = `${pos.left}px`
-    // 贴着泳道行底边：条高 9px，比原来 7px 更容易看清深浅差
-    cell.style.top = `${row.top + Math.max(row.rowHeight - 9, 0)}px`
-    cell.style.width = `${pos.width}px`
-    cell.style.height = '9px'
-    cell.style.opacity = String(0.25 + (band.taskCount / maxCount) * 0.75)
-    cell.title = [
-      `桶：${band.start.slice(0, 10)} ~ ${band.end.slice(0, 10)}（右端不含）`,
-      `任务 ${band.taskCount} 条 · 工时 ${band.loadHours != null ? band.loadHours.toFixed(2) : '-'} h`
-    ].join('\n')
-    container.appendChild(cell)
-  }
-  return container.children.length ? container : null
-}
-
-/**
  * 条外标签：只有条宽撑不下「工序 | 订单号」时才画，紧贴条的右缘。
  * 返回 DOM 元素交给 dhtmlx 的任务图层，滚动/缩放时随条自动重排。
  * 泳道摘要条同样适用（窄泳道条「N 条」+ 红字「延期 M」写条外）。
@@ -825,7 +807,7 @@ const renderOuterLabel = (task: any) => {
   const delayMark = delayText
     ? `<span class="dhx-outer-mark is-delay">${escapeHtml(delayText)}</span>`
     : ''
-  el.innerHTML = `<span class="dhx-outer-label-text">${escapeHtml(labelText)}</span>${delayMark}`
+  el.innerHTML = `<span class="dhx-outer-label-text">${highlightOpCode(escapeHtml(labelText), task.operationCode)}</span>${delayMark}`
   el.title = delayText ? `${labelText} ${delayText}` : labelText
   el.style.left = `${Math.round(pos.left + barRenderWidth(pos) + OUTER_LABEL_GAP)}px`
   // getTaskPosition().top 是行顶，条在行内垂直居中（dhtmlx: (rowHeight - barHeight) / 2）
@@ -844,7 +826,6 @@ const syncLayers = () => {
   if (actualLayerId !== null) ganttApi.removeTaskLayer(actualLayerId as any)
   if (laneOverlayLayerId !== null) ganttApi.removeTaskLayer(laneOverlayLayerId as any)
   if (progressLayerId !== null) ganttApi.removeTaskLayer(progressLayerId as any)
-  if (loadBandLayerId !== null) ganttApi.removeTaskLayer(loadBandLayerId as any)
   compareLayerId = ganttApi.addTaskLayer((task: DhxGanttTask) => renderCompareShadow(task)) as
     | string
     | number
@@ -855,9 +836,6 @@ const syncLayers = () => {
     | string
     | number
   progressLayerId = ganttApi.addTaskLayer((task: DhxGanttTask) => renderProgressBar(task)) as
-    | string
-    | number
-  loadBandLayerId = ganttApi.addTaskLayer((task: DhxGanttTask) => renderLoadBand(task)) as
     | string
     | number
   outerLabelLayerId = ganttApi.addTaskLayer((task: DhxGanttTask) => renderOuterLabel(task)) as
@@ -1154,13 +1132,17 @@ watch(
   }
 )
 
-// 监听负荷带变化：图层回调读的是 props，但 dhtmlx 需要一次重绘才会重新调用它
+// 监听首列表头文案变化（2026-12-04：页面按「首列第三段显品番还是物料」下发）
+// ⇒ 改列 label 后重绘（dhtmlx 的列头在初始化时读过 config.columns）
 watch(
-  () => props.loadBands,
-  () => {
-    // 缓存键是数组引用，父组件**原地改**同一数组时键不变 ⇒ 这里强制失效
-    loadBandCache = null
-    if (initialized) ganttApi.render?.()
+  () => props.firstColumnLabel,
+  (label) => {
+    if (!initialized) return
+    const cols = ganttApi.config?.columns
+    if (Array.isArray(cols) && cols[0]) {
+      cols[0].label = label || '工序 / 阶段 / 指示号 / 物料'
+    }
+    ganttApi.render?.()
   }
 )
 
@@ -1192,14 +1174,11 @@ onBeforeUnmount(() => {
   if (compareLayerId !== null) ganttApi.removeTaskLayer(compareLayerId as any)
   if (actualLayerId !== null) ganttApi.removeTaskLayer(actualLayerId as any)
   if (laneOverlayLayerId !== null) ganttApi.removeTaskLayer(laneOverlayLayerId as any)
-  if (loadBandLayerId !== null) ganttApi.removeTaskLayer(loadBandLayerId as any)
   if (outerLabelLayerId !== null) ganttApi.removeTaskLayer(outerLabelLayerId as any)
   compareLayerId = null
   actualLayerId = null
   laneOverlayLayerId = null
-  loadBandLayerId = null
   outerLabelLayerId = null
-  loadBandCache = null
   // clearAll 不清 marker 数据源，不主动删会随组件重挂载叠加
   if (todayMarkerId !== null) {
     ganttApi.deleteMarker?.(todayMarkerId)
@@ -1604,6 +1583,14 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/**
+ * 工序码单独一段、颜色**调浅**（2026-12-05 用户要求）。
+ * 用 opacity 而不是指定色值 ⇒ 白字（条上）/ 深字（左表）两种底色都成立。
+ */
+:deep(.dhx-op-code) {
+  opacity: 0.7;
+}
+
 // 条内布局：任务号占满剩余宽度，状态标记固定在右侧
 :deep(.dhx-bar-inner) {
   display: flex;
@@ -1763,19 +1750,6 @@ onBeforeUnmount(() => {
   border-style: solid;
   border-width: 0 10px 10px 0;
   content: '';
-}
-
-// 资源负荷带（资源×时间桶；画在泳道行底部，深浅 = 该桶任务数）
-:deep(.dhx-load-band) {
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-}
-
-:deep(.dhx-load-band-cell) {
-  position: absolute;
-  background: linear-gradient(180deg, rgb(37 99 235 / 85%) 0%, rgb(59 130 246 / 65%) 100%);
-  border-radius: 2px;
 }
 
 // 计划进度条（自定义，更清晰显示）

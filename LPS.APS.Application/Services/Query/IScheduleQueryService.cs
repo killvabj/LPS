@@ -33,7 +33,17 @@ public interface IScheduleQueryService
     Task<IReadOnlyList<PlanVersionSummaryDto>> GetVersionsAsync(
         int userId,
         int take = 30,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        // 12-11 P10-R1（4号位件）：过滤+分页真正生效；take 超限夹 200 不回落默认。
+        string? domainKey = null,
+        string? status = null,
+        int? sourceScheduleRunId = null,
+        int page = 0,
+        int pageSize = 0);
+
+    /// <summary>12-11 P10-R1 方案 B：按 Run 取该批产生的版本（含 dataCutoffTime；不受 take 上限；域范围 fail-closed）。</summary>
+    Task<IReadOnlyList<PlanVersionSummaryDto>> GetVersionsByRunAsync(
+        int userId, int runId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 与 <see cref="GetVersionsAsync"/> 同 WHERE（ArchivedAt IS NULL + 同范围收窄）的**全量条数**（R5：
@@ -41,7 +51,11 @@ public interface IScheduleQueryService
     /// </summary>
     Task<int> CountVersionsAsync(
         int userId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        // 12-11 R1：与列表同筛选口径计数（X-Total-Count 随 filter 变，不再恒全库）。
+        string? domainKey = null,
+        string? status = null,
+        int? sourceScheduleRunId = null);
 
     /// <summary>
     /// 获取指定计划版本的甘特图数据（越权返回空，ScopeDenied=true）。
@@ -93,6 +107,10 @@ public interface IScheduleQueryService
         int pageSize = 50,
         // R3（12-03）：false ⇒ 不做 COUNT，响应 total=null（页面自显「未提供」；默认 true 行为不变）。
         bool withTotal = true,
+        // 12-11 R3.1：true⇒只取计划开始落窗行（默认 false=重叠口径不变，甘特/桶不受影响）。
+        bool startWindowOnly = false,
+        // 12-11 R1：分类位筛选（REQUIRED/NOT_REQUIRED/INELIGIBLE/UNKNOWN 大写多值；null=不限）。
+        IReadOnlyList<string>? mesRequirementCategories = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

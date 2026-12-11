@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using LPS.APS.Core.Dto;
 using LPS.APS.Scheduling.Solvers;
 using Xunit;
@@ -195,6 +196,101 @@ public sealed class K06G6CheckpointTests
             Environment.SetEnvironmentVariable(EnvVar, previous);
             TryDelete(dir);
         }
+    }
+
+    // ── 4.1) 版本不符：manifest 模式版本改变 ⇒ 拒绝加载（0号位 v1.5 G6「版本/…失败闭锁」）──
+    [Fact]
+    public void manifest版本不符_拒绝加载()
+    {
+        var dir = NewDirectory();
+        var previous = Environment.GetEnvironmentVariable(EnvVar);
+        try
+        {
+            Assert.NotNull(SolveCheckpoint.TryWriteStageTo(
+                dir, "Phase2", Request(), Constraints(), Tasks(2), Array.Empty<string>(), nowUtc: FixedNow));
+
+            var manifestPath = Path.Combine(dir, "Phase2.manifest.json");
+            var node = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            node["SchemaVersion"] = SolveCheckpoint.SchemaVersion + 1;
+            File.WriteAllText(manifestPath, node.ToJsonString());
+
+            var ok = SolveCheckpoint.TryReadStage(dir, "Phase2", out var manifest, out var state, out var refusal);
+            Assert.False(ok, "版本不符必须拒绝加载");
+            Assert.Null(manifest);
+            Assert.Null(state);
+            Assert.Contains("模式版本", refusal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvVar, previous);
+            TryDelete(dir);
+        }
+    }
+
+    // ── 4.2) 缺必需字段：manifest 丢失 StateSha256 ⇒ 校验不过，拒绝加载 ──────
+    [Fact]
+    public void manifest缺必需字段_拒绝加载()
+    {
+        var dir = NewDirectory();
+        var previous = Environment.GetEnvironmentVariable(EnvVar);
+        try
+        {
+            Assert.NotNull(SolveCheckpoint.TryWriteStageTo(
+                dir, "Phase2", Request(), Constraints(), Tasks(2), Array.Empty<string>(), nowUtc: FixedNow));
+
+            var manifestPath = Path.Combine(dir, "Phase2.manifest.json");
+            var node = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+            node.AsObject().Remove("StateSha256");
+            File.WriteAllText(manifestPath, node.ToJsonString());
+
+            var ok = SolveCheckpoint.TryReadStage(dir, "Phase2", out var manifest, out var state, out var refusal);
+            Assert.False(ok, "缺必需字段必须拒绝加载");
+            Assert.Null(manifest);
+            Assert.Null(state);
+            Assert.False(string.IsNullOrWhiteSpace(refusal));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(EnvVar, previous);
+            TryDelete(dir);
+        }
+    }
+
+    // ── 4.3) 独立进程加载：一次 testhost 写、另一次 testhost 读（0号位 v1.5 G6「独立进程重放」）──
+    [Fact]
+    public void 跨进程_写入()
+    {
+        var dir = Environment.GetEnvironmentVariable("APS_G6_XP_DIR");
+        if (string.IsNullOrWhiteSpace(dir)
+            || !string.Equals(Environment.GetEnvironmentVariable("APS_G6_XP_MODE"), "write", StringComparison.Ordinal))
+        {
+            return;   // 未指定模式 ⇒ 跳过（不写盘）
+        }
+
+        Directory.CreateDirectory(dir!);
+        var written = SolveCheckpoint.TryWriteStageTo(
+            dir!, "Phase2", Request(), Constraints(), Tasks(2), new[] { "D9" }, nowUtc: FixedNow);
+
+        Assert.NotNull(written);
+        Assert.Equal(SolveCheckpoint.SchemaVersion, written!.SchemaVersion);
+    }
+
+    [Fact]
+    public void 跨进程_读回()
+    {
+        var dir = Environment.GetEnvironmentVariable("APS_G6_XP_DIR");
+        if (string.IsNullOrWhiteSpace(dir)
+            || !string.Equals(Environment.GetEnvironmentVariable("APS_G6_XP_MODE"), "read", StringComparison.Ordinal))
+        {
+            return;   // 未指定模式 ⇒ 跳过
+        }
+
+        Assert.True(SolveCheckpoint.TryReadStage(dir!, "Phase2", out var manifest, out var state, out var refusal), refusal);
+        Assert.NotNull(manifest);
+        Assert.Equal(FixedNow, manifest!.GeneratedAtUtc);
+        Assert.NotNull(state);
+        Assert.Equal(2, state!.Tasks.Count);
+        Assert.Equal("D9", Assert.Single(state.UnscheduledKeys));
     }
 
     // ── 5) 主动注入失败：先保全失败前状态，再原样上抛 ────────────────────────

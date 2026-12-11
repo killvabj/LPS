@@ -53,12 +53,43 @@ public class ScheduleController : ControllerBase
     [HttpGet("versions")]
     public async Task<ApiResponse<IReadOnlyList<PlanVersionSummaryDto>>> GetVersions(
         [FromQuery] int take = 30,
+        [FromQuery] string? domainKey = null,               // 12-11 R1：三个过滤参数真正生效（旧版全被忽略）
+        [FromQuery] string? status = null,
+        [FromQuery] int? sourceScheduleRunId = null,
+        [FromQuery] int page = 0,                           // 1 起；与 pageSize 同传生效
+        [FromQuery] int pageSize = 0,
         CancellationToken cancellationToken = default)
     {
-        if (take <= 0 || take > 200) take = 30;
+        // 12-11 R1（4号位件）：take 超上限**夹 200 不回落 30**（"要得多反而拿得少"废止）；
+        // 生效值/剩余与否经响应头回显（X-Take-Applied/X-Total-Count=**同筛选口径**/X-Has-More），前端可判"取全了没有"。
+        var effSize = pageSize > 0 ? Math.Min(pageSize, 200) : (take <= 0 ? 30 : Math.Min(take, 200));
+        var effPage = Math.Max(1, page);
 
-        var list = await _queryService.GetVersionsAsync(GetCurrentUserId(), take, cancellationToken);
-        Response.Headers["X-Total-Count"] = (await _queryService.CountVersionsAsync(GetCurrentUserId(), cancellationToken)).ToString();
+        var list = await _queryService.GetVersionsAsync(GetCurrentUserId(), take, cancellationToken,
+            domainKey: domainKey, status: status, sourceScheduleRunId: sourceScheduleRunId,
+            page: effPage, pageSize: pageSize);
+        var total = await _queryService.CountVersionsAsync(GetCurrentUserId(), cancellationToken,
+            domainKey: domainKey, status: status, sourceScheduleRunId: sourceScheduleRunId);
+
+        Response.Headers["X-Total-Count"] = total.ToString();
+        Response.Headers["X-Take-Applied"] = effSize.ToString();
+        Response.Headers["X-Has-More"] = ((long)(effPage - 1) * effSize + list.Count < total)
+            .ToString().ToLowerInvariant();
+        return ApiResponse<IReadOnlyList<PlanVersionSummaryDto>>.Success(list);
+    }
+
+    /// <summary>
+    /// 12-11 P10-R1 方案 B：按 Run 取该批产生的计划版本（P10「产生的计划版本」列官方载体，前端零反查）。
+    /// `GET /api/schedule/versions/by-run/{runId}` ⇒ 裸数组（同 versions 投影，含 dataCutoffTime/sourceScheduleRunId/
+    /// activatedAt/basePlanVersionId 全键）；**不受 take 上限**（按批小集，内部硬闸 200=异常巨批防线）；
+    /// 域范围 fail-closed；Run 不存在/无版本 ⇒ 空数组（如实空）。
+    /// </summary>
+    [HttpGet("versions/by-run/{runId:int}")]
+    public async Task<ApiResponse<IReadOnlyList<PlanVersionSummaryDto>>> GetVersionsByRun(
+        int runId, CancellationToken cancellationToken = default)
+    {
+        var list = await _queryService.GetVersionsByRunAsync(GetCurrentUserId(), runId, cancellationToken);
+        Response.Headers["X-Total-Count"] = list.Count.ToString();
         return ApiResponse<IReadOnlyList<PlanVersionSummaryDto>>.Success(list);
     }
 
@@ -182,12 +213,26 @@ public class ScheduleController : ControllerBase
         [FromQuery] int pageSize = 50,
         // R3（12-03 4号位）：false ⇒ 不做 COUNT、响应 total=null（默认 true＝现行为）。
         [FromQuery] bool withTotal = true,
+        // 12-11 R3.1（4号位件）：true⇒只取「计划开始落窗」行（默认 false＝重叠口径不变）。
+        [FromQuery] bool startWindowOnly = false,
+        // 12-11 R1（4号位件）：MES 衔接分类位逗号多值（四枚举大写；非法值 400）。
+        [FromQuery] string? mesRequirementCategory = null,
         CancellationToken cancellationToken = default)
     {
         if (Request.Query.ContainsKey("resourceIds[]") || Request.Query.ContainsKey("resourceIds[0]"))
         {
             throw new InvalidOperationException(
                 "resourceIds 不支持数组下标写法（resourceIds[]），请使用重复键：?resourceIds=1&resourceIds=2");
+        }
+        // 12-11 R1：值域闸（大写归一后比对四枚举；非法⇒ArgumentException⇒真 400）。
+        List<string>? mesCats = null;
+        if (!string.IsNullOrWhiteSpace(mesRequirementCategory))
+        {
+            mesCats = mesRequirementCategory.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct().ToList();
+            var bad = mesCats.Where(x => x is not ("REQUIRED" or "NOT_REQUIRED" or "INELIGIBLE" or "UNKNOWN")).ToList();
+            if (bad.Count > 0)
+                throw new ArgumentException($"mesRequirementCategory 仅接受 REQUIRED/NOT_REQUIRED/INELIGIBLE/UNKNOWN，非法值：{string.Join(",", bad)}");
         }
 
         var stages = string.IsNullOrWhiteSpace(stageCodes)
@@ -212,7 +257,7 @@ public class ScheduleController : ControllerBase
             resourceIds: resourceIds, stageCodes: stages, operationCodes: ops, departmentIds: depts,
             keyword: keyword, status: status, hasWorkOrder: hasWorkOrder,
             sortBy: sortBy, sortDir: sortDir, pageIndex: pageIndex, pageSize: pageSize,
-            withTotal: withTotal,
+            withTotal: withTotal, startWindowOnly: startWindowOnly, mesRequirementCategories: mesCats,
             cancellationToken: cancellationToken);
         return ApiResponse<LPS.APS.Core.Dto.TaskListResultDto>.Success(data);
     }

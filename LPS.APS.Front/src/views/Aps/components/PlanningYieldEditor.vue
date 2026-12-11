@@ -278,11 +278,11 @@ function onRemove(index: number): void {
 
 <style lang="less" scoped>
 .py-editor {
-  margin-top: 8px;
   padding: 10px 12px;
+  margin-top: 8px;
+  background: #f8fafc;
   border: 1px dashed #cbd5e1;
   border-radius: 6px;
-  background: #f8fafc;
 }
 
 .py-head {

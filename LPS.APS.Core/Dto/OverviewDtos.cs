@@ -41,6 +41,10 @@ public sealed class OverviewActivePlanDto
 
     /// <summary>创建时间</summary>
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>12-11 P10-R2：数据截止时刻（源=来源 ScheduleRun.DataCutoffTime 经 LEFT JOIN；
+    /// 无来源 Run ⇒ null 整键省略，B10 口径）。JSON: dataCutoffTime。</summary>
+    public DateTime? DataCutoffTime { get; init; }
 }
 
 /// <summary>

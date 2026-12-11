@@ -211,13 +211,16 @@ const cases = [
     to: 'const loadHeatmapX = computed'
   },
 
-  /* ===== GT79：负荷带深浅全局归一 ===== */
+  /* ===== GT79：负荷带深浅全局归一 → **2026-12-04 随负荷带整块撤除** =====
+   * 判据已反转：负荷带不存在 ⇒ 全局归一/行内归一两套算法都不得残留（防「撤了图但留了算法」）。
+   * ⇒ 反向破坏的方式也反转：**把归一算法写回去**才能打红。
+   */
   {
-    // 退回「按行内归一」⇒ 每条泳道看着都"很满"、横向比较是假的 ⇒ 应转红
+    // 把归一建表函数写回组件 ⇒ 应转红
     id: 'GT79',
     file: DHX,
-    from: 'if (band.taskCount > maxCount) maxCount = band.taskCount',
-    to: 'maxCount = bands.reduce((m, b) => Math.max(m, b.taskCount), 0)'
+    from: 'const cloneTask = (task: any): DhxGanttTask =>',
+    to: 'const loadBandMap = () => ({ map: new Map(), maxCount: 0 })\nconst cloneTask = (task: any): DhxGanttTask =>'
   },
 
   /* ===== GT80：换刻度后视口锚回当前可见行 ===== */
@@ -291,8 +294,8 @@ const cases = [
     //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT99',
     file: GANTT,
-    from: 'label: laneLabel(identity, factory, execDeptText || null),',
-    to: 'label: laneLabel(`${identity} | ${r.resourceName}`, factory, execDeptText),'
+    from: 'label: laneLabel(identity, execDeptText || null),',
+    to: 'label: laneLabel(`${identity} | ${r.resourceName}`, execDeptText),'
   },
   {
     // 名称不再进悬停（行标签删了、悬停也没有 ⇒ 名称彻底看不到）⇒ 应转红
@@ -366,12 +369,12 @@ const cases = [
   },
   {
     // 「插单影响分析」入口加回来 ⇒ 应转红
+    // ⚠️ 2026-12-04：12-03「甘特页改同页 Tab」后工具栏里已无「任务清单（{{ windowLabel }}）」那行，
+    //   任务清单改成一个**页签按钮** ⇒ 锚点跟到现形（页签按钮正文）。
     id: 'GT107',
     file: GANTT,
-    from: '          <span>任务清单（{{ windowLabel }}）</span>\n',
-    to:
-      '          <span>任务清单（{{ windowLabel }}）</span>\n' +
-      '          <ElButton type="info" plain>插单影响分析</ElButton>\n'
+    from: '          任务清单\n',
+    to: '          任务清单\n          <ElButton type="info" plain>插单影响分析</ElButton>\n'
   },
   {
     // 工具栏退回纵向（按钮又独占一行）⇒ 应转红
@@ -391,26 +394,30 @@ const cases = [
     // 导出清单又出现在工具栏里 ⇒ 应转红
     id: 'GT108',
     file: GANTT,
-    from:
-      '        <span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>\n',
+    from: '        <span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>\n',
     to:
       '        <span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>\n' +
       '        <ElButton>导出清单</ElButton>\n'
   },
   {
-    // 清单页头按钮不再触发导出 ⇒ 应转红
+    // 任务清单页头又冒出导出按钮（导出已于 2026-12-04 撤除 ⇒ 不得复活）⇒ 应转红
+    //   ⚠️ 原锚点 `@click="exportTaskList"` 随导出代码一起撤了 ⇒ 重锚到页头首行注入
     id: 'GT108',
     file: GANTT,
-    from: '@click="exportTaskList"',
-    to: '@click="noopExport"'
+    from: '      <div class="task-list-head">\n',
+    to:
+      '      <div class="task-list-head">\n' +
+      '        <ElButton size="small" plain @click="exportTaskList">导出本页</ElButton>\n'
   },
   {
     // 「共 N 条 · 排序 · 同源」说明行加回来 ⇒ 应转红
+    // ⚠️ 2026-12-04：面板头瘦身为「只留时间窗」⇒ 原锚点（`任务清单（{{ windowLabel }}）`，
+    //   12-03 就已不是那句）重锚到现行的 `<span>{{ taskPaneWindow.label }}</span>`。
     id: 'GT108',
     file: GANTT,
-    from: '          <span>任务清单（{{ windowLabel }}）</span>\n',
+    from: '        <span>{{ taskPaneWindow.label }}</span>\n',
     to:
-      '          <span>任务清单（{{ windowLabel }}）</span>\n' +
+      '        <span>{{ taskPaneWindow.label }}</span>\n' +
       '          <span class="task-list-hint">共 {{ taskListTotal }} 条 · 按计划开始时间排序 · 与图上条数同源（筛选/搜索后一致）</span>\n'
   },
 
@@ -449,21 +456,21 @@ const cases = [
     from: '<ElTableColumn label="客户交期" width="110">',
     to: '<ElTableColumn label="客户交期X" width="110">'
   },
-  {
-    // CSV 少「主要原因」列 ⇒ 导出与表格不一致 ⇒ 应转红
-    id: 'GT110',
-    file: GANTT,
-    from: "  '主要原因',\n  '延期',",
-    to: "  '原因',\n  '延期',"
-  },
+  // ⚠️ 2026-12-04：原「CSV 少「主要原因」列」一条**随导出功能一起撤除**
+  //   （导出已撤 ⇒ 判据那半边已无对象 ⇒ 变异锚点随代码消失）。
+  //   GT110 剩下的半边是「表格要有 客户交期/延期时长/主要原因 三列」，
+  //   而这三列在 P05 读面**本就没有**（见 Gantt.vue 模板注释「订单号 / 客户交期 / 延期 /
+  //   下发状态 本读面没有」）⇒ 该条的变异锚点需另行确认，不在本次撤除范围内。
 
-  /* ===== GT112：甘特左表物料口径 = materialCode（2026-11-05）===== */
+  /* ===== GT112：甘特左表第三段口径（2026-12-04 口径反转：订单侧品番）===== */
   {
-    // 左表首列物料又退回 materialName ⇒ 与清单/导出口径不一致 ⇒ 应转红
+    // 左表首列第三段又退回 materialName ⇒ 与清单/导出口径不一致 ⇒ 应转红
+    // ⚠️ 2026-12-04：口径反转后代码是 `const code = useFinishedGoods.value ? orderMaterialCode : materialCode`
+    //   ⇒ 锚点跟到现形；变异＝把订单侧品番换成**名称**（materialName），判据即转红。
     id: 'GT112',
     file: GANTT,
-    from: 'const material = t.materialCode?.trim()',
-    to: 'const material = t.materialName?.trim()'
+    from: 'const code = useFinishedGoods.value ? t.orderMaterialCode?.trim() : t.materialCode?.trim()',
+    to: 'const code = useFinishedGoods.value ? t.materialName?.trim() : t.materialCode?.trim()'
   },
 
   /* ===== GT111：缺数据只说「未提供」===== */
@@ -473,14 +480,14 @@ const cases = [
     id: 'GT111',
     file: GANTT,
     from: '<!-- Section 十二 / U20：设备故障影响',
-    to:
-      '<div class="segment-section">单段加工（未拆分）</div>\n                  <!-- Section 十二 / U20：设备故障影响'
+    to: '<div class="segment-section">单段加工（未拆分）</div>\n                  <!-- Section 十二 / U20：设备故障影响'
   },
   {
     // 退回「单 Order 任务（无 TaskShare）」⇒ 应转红
+    // ⚠️ 2026-12-04：中性文案 11-19 起已去掉「（TaskShare）」后缀 ⇒ 锚点跟到现形。
     id: 'GT111',
     file: GANTT,
-    from: '<Icon icon="vi-mdi:link-variant" /> 未提供订单份额数据（TaskShare）',
+    from: '<Icon icon="vi-mdi:link-variant" /> 未提供订单份额数据',
     to: '<Icon icon="vi-mdi:link-variant" /> 单 Order 任务（无 TaskShare）'
   }
 ]
@@ -517,7 +524,9 @@ for (const c of cases) {
   const red = mine.some((l) => l.includes('❌'))
   const others = out
     .split('\n')
-    .filter((l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果'))
+    .filter(
+      (l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果')
+    )
     .map((l) => l.trim().slice(0, 40))
   console.log(
     `${c.id}: ${red ? 'RED ✅' : 'STILL-GREEN ❌'} | 其它红项=${others.length ? others.join(' / ') : '无'}`

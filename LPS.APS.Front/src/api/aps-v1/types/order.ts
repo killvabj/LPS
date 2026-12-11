@@ -37,6 +37,15 @@
  * 注意：`Program.cs` 的 `JsonIgnoreCondition.WhenWritingNull` 会把 null 字段**整个键省略**，
  * 所以前端拿到的是 `undefined` 而不是 `null`，判空一律用 `== null`。
  *
+ * 2026-12-07：**「晚到」两键回补进 DTO**（依据 5号位 2026-12-07《复4号位-R1晚到已补键走甲口径
+ *   supplyLateCount 与 Undetermined 双键…》§一 R1，落码 r14807/r14808；dev 已实测有值）：
+ *   - `supplyLateCount`（晚到行数）＋ **`supplyLateUndeterminedCount`（待定行数）**：
+ *     口径＝**甲**（承接行 `ETA` vs A34 `BindingRefs[].NeedBy` 节点最早需用日）。
+ *   - ⚠️ **本条推翻了 11-29「supplyLateCount 恒不出键 ⇒ 从 DTO 撤除」的处置**：
+ *     那个前提（「ETA 全空 + 需用日全库无源」）**只对老批成立**，在新批已失效 ⇒ 键现在真出值。
+ *   - ⚠️ **两键必须并读**：`late=0` 且 `undet>0` 时只显「晚到 0」＝**把不可判定说成准时**。
+ *   - ⚠️ **缺键＝该订单无承接行**（≠ 0）⇒ 页面显「晚到 未提供」。
+ *
  * 2026-11-18 交付 KPI 三个口径位**只改页面呈现，字段与契约不变**（用户：工厂用户读不懂内部术语）：
  *  - `caliber`：页面不再逐字回显（原文含「0号位裁 / MAX(PlannedEndTime) 读模型计算」等内部口径）
  *    ⇒ 口径含义改由页面标题「交付预测」+ 悬停说明承载；字段保留，后端若改成大白话可恢复展示。
@@ -340,6 +349,26 @@ export interface OrderListItemDto {
    */
   supplyGapQty?: number | null
   /**
+   * **晚到行数**（5号位 2026-12-07 复函 R1 落码 r14807/r14808；口径＝**甲**）
+   *
+   * 口径（5号位 12-07 复函 §一）：
+   *  - 判定＝承接行 `ETA` **晚于**该节点的需用日（`ETA > NeedBy`）；
+   *    需用日权威源＝**A34 `EvidenceJson.BindingRefs[].NeedBy`**（同一节点多条边取最早值）。
+   *  - ⚠️ **不用** `KnownAvailableTime` 比（那是"可用"不是"到位"）、**不用**客户交期顶替需用日。
+   *  - ⚠️ **缺键＝该订单无承接行**（≠ 0）⇒ 页面显「晚到 未提供」。
+   *  - ⚠️ **必须与 `supplyLateUndeterminedCount` 并读**：`supplyLateCount=0` 且待定>0 时
+   *    **只显「晚到 0」＝把不可判定说成准时**（后端明令的错误渲染）。
+   */
+  supplyLateCount?: number | null
+  /**
+   * **待定行数**（判不出晚到的行数；5号位 12-07 复函 R1）
+   *
+   * ＝ **（有 ETA 无需用日）∪（有需用日无 ETA）** 的行数。
+   * ⚠️ 两侧皆缺的行（如库存行无到货语义）**不入分母、不算待定**。
+   * ⚠️ 与 `supplyLateCount` **同生共死**（无承接行 ⇒ 两键都不出）。
+   */
+  supplyLateUndeterminedCount?: number | null
+  /**
    * 该订单**物料**在生效 `RoutingStage`（`IsActive=1`）的阶段全集大小（`StageCode` 去重）
    *
    * 口径（5号位 11-29 复函 §二.3，选稿的 ② 路线）：「订单**应做多少**阶段」的语义，不是「排了多少」。
@@ -408,6 +437,10 @@ export interface OrderPeggingDto {
  *  - `resourceKind`：**恒有值**三态 —— `DEVICE`（设备行）／`MANUAL_SLOT`（人工槽行）／`NONE`（两者皆无）。
  *  - `stageExecutionBatchKey`：`Task.StageExecutionBatchDraftKey`（**内部归组键**，仅追溯用，页面不外露）。
  *  - `stageExecutionBatchQty`：**整批数量**（可空列原值）⇒ 与本行 `quantity`（这一道工序的数量）**两个数**。
+ *    ⚠️ **2026-12-08 口径订正**（5号位《执行批数量列三问答毕…》Q1/Q2，后端零改动）：
+ *      · 该值＝**整批的需求净产出量**（≠本行加工量；良率<100% 时本行更大）；
+ *      · **归组粒度＝批键 × Stage** ⇒ 不跨订单、不跨 Stage；
+ *      · **两个键都没下发**＝该行不在执行批归组里（连续份额按设计不拆不合）⇒ **不是漏数**。
  */
 export interface OrderTaskDto {
   taskId: number
@@ -745,6 +778,16 @@ export interface OrderQuery {
   departmentCode?: string
   dueDateFrom?: string
   dueDateTo?: string
+  /**
+   * 排序字段（2026-12-08 P08 新增）—— 后端 `OrderQueryRepository.cs:202-210` 白名单：
+   * `dueDate` / `priority` / `orderNo` / `riskLevel` / `quantity`。
+   *
+   * ⚠️ **传白名单外的值 ⇒ 后端 400**（`OrderQueryController` 校验后拒），不是静默忽略。
+   * ⚠️ 仅 `GET /api/order-query` 支持；其余读面（count/summary/facets）无排序参数。
+   */
+  sortBy?: 'dueDate' | 'priority' | 'orderNo' | 'riskLevel' | 'quantity' | string
+  /** 排序方向 `asc` / `desc`（默认 asc） */
+  sortDir?: 'asc' | 'desc' | string
   /** 1 起（后端 `pageIndex>0` 时按 `(pageIndex-1)*take` 换算 skip） */
   pageIndex?: number
   /**

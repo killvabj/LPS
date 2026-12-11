@@ -106,11 +106,12 @@ const cases = [
     to: 'selectedTask.dispatchStatus'
   },
   {
-    // CSV 不再导出工单号列 ⇒ 应转红
+    // 把导出列常量加回来（导出已于 2026-12-04 撤除 ⇒ 不得复活）⇒ 应转红
+    //   ⚠️ 原锚点（CSV 表头里的「MES工单号」列）随导出代码一起撤了 ⇒ 重锚到脚本区
     id: 'GT113',
     file: GANTT,
-    from: "  'MES工单号',\n",
-    to: ''
+    from: '/* ===== 多维度切换（U01',
+    to: "const EXPORT_COLUMNS = ['MES工单号'] as const\n\n/* ===== 多维度切换（U01"
   },
   {
     // 缺键文案从中性「不在下发队列」改成断言式 ⇒ 应转红
@@ -247,21 +248,16 @@ const cases = [
     to: '      upstreamStageBlocked: true,\n      mesWorkOrderNo: i % 5 === 0 ?'
   },
 
-  /* ===== GT85：导出列只取后端已给字段 ===== */
+  /* ===== GT85：导出入口不得复活（2026-12-04 导出撤除后的反向锁）===== */
   {
-    // CSV 里混进未接入列（执行状态）⇒ 应转红
+    // 「导出本页」按钮塞回任务清单页头 ⇒ 应转红
+    //   ⚠️ 原两条变异（CSV 里混进未接入列 / 摘掉下发状态列）随导出代码一起撤了
     id: 'GT85',
     file: GANTT,
-    from: "  'MES工单号',\n",
-    to: "  'MES工单号',\n  '执行状态',\n"
-  },
-  {
-    // CSV 的下发状态列被摘掉 ⇒ 应转红
-    //   ⚠️ 2026-11-19：列名已随复函V 收口改为「MES下发状态」（原「下发状态」锚点已不存在）
-    id: 'GT85',
-    file: GANTT,
-    from: "  'MES下发状态',\n",
-    to: ''
+    from: '      <div class="task-list-head">\n',
+    to:
+      '      <div class="task-list-head">\n' +
+      '        <ElButton size="small" plain @click="exportTaskList">导出本页</ElButton>\n'
   },
 
   /* ===== GT109：版本项悬停（B10 三键 + 不新增元信息条）===== */

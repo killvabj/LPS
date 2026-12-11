@@ -11,6 +11,10 @@
  *  - 2026-09-30：前端撤事业部下拉，domainKey 不再由前端传入；后端按 materialCode+factoryCode 自动 resolve（契约登记 v1.0 §3.2）
  *  - 4号位文档第 7 节 / U11：CTP 不暴露"采用"按钮，只展示结果
  *  - 写入通过 Controller（ctpApi.evaluate）发起，不直接改库
+ *
+ * 2026-12-10：按 v0.2 收口稿 §4.9.5 撤除 `isOverThreshold` getter（用户 12-10 决定撤除「超出阈值」警示条）。
+ *   ⚠️ 阈值字段 `maxImpactedOrdersThreshold` **后端仍返回**，本次只是**页面不显示**；
+ *     不代表后端停止返回该字段（冻结 03 §27 的提示阈值本身未废）。
  */
 
 import { defineStore } from 'pinia'
@@ -52,11 +56,6 @@ export const useCtpStore = defineStore('aps.ctp', () => {
 
   // ===== getters =====
   const hasResult = computed(() => result.value !== null)
-  const isOverThreshold = computed(
-    () =>
-      result.value !== null &&
-      result.value.impactedOrderCount > result.value.maxImpactedOrdersThreshold
-  )
 
   // ===== actions =====
   async function evaluate(next?: Partial<CtpInput>): Promise<void> {
@@ -128,7 +127,6 @@ export const useCtpStore = defineStore('aps.ctp', () => {
     errorTraceId,
     evaluatedAt,
     hasResult,
-    isOverThreshold,
     evaluate,
     loadFromHistory,
     reset,

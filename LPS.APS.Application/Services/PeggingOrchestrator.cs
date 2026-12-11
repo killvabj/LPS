@@ -1506,8 +1506,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   就会被当成「无 PI 规划需求」⇒ Routing 抢走起点，正是 PM 点出的误判形态。
         //   现改用**权威 PI 事实集**：`LoadPiRemainingFactsAsync` 按 B-01 身份闸门产出、一个 PI 一条，
         //   它才是「这张单在订单/ERP 侧真实存在」的判据，与「有没有 Position」解耦。
-        FillStartStageCodes(voucher, routingOperations, routingDependencies,
-            BuildAuthoritativePiSet(continuityFacts.PiRemainingFacts));
+        // 2026-12-10：**只算一次**权威 PI 集，Routing 与链首都用同一份口径（PM v2.0 §1）。
+        var authoritativePiNos = BuildAuthoritativePiSet(continuityFacts.PiRemainingFacts);
+        FillStartStageCodes(voucher, routingOperations, routingDependencies, authoritativePiNos);
 
         // v1.3 §二-A B5：无 Routing 的需求，起点退回其 PI Position 的真实 Stage（详见方法注释）。
         FillPiStartStageCodesFromPositions(voucher.LogicalProductionDemands, continuityFacts.PiPositions);
@@ -1519,11 +1520,16 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   ⇒ 用本次 BOM 的 Stage 链首阶段补齐（链来自 StagePath，本身就是 BOM 事实，不是我方编造）。
         var chainStartFilled = FillStartStageCodesFromStageChains(
             voucher.LogicalProductionDemands, effectiveStages.OrderedChains,
-            effectiveStages.ChainBindings, effectiveStages.ChainDefinitions);
+            effectiveStages.ChainBindings, effectiveStages.ChainDefinitions,
+            authoritativePiNos, out var chainFallbackSkippedRealPi);
         if (chainStartFilled > 0)
             _logger.LogInformation(
                 "[Pegging] StartStage 链首兜底（无工序/工序被 Stage 滤净）：回填 {Filled} 条需求（链数={Chains}）",
                 chainStartFilled, effectiveStages.OrderedChains.Count);
+        if (chainFallbackSkippedRealPi > 0)
+            _logger.LogWarning(
+                "[Pegging] StartStage 链首兜底：**{Skipped} 条真实 PI 需求起点为空、按 PM v2.0 不做链首猜测 ⇒ 留空交 Fail Closed**（不静默）",
+                chainFallbackSkippedRealPi);
         MarkBuild("9 StartStage填值");
 
         // ③c 连续份额路径身份**只诊断、不回填**（2026-10-22 拆桥）。
@@ -1862,7 +1868,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             // 1号位 §1.4(a)（2026-10-12）：Stage **入口基线自由量**投影（B-009 门禁后两项的唯一上游）。
             // 只在分桶**之后**构建——须按 IsContinuation 排除 A/B（V1_4 NEW-02 门禁不适用），
             // 故取 voucher.LogicalProductionDemands（本方法开头已被 ApplyContinuityBucketing 覆写）。
-            PiStageQuantityBaselines = BuildPiStageQuantityBaselines(voucher.LogicalProductionDemands, continuityFacts),
+            PiStageQuantityBaselines = BuildPiStageQuantityBaselines(
+                voucher.LogicalProductionDemands, continuityFacts, stageSequenceChains),
 
             RoutingOperations = routingOperations,
             RoutingDependencies = routingDependencies,
@@ -2917,6 +2924,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 // 映射落点 = 下发中间表 [TaskDispatch]，不是 [Task]（MES 侧工单身份不进核心 Task 模型，0号位 2026-09-17 P2/P3/P4 裁决）。
                 // 只对连续份额有 MES 工单号；显式剔除当前 SourcePlanVersionId，命中均为历史版本的 TaskDispatch 下发绑定。
                 // 键 = MES 工单号（一个 TaskNo ↔ 一个 MESWorkOrderNo，§7.1），取该工单最新下发记录的旧 TaskNo。
+                // 【2026-12-10 A/B 判据整改，用户裁决】只有**有效版本**（PlanVersion.Status ∈ {ACTIVE, ARCHIVED}）
+                //   的绑定才算「合法可继承旧号」。FAILED / BUILDING / Computing / 已删除 PV 的行一律不算：
+                //   · FAILED 的 PV 不应成为 A 的来源（PM v1.4 §0.2「失败版本不自动构成正式绑定」）；
+                //   · 保留期清理曾只删 Task/PlanVersion、不删 TaskDispatch，留下 13.8 万行孤儿（PV 已不存在）。
+                //   ⇒ 必须在子查询里 join PlanVersion 过滤后再取 MAX(Id)；若只在最外层过滤，
+                //      MAX(Id) 命中无效 PV 行时会被整行丢弃，把更早的有效绑定一起漏掉。
                 var continuationWorkOrders = solveResult.FinalTasks
                     .Select(f => ExtractMesWorkOrderNo(f.SourceDraftId))
                     .Where(w => w is not null)
@@ -2934,14 +2947,20 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                             @"SELECT d.MESWorkOrderNo, d.TaskNo
                           FROM [TaskDispatch] d
                           JOIN (
-                              SELECT MESWorkOrderNo, MAX(Id) AS MaxId
-                              FROM [TaskDispatch]
-                              WHERE MESWorkOrderNo IN @Wos AND SourcePlanVersionId <> @CurrentPlanVersionId
-                              GROUP BY MESWorkOrderNo
+                              SELECT td.MESWorkOrderNo, MAX(td.Id) AS MaxId
+                              FROM [TaskDispatch] td
+                              JOIN [PlanVersion] pv ON pv.Id = td.SourcePlanVersionId
+                              WHERE td.MESWorkOrderNo IN @Wos
+                                AND td.SourcePlanVersionId <> @CurrentPlanVersionId
+                                AND pv.Status IN ('ACTIVE', 'ARCHIVED')
+                              GROUP BY td.MESWorkOrderNo
                           ) m ON m.MaxId = d.Id",
                             new { Wos = chunk, CurrentPlanVersionId = planVersionId },
                             transaction: tx));
 
+                    // 同一 MES 工单只可能属于 A/B 两支，第一轮落号后每轮都继承同一个号；
+                    // 结构上不会长出第二个号（历史多号只可能来自 MES 未启用的开发期数据）。
+                    // ⇒ 取最新一条绑定即可，不再另做冲突判定。
                     foreach (var r in bindRows)
                         oldTaskNoByWorkOrder[r.MESWorkOrderNo] = r.TaskNo;
                 }
@@ -3364,6 +3383,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                             MTS_InstructionNo = mtsInstructionNo,
                             // SetupSource 增列（5号位 动作单 2026-09-21）：1号位 SetupOutcome 原样落库，2号位 不反推
                             SetupSource      = final.SetupSource,
+                            // SetupHours 增列（2026-12-11，5号位 P12 页面数据源）：**等 DDL 批准后再启用**。
+                            //   为什么先不写：本表用 SqlBulkCopy 按「属性名＝列名」推送，列未建就带属性会直接报列不存在。
+                            //   启用时只需在此加一行：
+                            //     SetupHours = ToSetupHours(final.SetupTime, final.SetupSource),
+                            //   语义：分钟÷60 落小时；`SetupSource` 为空＝未做判定 ⇒ NULL（未计算），
+                            //         有来源 ⇒ 数值（0 就是算出来零，靠 SetupSource 区分兜底 0 与真规则 0）。
                             // StageCode 增列（2026-09-21）：FinalTaskDraft.StageCode（=RoutingOperation.StageCode 大工艺）原样落库，
                             // 供 TaskDispatch 下发时区分「哪个 Stage 的指示」；空串落 NULL（与 MTS_InstructionNo 同口径）。
                             StageCode        = string.IsNullOrWhiteSpace(final.StageCode) ? null : final.StageCode,
@@ -7945,27 +7970,60 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 piFactByNo.TryAdd(f.ProductionInstructionNo, f);
         }
 
+        // 【2026-12-11，5号位 最小反例】Mach 视图会把订单的 FINAL 身份码归一成**非 FINAL 基码**，
+        //   而 `Material` 主档里存的是 FINAL 码（基码在 `Spec` 列）。按 `MaterialCode` 直接 INNER JOIN
+        //   会让这类 PI 的**整条 Stage 账被丢弃**（PI 16561537：快照码 `CM2E40-75Z1`、主档码
+        //   `FINAL_FG-CM2E40-75Z1`、Spec=基码）。
+        //   修法（最小、不猜）：主匹配仍按 `MaterialCode`；未命中时**只在 Spec 唯一（一对一）**时用
+        //   `Spec` 回退。Spec 在全库有 216,505 组重码 ⇒ 重码一律不回退（宁可不挂，也不错挂）。
+        //   ⚠ 只修本装载点（Stage/在制账）；其余按 MaterialCode 关联的读点待各自反例再动。
         var stageRowsOfRun = (await _connectionManager.QueryAsync<WipStageLoadRow>(
             @"SELECT sp.ProductionInstructionNo,
                      sp.MaterialCode,
-                     m.Id             AS MaterialId,
+                     ISNULL(m.Id, 0) AS MaterialId,
                      sp.StageCode,
                      sp.GoodCompletedQty,
                      sp.PlannedQty,
                      sp.RemainingQty
               FROM StageProgressSnapshot sp
-              INNER JOIN Material m ON m.MaterialCode = sp.MaterialCode
+              LEFT JOIN Material m ON m.MaterialCode = sp.MaterialCode
               WHERE sp.ScheduleRunId = @SnapshotRunId",
             new { SnapshotRunId = snapshotRunId },
             db: DatabaseId.APS)).ToList();
 
+        // 【2026-12-11，0号位 v1.2 §7】**不得用 Spec 唯一猜物料身份**：
+        //   实证 PI 16561537 的快照码是「归一后的基码」`CM2E40-75Z1`，而 `Material` 主档只有
+        //   `FINAL_FG-CM2E40-75Z1`（`Spec` 才等于基码）；`MaterialMapping` 也只映射 FINAL 码→ERP SourceID，
+        //   基码无任何映射行 ⇒ **现有证据不足以证明该基码属于哪个合法物料身份**。
+        //   故本处**不按 Spec 回退、不猜挂**：物料码匹配不到的 Stage 行一律不装载，逐条留痕（计数+样本），
+        //   交 5号位 证明源侧基码处理规则与真实可用映射后再接（§7 正反例：保守 Issue 不伪挂）。
+        //   形态：LEFT JOIN + MaterialId=0 判定（保留行以便留痕，不再静默丢行）。
         var wipStageRows = new List<WipStageLoadRow>(stageRowsOfRun.Count);
+        var unresolvedStageRows = new List<WipStageLoadRow>();
         foreach (var r in stageRowsOfRun)
         {
             if (!piFactByNo.TryGetValue(r.ProductionInstructionNo, out var fact)) continue;
             r.FactoryId = fact.FactoryId;
             r.FactoryCode = fact.FactoryCode;
+            if (r.MaterialId <= 0) { unresolvedStageRows.Add(r); continue; }
             wipStageRows.Add(r);
+        }
+
+        if (unresolvedStageRows.Count > 0)
+        {
+            var samples = string.Join("；", unresolvedStageRows
+                .Take(5)
+                .Select(r => $"PI={r.ProductionInstructionNo}/码={r.MaterialCode}/Stage={r.StageCode}/完工={r.GoodCompletedQty}/计划={r.PlannedQty}"));
+            // 【0号位 v1.3 §11.3.3】**未证者留 Issue 及数量、不无声丢进度**：
+            //   这里除条数与样本外，必须把**涉及的计划量与完工量**一并报出，
+            //   否则下游只看到"少了几行"，看不到"丢了多少量"。
+            var lostPlanned = unresolvedStageRows.Sum(r => r.PlannedQty);
+            var lostGood = unresolvedStageRows.Sum(r => r.GoodCompletedQty);
+            _logger.LogWarning(
+                "[Pegging][物料身份] **{Count} 条 Stage 行因快照物料码在 Material 主档无精确匹配而未装载**" +
+                "（不按 Spec/仓名/唯一候选猜挂，保守 Issue；**涉及计划量合计={Planned}、累计完工合计={Good}**，量不静默丢）。样例=[{Samples}]。" +
+                "口径：0号位 v1.3 §11.3.3——不因缺 Mapping 无限调查；双方核真实 PI→权威订单物料/执行厂/Stage/路径相容后再接，未证者留 Issue 及数量。",
+                unresolvedStageRows.Count, lostPlanned, lostGood, samples);
         }
 
         Mark($"④Stage 定位明细(StageProgressSnapshot={wipStageRows.Count}行/本Run {stageRowsOfRun.Count}行/piFacts {piFactByNo.Count}PI/"
@@ -8800,7 +8858,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         IDictionary<string, string> taskNoByBatch)
     {
         // ① A 桶：跨版本继承（T-004「A 继续旧 TaskNo/原 WO」）
-        if (mesWorkOrderNo != null && oldTaskNoByWorkOrder.TryGetValue(mesWorkOrderNo, out var oldTaskNo))
+        //   ⚠ 2026-12-10：旧号必须**非空白**才可继承。历史脏行（空串/NULL）若被原样继承，
+        //     `Task.TaskNo` 会落空号 ⇒ 批次身份丢失、A/B 反查永远命中空串。
+        //     空号视为「无可继承身份」⇒ 落 B 分支生成新号（PM v1.4 §0.2：来源不合法不得当 A）。
+        if (mesWorkOrderNo != null
+            && oldTaskNoByWorkOrder.TryGetValue(mesWorkOrderNo, out var oldTaskNo)
+            && !string.IsNullOrWhiteSpace(oldTaskNo))
             return oldTaskNo;
 
         // ② / ③ B、C 桶：本 Run 内按「Stage 内 MES 执行批」归组，同批共号（T-002）
@@ -9184,6 +9247,124 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         return factoryId.HasValue && factoryCodeById.TryGetValue(factoryId.Value, out var code)
             ? code
             : null;
+    }
+
+    /// <summary>
+    /// **单键基线求解**（2026-12-11 0号位 v1.6 §0.1–0.3 后收敛）：(PI × 物料 × Stage) 的 G/O/F 纯函数。
+    ///
+    /// <para><b>G 只来自 Plan B 的工序起点</b>：`SumTrustedNextOperationQty` 汇总该 Stage 的可信起点
+    /// （`s_i`），并排除 `STAGE_CUMULATIVE_UNPROVEN`（旧累计段，仅诊断）、`UNLOCATED_CONSERVATIVE`、
+    /// `NEXT_OPERATION_NO_SUCCESSOR`（末节点 e_k＝已做完本段工序）与 `IsUnlocated`。</para>
+    ///
+    /// <para><b>不再使用任何 Stage 级累计完成量</b>（Position 切片／StageProgress 差分／动态最深 OP）——
+    /// 0号位 v1.6 §0.1 已令其退出正式计算；本函数不读 `PositionSlice`。</para>
+    ///
+    /// <para><b>O</b>＝同 PI×物料×Stage 的既有执行剩余（逐片优先、缺片退工单级兼容投影），**不做 clamp**；
+    /// O&gt;G 或 O&lt;0 ⇒ 阻断该键（`ResolveCommittedOrBlock`）。</para>
+    /// </summary>
+    internal static (decimal G, decimal O, bool Blocked, string? BlockReason) ResolveStageBaseline(
+        IReadOnlyList<NextOperationContextDto>? nextOps,
+        IReadOnlyList<ExistingExecutionContextDto>? existing,
+        string? materialCode,
+        int materialId,
+        string stage)
+    {
+        // G＝该 Stage 尚需加工起点量（s_i 之和）；无可信起点 ⇒ 0（不产基线行，Fail Closed）
+        var g = SumTrustedNextOperationQty(nextOps, materialId, stage);
+
+        var o = 0m;
+        if (!string.IsNullOrWhiteSpace(materialCode) && existing is not null)
+        {
+            foreach (var execution in existing)
+            {
+                if (!string.Equals(execution.MaterialCode, materialCode, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (execution.Slices is { Count: > 0 } slices)
+                {
+                    o += slices
+                        .Where(sl => string.Equals(sl.StartStageCode, stage, StringComparison.Ordinal))
+                        .Sum(sl => sl.SliceQty);
+                }
+                else if (string.Equals(execution.StartStageCode, stage, StringComparison.Ordinal))
+                {
+                    o += execution.DerivedRemainingQty;   // 兼容投影：无切片时退工单级
+                }
+            }
+        }
+
+        var (blocked, safeO, reason) = ResolveCommittedOrBlock(o, g);
+        return (g, blocked ? 0m : safeO, blocked, reason);
+    }
+
+    /// <summary>
+    /// **XC 源装载的安全包装**（2026-12-11，0号位 v1.2 §6）：把「源状态三态」的判定从装载大方法里抽出来，可单测。
+    ///
+    /// <para>只降级**传输层**故障（`SqlException` / `TimeoutException` / 未取消的 `OperationCanceledException`）：
+    /// 这类故障表示「源查询没成功」，必须与「查询成功但 0 行（真实零）」区分。</para>
+    /// <para>**业务一致性失败**（同批/同 cutoff 闸门抛的非上述异常、以及调用方已请求取消）一律**上抛**，
+    /// 不允许被当成“源不可用”糊过去。</para>
+    /// </summary>
+    internal static async Task<(IReadOnlyDictionary<string, List<XcFact>> Facts, bool SourceUnavailable)> LoadXcFactsSafeAsync(
+        Func<Task<IReadOnlyDictionary<string, List<XcFact>>>> loader,
+        CancellationToken ct,
+        Action<Exception> onTransportFailure)
+    {
+        try
+        {
+            return (await loader(), false);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException
+                                     or TimeoutException
+                                     or OperationCanceledException)
+        {
+            if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                throw;                                  // 真取消：不是源故障
+
+            onTransportFailure(ex);
+            return (new Dictionary<string, List<XcFact>>(StringComparer.Ordinal), true);
+        }
+    }
+
+    /// <summary>
+    /// **O 与 G 的矛盾判定**（2026-12-11，0号位 v1.2 §5：O&gt;G 要 Issue/阻断不可信部分，不能用 clamp 掩盖）。
+    ///
+    /// <list type="bullet">
+    /// <item><c>committed &lt; 0</c>：事实异常（执行占用为负不可能）⇒ 阻断；</item>
+    /// <item><c>committed &gt; g</c>：已有执行占用超出该 Stage 合法尚需量 ⇒ 要么 G 少算、要么 O 多算，
+    ///       两者必有一错 ⇒ **阻断该键**（不产基线行），交 5号位 核重叠口径；</item>
+    /// <item>否则：O 取该值原样透传，**不做任何 clamp**。</item>
+    /// </list>
+    /// </summary>
+    internal static (bool Blocked, decimal O, string? Reason) ResolveCommittedOrBlock(decimal committed, decimal g)
+    {
+        if (committed < 0m)
+            return (true, 0m, $"执行占用为负({committed})");
+        if (committed > g)
+            return (true, 0m, $"已占 {committed} > 合法尚需 {g}（差 {committed - g}）");
+        return (false, committed, null);
+    }
+
+    /// <summary>
+    /// **Setup 分钟 → Setup 小时**（2026-12-11，5号位《请把计划 Setup 小时落成持久列》）。
+    ///
+    /// <para>三态语义（5号位 2026-12-11 明定，落库列 `Task.SetupHours`）：</para>
+    /// <list type="bullet">
+    /// <item><c>&gt;0</c>：命中换型规则算出的时长；</item>
+    /// <item><c>0</c>：**算出来就是零**（含 `SETUP_RULE_MISSING_ZERO_FALLBACK` 兜底 0，与真规则 0 靠 `SetupSource` 区分）；</item>
+    /// <item><c>NULL</c>：**未做该判定**（`SetupSource` 为空/异常跳过）——不得写 0 冒充。</item>
+    /// </list>
+    ///
+    /// <para>⚠ 本方法目前**只供单测与 DDL 批准后的落库映射**使用；在 `Task.SetupHours` 列建立之前，
+    ///   批量插入（属性名＝列名）若带该属性会报「列名无效」，故落库点先不启用（见 `PeggingPersist` 处的注释）。</para>
+    /// </summary>
+    internal static decimal? ToSetupHours(decimal setupMinutes, string? setupSource)
+    {
+        // 没有来源标签 ⇒ 1号位 未做该判定 ⇒ 未计算（NULL），不把默认 0 当“算出来是零”。
+        if (string.IsNullOrWhiteSpace(setupSource))
+            return null;
+
+        return setupMinutes / 60m;
     }
 
     private static long? ExtractOrderIdFromDemandKey(string demandKey)
@@ -9979,7 +10160,20 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //      再上游是 ODS `ODS_ProductionInstructionInventoryBalance`，八列见 `08` §8a）。
         //      ⛔ Run 期**不直连** `[mes]` 链接服务器；⛔ 不按 (MaterialCode, FactoryCode) 归组后
         //         灌给该物料+厂下的每一个 PI —— 那是 1.50× 虚高主因。
-        var xcByPi = await LoadPiXcFactsAsync(piFacts, dataCutoffTime, ct, writeAuditLog);
+        // 【2026-12-11，0号位 v1.2 §6】PI-XC 源状态三态：**成功有余额 / 成功无余额（真实零）/ 源不可用**。
+        //   原实现：查询失败直接抛 ⇒ 整轮中断（安全，但 DTO 的 `PiXcSourceUnavailable` 永远没机会被赋值，
+        //   5号位 计算器里为该标记准备的分支（`PI_XC_SOURCE_UNAVAILABLE` + UNLOCATED 保守处理）成了死码）。
+        //   现改为：失败时**受控降级**——记 Error + 把该域所有 PI 标为「源不可用」传给计算器，
+        //   由计算器按既有分支保守处理（不把 XC 当 0、不反拆库存）；成功 0 行才是真实零。
+        //   ⚠ 批次身份闸门（同批/同 cutoff）仍在 `LoadPiXcFactsAsync` 内部抛出，此处不吞那类**业务一致性**失败：
+        //     只降级 `SqlException`/超时这类**传输层**故障，其余异常照旧上抛。
+        var (xcByPi, xcSourceUnavailable) = await LoadXcFactsSafeAsync(
+            () => LoadPiXcFactsAsync(piFacts, dataCutoffTime, ct, writeAuditLog),
+            ct,
+            ex => _logger.LogError(ex,
+                "[Pegging][PI-XC] **PI-XC 源不可用（传输层故障）⇒ 本轮按「源不可用」降级**：" +
+                "所有 PI 置 `PiXcSourceUnavailable=true` 交 5号位 按既有分支保守处理（不把 XC 当 0、不反拆库存）。" +
+                "该轮 PI Position 证据标 XC_SOURCE_UNAVAILABLE。"));
         MarkPos("1d-2 PI-XC 事实装载");
 
         // 1.7) 跨厂边事实（ext_MES_APS_BOM_Workset_CrossFactoryEdge，按 ChildMaterialCode 归组）
@@ -10214,12 +10408,17 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 // T2-04.1：PI 总量只取权威事实 max(Quantity − ReceivedQty, 0)。
                 // 旧写法 `group.Max(r => r.RemainingQty)`（Stage MAX，实测可达 700 而 PI 只有 600）已删除。
                 ErpRemainingQty = fact.PiRemainingQty,
+                // 【2026-12-11，0号位 v1.3 §11.1 方案A】最终已收讫 D：同切面事实原样承接，
+                //   供 5号位 工序净化算 `H=D∪X`。**NULL＝源缺失，不是 0**；不新增查询、不反推 N。
+                ErpReceivedQty = fact.PiReceivedQty,
                 StageProgress = stageProgress,
                 StagePath = piStagePath.Facts,
                 WorkOrders = workOrderFacts ?? (IReadOnlyList<WorkOrderSnapshotFact>)Array.Empty<WorkOrderSnapshotFact>(),
                 OperationProgress = operationProgress ?? (IReadOnlyList<OperationProgressFact>)Array.Empty<OperationProgressFact>(),
                 PiInventories = piInventories ?? (IReadOnlyList<PiInventoryFact>)Array.Empty<PiInventoryFact>(),
                 XcFacts = xcFacts ?? (IReadOnlyList<XcFact>)Array.Empty<XcFact>(),
+                // 源不可用 ≠ 真实零：失败时由计算器按既有分支保守处理（0号位 v1.2 §6）
+                PiXcSourceUnavailable = xcSourceUnavailable,
                 CrossFactoryEdges = crossFactoryEdges ?? (IReadOnlyList<CrossFactoryEdgeFact>)Array.Empty<CrossFactoryEdgeFact>(),
                 TransitFacts = piTransitFacts ?? (IReadOnlyList<InterplantTransitFact>)Array.Empty<InterplantTransitFact>(),
                 RoutingOperations = routingOperations ?? (IReadOnlyList<RoutingOperationFact>)Array.Empty<RoutingOperationFact>(),
@@ -10293,6 +10492,30 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // 3) 调 5号位计算器（纯计算，无 I/O）
         MarkPos($"1d-7 输入构造(PI={inputs.Count})");
         var parameters = BuildFrozenFactParameters(frozenSnapshot);
+
+        // 【2026-12-10，0号位 v1.4 §0.5「方案 A」】调用计算器**之前**把**同一对象**原样落盘。
+        //   默认关闭（未设环境变量 ⇒ 零 I/O、零日志）；开启后每次调用建唯一目录、写 input + manifest（含 SHA-256）。
+        //   做什么用：L3/L6 对拍要的是「实际输入」，不是从 Output 反推的重建子集（`RECONSTRUCTED_SUBSET` 已被判不合格）。
+        //   失败处理：只记 Error，不抛、不影响跑批；同时写 `_FAILED_*.txt`，该样本证据按「不成立」处理。
+        var inputDumpDir = Diagnostics.PiPositionInputDump.ResolveConfiguredDirectory();
+        if (inputDumpDir is not null)
+        {
+            var inputDump = Diagnostics.PiPositionInputDump.Dump(
+                inputDumpDir, inputs, parameters, snapshotRunId, planVersionId, writePlanVersionId, dataCutoffTime);
+            if (inputDump.IsSuccess)
+            {
+                _logger.LogInformation(
+                    "[Pegging][InputDump] 调用前输入已原样落盘：PI={Count} 目录={Dir} inputSha256={Hash} paramSha256={ParamHash}",
+                    inputDump.InputCount, inputDump.Directory, inputDump.InputHash, inputDump.ParametersHash);
+            }
+            else
+            {
+                _logger.LogError(
+                    "[Pegging][InputDump] **输入落盘失败 ⇒ 该样本证据不成立（不得当成功）**：{Reason}；失败标记={Marker}",
+                    inputDump.FailureReason, inputDump.FailureMarkerPath ?? "<未写出>");
+            }
+        }
+
         var results = await _piPositionCalculator.CalculateProductionInstructionPositionsAsync(inputs, parameters, ct);
         MarkPos($"2 5号位计算器(PI={inputs.Count}, 结果={results.Count})");
 
@@ -11122,8 +11345,23 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                           : isFailed      ? "POSITION_FAILED"
                           : erpSourceIssueCode;
 
+            // 2026-12-11（0号位 回复 #2）：STAGE_WAITING 的「推进下一段」必须有**可信完成事实**。
+            //   只在「本来能推进、却因事实不足被拦下」时留痕（每 PI 一次），避免单段 PI 刷屏；
+            //   末段/无链本来就不推进，不记 Issue。SourceKey 缺失不补造：原始值原样落库即为血缘记录。
+            var nextStageFactIssueLogged = false;
+
             foreach (var slice in result.Positions)
             {
+                // 「该 Stage 有可信完成事实」= 既有 `StageProgress` 中同一 Stage 的累计良品 > 0。
+                //   这是计算器差分来源（CalculateStagePositions）的前提；没有它就不能推下一段。
+                //   残差片（FIRST_STAGE_RESIDUAL）先于本判据返回本段，不受影响。
+                // 2026-12-11 0号位 v1.6 §0.1：**不再用 Stage 级累计完成量判下一段**。
+                //   位置片是 Stage 累计差分的产物（旧数据/诊断）；**份额级关联键尚未建立**（5 明的开放项），
+                //   无法把某条 Context 稳定对应到某条片 ⇒ 非 XC/在途的片一律 NULL（未知），不写“本段”冒充。
+                //   需求起点另有 `FillPiStartStageCodesFromPositions` 走 Context（Plan B 起点），不依赖本列。
+                //   ⚠ 该常量**有意为 false**：关联键到位后，改为按该片对应的 Context 判定，并删掉本注释。
+                const bool hasTrustedStartAtStage = false;
+
                 rows.Add(new ProductionInstructionPositionSnapshot
                 {
                     ScheduleRunId = scheduleRunId,
@@ -11134,15 +11372,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                     PositionType = slice.PositionType.ToString(),
                     Quantity = slice.Quantity,
                     CurrentStageCode = slice.StageCode,
-                    // 2026-12-04：按冻结 07:4222「下一需执行阶段｜交给2号位形成逻辑生产需求起点」填值。
-                    //   ⚠ 语义**按 PositionType 分**，不能一刀切（5号位 计算器里各类型的 StageCode 含义不同）：
-                    //     · STAGE_WAITING  数量 = 本段完工 − 下段完工 ⇒ **本段已做完** ⇒ 下一段；
-                    //     · FIRST_STAGE_PENDING 首段尚未开工 ⇒ 下一需执行阶段**就是本段**；
-                    //     · XC / INTERPLANT_TRANSIT / UNLOCATED 的 StageCode 语义未定（XC 是本段线边仓、
-                    //       在途关联的是 FromStage）⇒ **留 NULL，不猜**；这三类在出站闸里本来靠 CurrentStageCode 命中。
-                    //   ⚠ 该列有两个真实消费点（`MesDispatchDrainService` 出站闸、5号位 `PiPositionQueryRepository`
-                    //      的 Stage 过滤），填值后两者都会**真正生效**（此前第二半条件恒不命中）。
-                    NextStageCode = ResolveNextStageCode(input.StagePath, slice.StageCode, slice.PositionType.ToString(), input.CrossFactoryEdges),
+                    // 2026-12-11（0号位 v1.6 §0.1）：`NextStageCode` 只写「本段 / NULL」两态——
+                    //   有可信工序起点 ⇒ 本段；否则 NULL（不推下一段、不读 Stage 累计、不读 SourceKey）。
+                    //   XC 按真实物流事实返本段；在途按唯一目标段。
+                    NextStageCode = ResolveNextStageCode(
+                        slice.StageCode, slice.PositionType.ToString(), hasTrustedStartAtStage, input.CrossFactoryEdges),
                     AvailableTime = slice.AvailableTime,
                     SourceType = null,
                     SourceKey = slice.SourceKey,
@@ -11156,76 +11390,43 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     }
 
     /// <summary>
-    /// **`NextStageCode` 填值**（2026-12-04，冻结 07:4222）。**按 PositionType 分语义**：
+    /// **`NextStageCode` 填值**（2026-12-11 0号位 v1.6 §0.1 后收敛）。
+    ///
+    /// <para>Stage 级累计完成量已退出正式计算 ⇒ **不再从该量推“本段已完成”、也不再用 StagePath 推下一段**。
+    /// 只剩两态：</para>
     /// <list type="bullet">
-    /// <item><c>STAGE_WAITING</c>：数量＝本段完工−下段完工 ⇒ 料已做完本段 ⇒ 取**链上下一段**；</item>
-    /// <item><c>FIRST_STAGE_PENDING</c>：首段尚未开工 ⇒ 下一需执行阶段**就是本段**（当前段原样返回）；</item>
-    /// <item><c>XC</c>：货在本段线边仓、等本段处理 ⇒ 下一需执行阶段**就是本段**（5号位 12-04 定案）；</item>
-    /// <item><c>INTERPLANT_TRANSIT</c>：取 <c>CrossFactoryEdges</c> 中 <c>FromStageCode=本段</c> 的**唯一** <c>ToStageCode</c>；无边/多边 ⇒ null，不填 FromStage；</item>
-    /// <item><c>UNLOCATED</c>／未知：**null，不猜**。</item>
+    /// <item><c>FIRST_STAGE_PENDING / STAGE_WAITING</c>：该 Stage **有可信工序起点**（Plan B 的 s_i，
+    ///       非 UNPROVEN／UNLOCATED／NO_SUCCESSOR 且带具体工序码）⇒ 下一执行＝**本段**；否则 <c>NULL</c>（未知）。</item>
+    /// <item><c>XC</c>：线边仓在本段、等本段处理 ⇒ 下一执行＝本段（真实物流事实，非累计量）。</item>
+    /// <item><c>INTERPLANT_TRANSIT</c>：取 CrossFactoryEdges 唯一 ToStageCode；无边/多边 ⇒ null。</item>
+    /// <item>其它 ⇒ null。</item>
     /// </list>
-    /// 取下一段时的不猜规则：Path 空 ⇒ null；当前段不在链上 ⇒ null；同码多序号（多 Workset 并集）⇒ null；
-    /// 已是末段 ⇒ null；下一序号上有多个不同 StageCode ⇒ null。
     /// </summary>
     internal static string? ResolveNextStageCode(
-        IReadOnlyList<StagePathFact>? path,
         string? currentStageCode,
         string? positionType,
+        bool hasTrustedStartAtStage,
         IReadOnlyList<CrossFactoryEdgeFact>? crossFactoryEdges = null)
     {
         if (string.IsNullOrWhiteSpace(currentStageCode))
             return null;
 
-        // FIRST_STAGE_PENDING：首段尚未开工，下一件要做的事就是本段。
-        if (string.Equals(positionType, "FIRST_STAGE_PENDING", StringComparison.OrdinalIgnoreCase))
-            return currentStageCode;
-
-        // XC：线边仓的货就在本段、等本段处理 ⇒ 下一需执行阶段＝本段（5号位 12-04 定案）。
+        // XC：线边仓的货就在本段、等本段处理（5号位 2026-12-04 定案；真实物流事实）
         if (string.Equals(positionType, "XC", StringComparison.OrdinalIgnoreCase))
             return currentStageCode;
 
-        // INTERPLANT_TRANSIT：货已发运，下一需执行阶段＝目标厂 ToStageCode；无边/多边 ⇒ null，不填 FromStage。
+        // 在途：目标厂 ToStageCode；无边/多边 ⇒ null
         if (string.Equals(positionType, "INTERPLANT_TRANSIT", StringComparison.OrdinalIgnoreCase))
             return ResolveTransitTargetStage(crossFactoryEdges, currentStageCode);
 
-        // UNLOCATED/其它：不猜。
-        if (!string.Equals(positionType, "STAGE_WAITING", StringComparison.OrdinalIgnoreCase))
-            return null;
+        // 本段仍有可信工序起点 ⇒ 下一执行就是本段；没有 ⇒ 未知（不推下一段）
+        if (string.Equals(positionType, "FIRST_STAGE_PENDING", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(positionType, "STAGE_WAITING", StringComparison.OrdinalIgnoreCase))
+            return hasTrustedStartAtStage ? currentStageCode : null;
 
-        if (path is null || path.Count == 0)
-            return null;
-
-        // 去重（StagePath 原始行有重复，见 `bom-stage-path-raw-duplicate-rows`）并保持序号序。
-        var ordered = path
-            .GroupBy(p => (p.StageSequence, StageCode: p.StageCode ?? string.Empty))
-            .Select(g => (g.Key.StageSequence, g.Key.StageCode))
-            .OrderBy(x => x.StageSequence)
-            .ToList();
-
-        var currentSeqs = ordered
-            .Where(x => string.Equals(x.StageCode, currentStageCode, StringComparison.OrdinalIgnoreCase))
-            .Select(x => x.StageSequence)
-            .Distinct()
-            .ToList();
-        if (currentSeqs.Count != 1) return null;   // 不在链上，或同码多序号 ⇒ 不猜
-
-        var curSeq = currentSeqs[0];
-        var after = ordered.Where(x => x.StageSequence > curSeq).OrderBy(x => x.StageSequence).ToList();
-        if (after.Count == 0) return null;   // 末段
-
-        var sameSeq = after
-            .Where(x => x.StageSequence == after[0].StageSequence)
-            .Select(x => x.StageCode)
-            .Where(x => !string.IsNullOrEmpty(x))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        return sameSeq.Count == 1 ? sameSeq[0] : null;
+        return null;
     }
 
-    /// <summary>
-    /// 在途位置的下一执行段：`CrossFactoryEdges` 中 `FromStageCode == 发货段` 的**唯一** `ToStageCode`；
-    /// 无边、无匹配、或多条不同目标 ⇒ null（不填 FromStage，避免把已发运的货按发货段当"待执行"）。
-    /// </summary>
     internal static string? ResolveTransitTargetStage(
         IReadOnlyList<CrossFactoryEdgeFact>? edges, string fromStageCode)
     {
@@ -11240,199 +11441,39 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     }
 
     /// <summary>
-    /// 装载 PI 级库存事实（PiInventory）。
+    /// PI 级库存事实（PiInventory）装载 —— **2026-12-10 起按 PM v2.0 §1 第 1 条停用**。
     ///
-    /// 结构：ext_ERP_Inventory_View（MaterialCode/FactoryCode/WarehouseCode=6位工序码/Quantity）
-    ///       LEFT JOIN ext_MES_ProcessCode_View（ProcessCode→StageCode）。
-    /// LocationCategory 由 2号位按映射结果判定：
-    ///   - 命中 StageCode → STAGE_INVENTORY（RelatedStageCode=StageCode）
-    ///   - 未命中 → UNKNOWN（RelatedStageCode=null，由计算器 UNLOCATED 兜底）
-    /// 返回 **PI 号 → 事实列表**（按 PI 归属后）。
+    /// <para><b>为什么停用</b>：冻结 06 v1.44 L563「2号位按完整 PI 号＋标准化 Material＋真实 Factory 核归属，
+    /// <b>不得拿 `MaterialCode+FactoryCode` 汇总的 `InventoryAvailableSupplyDetail` 反拆给各 PI</b>」；
+    /// 11 v2.9 L267 同向；废止清单 O-041。原实现按「(物料,厂) 唯一 PI + 该 PI 无 Stage 行 + 按 Remaining 封顶」
+    /// 推断归属 —— 三道闸都不是 PI 身份证明。</para>
     ///
-    /// ⚠️ **XC 仓在此剔除**（冻结 `11 v2.5 §176`：「只把可信该 PI 的 XC 送入 XcFacts，
-    ///    不从 InventoryAvailableSupplyDetail 派生同份额 PiInventories」）。
-    ///    剔除量按本轮聚合打点：这是「两套 XC 账」（仓储存量 vs PI 号别净额）差额的可观测口径，
-    ///    不是静默丢弃 —— 见台账，与 5号位 的净额口径对账未闭环前必须留痕。
+    /// <para><b>事实核验（2026-12-10 08:04–08:21）</b>：67 件（仓 510498／ERP_MasterID 2369079／批次
+    /// `INVENTORY_20261127_135330`）在 `InventoryFact_ERP`、`InventorySupplyCandidate`、
+    /// `InventoryAvailableSupplyDetail`、`InventoryFact_MES` **四层均无 PI 号列**；同批未进 Supply，
+    /// 只经本派生路径进了 PI Position。</para>
     ///
-    /// ── 2026-10-31 2号位 整改：由「(物料,厂) 键 → 整份灌给该物料每个 PI」改为「按 PI 归属」──
-    /// 依据（全部为现行冻结文本）：
-    ///   · `06 v1.40 :469`「2号位按**完整PI号+标准化Material+真实Factory核归属**，
-    ///     **不得拿 `MaterialCode+FactoryCode` 汇总的 `InventoryAvailableSupplyDetail` 反拆给各PI**」；
-    ///   · `废止清单 O-041`「按 Material+Factory 反推每张PI……**错误实现路径禁止**」；
-    ///   · `走查 V3.31 PI-XC-03`「只有**可证份额互斥**才能算其余；若重叠须走既有位置差分和 Issue，
-    ///     **不机械重复扣除**；**总Position以ERP剩余为边界**」；
-    ///   · `14 v1.9 :122`「和 MES Stage Progress/PI在途按真实物理份额**差分互斥**；
-    ///     **ΣPosition 仍受 ERP PI Remaining 硬边界约束**」。
-    ///
-    /// 归属闸门（每一条都对应上面一句，**不是自定口径**）：
-    ///   ① **只有该 (物料,厂) 在本 Run 的 PI 宇宙里恰好一个 PI 时才归属** —— 多 PI 无法按完整 PI 号
-    ///      核归属，按 `06 :469`/`O-041` 禁止反拆，故不归属（该量走 UNLOCATED 兜底，不猜）；
-    ///   ② **该 PI 已有 Stage 进度事实时不叠加** —— `PI-XC-03`/`14 :122` 要求与 MES Stage Progress
-    ///      物理份额互斥；Stage 相邻差分本身就是「停仓等下一道」的量，再算一遍即同份额双计；
-    ///   ③ **封顶到该 PI 自己的 `PiRemainingQty`** —— `14 :122`「ΣPosition 受 ERP PI Remaining 硬边界约束」。
-    ///      单 PI 物料的仓库里也可能压着历史批次（实测 `17258621` 订单 1,704 / 仓库存 1,841）。
-    /// ①②③ 每一条挤掉的量都**逐条计数并汇总打日志**，不做静默丢弃（`PI-XC-03`「不机械重复扣除」）。
+    /// <para><b>处理</b>：本方法不再查任何库存表、恒返回空表；`ProductionInstructionPositionInput.PiInventories`
+    /// 接口保留。将来只有在出现「真实 PI 号＋单据／仓角色／未最终收讫资格」的合法事实、并经 0号位 授权后，
+    /// 才可启用（不得以“唯一 PI”等推断方式复活）。普通库存供给（`LoadSupplyPoolAsync`）、
+    /// PIXC、在途、MES Stage／OP／WO 装载均不受本停用影响。</para>
     /// </summary>
-    private async Task<IReadOnlyDictionary<string, List<PiInventoryFact>>>
+    private System.Threading.Tasks.Task<IReadOnlyDictionary<string, List<PiInventoryFact>>>
         LoadPiInventoryFactsAsync(
             IReadOnlyList<PiRemainingFact> piFacts,
             IReadOnlyList<WipStageLoadRow> wipStageRows,
             CancellationToken ct)
     {
-        var materialCodes = piFacts.Select(f => f.MaterialCode).Distinct().ToList();
-        var factoryCodes  = piFacts.Select(f => f.FactoryCode).Distinct().ToList();
+        _logger.LogWarning(
+            "[Pegging][PiInventory] 普通库存→PiInventories 反拆已按 PM v2.0 停用（06 v1.44 L563 禁止按 Material+Factory 反推 PI）；本 Run PiInventories 恒为空（PI 数 {Pi}）。普通库存仍作为普通供给装载，PIXC/XC/在途/MES 事实不受影响。",
+            piFacts.Count);
 
-        // 2026-10-26：`ext_MES_ProcessCode_View` 是**链接服务器同义词**（→ 10.116.2.73），
-        // 每块都要跨网一次；按 2,000 物料分 17 块 ≈ 17 次往返，PV190 实测本段 6,378ms，
-        // 而本地 `InventoryAvailableSupplyDetail` 只有 16.2 万行 —— 成本在往返不在扫描。
-        // 改单 JSON 参数后只剩 1 次往返。此处**不加哈希提示**：远端对象加哈希会迫使整表落地。
-        var rows = await QueryJsonInAsync(materialCodes, json =>
-            _connectionManager.QueryAsync<PiInventoryLoadRow>(
-                @"SELECT d.MaterialCode,
-                         fa.Code        AS FactoryCode,
-                         d.StorageCode   AS WarehouseCode,
-                         d.Quantity,
-                         pc.StageCode,
-                         CASE WHEN pcx.ProcessCode IS NULL THEN 0 ELSE 1 END AS IsXc
-                  FROM InventoryAvailableSupplyDetail d
-                  INNER JOIN Factory fa
-                    ON fa.Id = d.FactoryId
-                   AND fa.IsActive = 1
-                  -- 先按 ProcessCode 去重再关联：ext_MES_ProcessCode_View 实测 257 行 / 256 个
-                  -- 不同 ProcessCode（`51305101` 有 2 条重复映射），直接 JOIN 会把这 8 行 MES 明细
-                  -- （1,418）放大成 16 行 / 2,836。取 MIN(StageCode) 保证确定性；该重复码两条同为
-                  -- `TJ_ASSY`，故本次为零差异修正。
-                  LEFT JOIN (SELECT ProcessCode, MIN(StageCode) AS StageCode
-                             FROM ext_MES_ProcessCode_View
-                             GROUP BY ProcessCode) pc
-                    ON pc.ProcessCode = d.StorageCode
-                  LEFT JOIN (SELECT DISTINCT ProcessCode
-                             FROM ext_MES_ProcessCode_View
-                             WHERE ERPProperty = 'XC') pcx
-                    ON pcx.ProcessCode = d.StorageCode
-                  WHERE d.Quantity > 0
-                    AND d.MaterialCode IN (SELECT value FROM OPENJSON(@Json))
-                    AND fa.Code         IN @FactoryCodes",
-                new { Json = json, FactoryCodes = factoryCodes },
-                db: DatabaseId.APS, commandTimeout: 300),
-            chunkSize: JsonInSinglePassChunkSize,
-            tag: $"1d-1 PI库存(物料={materialCodes.Count})");
+        // 签名保留以维持调用点不变；两个实参显式不使用，避免“以后顺手接回来”绕过授权。
+        _ = wipStageRows;
+        _ = ct;
 
-        // ── 归属索引：①(物料,厂) → 本 Run 的 PI 列表；②已有 Stage 进度事实的 PI 集合 ──
-        var keyToPis = new Dictionary<(string MaterialCode, string FactoryCode), List<PiRemainingFact>>();
-        foreach (var f in piFacts)
-        {
-            if (string.IsNullOrEmpty(f.ProductionInstructionNo)) continue;
-            var k = (f.MaterialCode, f.FactoryCode);
-            if (!keyToPis.TryGetValue(k, out var l))
-                keyToPis[k] = l = new List<PiRemainingFact>();
-            // 同一 PI 可能有多条身份行（多订单行），按 PI 号去重后才是「本键有几个 PI」
-            if (!l.Any(x => string.Equals(x.ProductionInstructionNo, f.ProductionInstructionNo, StringComparison.Ordinal)))
-                l.Add(f);
-        }
-        var piWithStage = new HashSet<string>(
-            wipStageRows.Select(r => r.ProductionInstructionNo).Where(p => !string.IsNullOrEmpty(p)),
-            StringComparer.Ordinal);
-
-        var map = new Dictionary<string, List<PiInventoryFact>>(StringComparer.Ordinal);
-        var usedQtyByPi = new Dictionary<string, decimal>(StringComparer.Ordinal);
-
-        var excludedXcRows = 0;          var excludedXcQty = 0m;
-        var skippedNoPiRows = 0;         var skippedNoPiQty = 0m;
-        var skippedMultiPiRows = 0;      var skippedMultiPiQty = 0m;
-        var skippedStageOverlapRows = 0; var skippedStageOverlapQty = 0m;
-        var cappedToZeroRows = 0;        var cappedToZeroQty = 0m;
-        var cappedRows = 0;              var cappedQty = 0m;
-
-        foreach (var row in rows)
-        {
-            // XC 仓不进 PiInventories（§176）。同一份 XC 由 LoadPiXcFactsAsync 按 PI 键单独送。
-            if (row.IsXc == 1)
-            {
-                excludedXcRows++;
-                excludedXcQty += row.Quantity;
-                continue;
-            }
-
-            var key = (row.MaterialCode, row.FactoryCode);
-            if (!keyToPis.TryGetValue(key, out var candidates) || candidates.Count == 0)
-            {
-                skippedNoPiRows++;
-                skippedNoPiQty += row.Quantity;
-                continue;
-            }
-
-            // ① 只有唯一 PI 才归属：多 PI 时按完整 PI 号核不出归属，禁止材料级反拆（06 :469 / O-041）
-            if (candidates.Count > 1)
-            {
-                skippedMultiPiRows++;
-                skippedMultiPiQty += row.Quantity;
-                continue;
-            }
-
-            var fact = candidates[0];
-            var pi = fact.ProductionInstructionNo;
-
-            // ② 该 PI 已有 Stage 进度事实 ⇒ 不叠加：与 MES Stage Progress 物理份额互斥（PI-XC-03 / 14 :122）
-            if (piWithStage.Contains(pi))
-            {
-                skippedStageOverlapRows++;
-                skippedStageOverlapQty += row.Quantity;
-                continue;
-            }
-
-            // ③ 封顶到该 PI 的 ERP 剩余：ΣPosition 受 PI Remaining 硬边界约束（14 :122 / PI-XC-03）
-            usedQtyByPi.TryGetValue(pi, out var used);
-            var allowance = Math.Max(fact.PiRemainingQty - used, 0m);
-            var qty = Math.Min(row.Quantity, allowance);
-            if (qty <= 0.0001m)
-            {
-                cappedToZeroRows++;
-                cappedToZeroQty += row.Quantity;
-                continue;
-            }
-            if (qty < row.Quantity - 0.0001m)
-            {
-                cappedRows++;
-                cappedQty += row.Quantity - qty;
-            }
-            usedQtyByPi[pi] = used + qty;
-
-            if (!map.TryGetValue(pi, out var list))
-                map[pi] = list = new List<PiInventoryFact>();
-
-            list.Add(new PiInventoryFact
-            {
-                WarehouseCode = row.WarehouseCode,
-                Quantity      = qty,
-                AvailableTime = null,
-                SourceDocument = null,
-                RelatedStageCode = row.StageCode,
-                LocationCategory = string.IsNullOrWhiteSpace(row.StageCode) ? "UNKNOWN" : "STAGE_INVENTORY"
-            });
-        }
-
-        if (excludedXcRows > 0)
-        {
-            _logger.LogInformation(
-                "[Pegging][PI-XC] PiInventories 剔除 XC 仓明细 {Rows} 行 / Σ{Sum}（冻结 11 §176：XC 只走 PI 级 XcFacts）",
-                excludedXcRows, excludedXcQty);
-        }
-
-        // 三条归属闸门逐条留痕：被挤掉的量必须可观测，不静默丢弃（PI-XC-03「不机械重复扣除」）
-        _logger.LogInformation(
-            "[Pegging][PiInventory 归属] 入池 {InRows} 行/Σ{InQty}；闸①多PI不归属 {MultiRows} 行/Σ{MultiQty}；" +
-            "闸②已有Stage不叠加 {StageRows} 行/Σ{StageQty}；闸③封顶ERP剩余 减 {CapRows} 行/Σ{CapQty}、归零 {ZeroRows} 行/Σ{ZeroQty}；" +
-            "无对应PI {NoPiRows} 行/Σ{NoPiQty}（依据 06 :469、O-041、PI-XC-03、14 :122）",
-            excludedXcRows + skippedNoPiRows + skippedMultiPiRows + skippedStageOverlapRows + cappedToZeroRows + cappedRows,
-            usedQtyByPi.Values.Sum(),
-            skippedMultiPiRows, skippedMultiPiQty,
-            skippedStageOverlapRows, skippedStageOverlapQty,
-            cappedRows, cappedQty,
-            cappedToZeroRows, cappedToZeroQty,
-            skippedNoPiRows, skippedNoPiQty);
-
-        return map;
+        return System.Threading.Tasks.Task.FromResult<IReadOnlyDictionary<string, List<PiInventoryFact>>>(
+            new Dictionary<string, List<PiInventoryFact>>(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -15346,6 +15387,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// <para>前置：`FillStartStageCodes`（Routing 有向图）与 `FillPiStartStageCodesFromPositions`
     /// （PI Position）都已跑过，本方法**只填空**、绝不覆盖既有值。</para>
     ///
+    /// <para>**2026-12-10（PM v2.0 §1 第 2 条）**：对**权威 PI 事实集内的真实 PI**，即使有合法绑定、
+    /// 起点为空，**不再**用链首兜底猜起点 ⇒ 保持空、交原门禁 Fail Closed；兜底只保留给
+    /// 「无 PI 的真实新需求／工艺卡别厂（工序与 Stage 链不相交）」这两类已裁形态。
+    /// 跳过条数以 <paramref name="skippedAuthoritativePi"/> 回传，供运行时留痕（不静默）。</para>
+    ///
     /// <para>多链口径：同一物料出现多条 Stage 链时取**第一条**（与 `BuildEffectiveStagePaths` /
     /// `StageSequenceChains` 的既有口��一致，见 `:13853` 的同口径告警）。</para>
     /// </summary>
@@ -15353,8 +15399,14 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         IEnumerable<LogicalProductionDemand> demands,
         IReadOnlyList<StageSequenceChain> chains,
         IReadOnlyList<DemandStageChainBinding> bindings,
-        IReadOnlyList<StageChainDefinition> definitions)
+        IReadOnlyList<StageChainDefinition> definitions,
+        // 2026-12-10（PM v2.0 §1 第 2 条）：**真实 PI 不得被链首兜底填起点**。
+        //   传入权威 PI 事实集（`BuildAuthoritativePiSet`，E-08 同口径）；命中者起点保持空、交原门禁
+        //   Fail Closed，而不是按 BOM 链首猜一个 Stage。null ⇒ 旧行为（仅供历史测试/诊断）。
+        IReadOnlySet<string>? authoritativePiNos,
+        out int skippedAuthoritativePi)
     {
+        skippedAuthoritativePi = 0;
         if (chains.Count == 0) return 0;
 
         // 2026-11-27（0号位 统一审核回复 §3 Q4）：**按需求自己的绑定取链首**，不再按物料取第一条。
@@ -15384,6 +15436,16 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         foreach (var d in demands)
         {
             if (!string.IsNullOrEmpty(d.StartStageCode)) continue;
+
+            // 真实 PI：即使有绑定、起点为空，也不得按链首猜起点（PM v2.0 §1 第 2 条；
+            //   原 2026-11-21 兜底只适用于「无 PI 的真实新需求／工艺卡别厂」）。
+            var piNo = (d.ProductionInstructionNo ?? string.Empty).Trim();
+            if (piNo.Length > 0 && authoritativePiNos is not null && authoritativePiNos.Contains(piNo))
+            {
+                skippedAuthoritativePi++;
+                continue;
+            }
+
             if (!chainRefByDemand.TryGetValue(d.LogicalDemandKey, out var refId)) continue;
             if (!stagesByChainRef.TryGetValue(refId, out var stages) || stages.Count == 0) continue;
             var first = stages.FirstOrDefault(st => !string.IsNullOrEmpty(st.StageCode));
@@ -15448,8 +15510,14 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         var startStageByPi = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var kv in piPositions)
         {
+            // 2026-12-11（5号位 缺口1 甲方案）：**累计段 Context 不得当起点**——
+            //   它标 `STAGE_CUMULATIVE_UNPROVEN`（完成未证），给需求填本段起点会让 1号 在本段重排已干完的活。
+            //   ⇒ 与起点腿同一口径排除。排除后若再无其它起点，本 PI 起点留空（交 Fail Closed/链首规则）。
             var starts = (kv.Value.NextOperationContexts ?? Array.Empty<NextOperationContextDto>())
-                .Where(c => !string.IsNullOrWhiteSpace(c.StartStageCode))
+                .Where(c => !string.IsNullOrWhiteSpace(c.StartStageCode)
+                           // 2026-12-11 0号位 v1.6：累计段（旧数据/诊断）与末节点（已做完）都不是“需求起点”
+                           && !string.Equals(c.IssueCode, "STAGE_CUMULATIVE_UNPROVEN", StringComparison.OrdinalIgnoreCase)
+                           && !string.Equals(c.IssueCode, "NEXT_OPERATION_NO_SUCCESSOR", StringComparison.OrdinalIgnoreCase))
                 .Select(c => c.StartStageCode!.Trim())
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -22257,38 +22325,68 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     ///   ⇒ 1号位 §1.4(a) 两问（是否含 A/B 已执行／是否按 NextOperationContext 限定）＝ **是／是**。
     ///   上界**公式**本身无条文，归我方（5号位 只给数据语义、明示不在计算器侧定义 C 桶上限）。
     ///
-    /// 【公式与理由（逐项对条文）】
-    ///   · **毛量** <c>StageFreeEligibleQty = min(位置量, 起点量)</c>：
-    ///       位置量 = 该 Stage 上 <c>FIRST_STAGE_PENDING</c>／<c>STAGE_WAITING</c> 的 <c>PositionSlice.Quantity</c> 之和
-    ///         （对「PI Position」限定；<c>XC</c>／<c>INTERPLANT_TRANSIT</c>／<c>UNLOCATED</c> 不在 Stage 上，不计入）；
-    ///       起点量 = <c>NextOperationContexts</c> 中同 (物料, Stage) 的 <c>SliceQty</c> 之和（对「NextOperationContext」限定）。
-    ///       二者是**同一物理池的两个视图**——5号位 §三@1 明示「位置量与工单执行剩余量**可能重叠**」，
-    ///       ⇒ **取小、不做加法**（加法会静默放大可用量，正是 F-02 警示的失效形态）。
-    ///   · **已占** <c>AlreadyCommittedQty = Σ 既有 MES 执行连续份额(A/B) 在该 Stage 的剩余量</c>：
-    ///       逐片口径优先（<c>ExistingExecutionContextDto.Slices[].SliceQty</c>，T5-02 的「MES 工单执行剩余切片量」），
-    ///       无片时退**工单级兼容投影**（<c>DerivedRemainingQty</c>，N=1 时二者镜像一致，见该 DTO 注释）。
-    ///       按 <c>MaterialCode</c> 匹配物料身份，避免同 PI 跨物料串味（T5-03）。
-    ///       **2026-12-09（5号位 F5-Q v2.0 §三.3）**：<c>committed</c> 按三桶键分类，不再用
-    ///       “同 Stage 全部 Existing 求和”或 `IsUnlocated` 标签：
-    ///       ① 带 `LastReportResourceCode` 的实据占用；② `LocationKey=PiInventory:` 的池外待转
-    ///       （C 全为仓库位时与 Stage 实据为两桶，池内实据∩C=0）；③ 无报工设备码的派生/UNKNOWN
-    ///       （不扣、不入自由量，仅留痕）。17288733 的三桶为 805 实据 / 67 入库待转 / 128 派生，
-    ///       ⇒ StageFree=67、committed=0。
+    /// 【公式与理由（2026-12-11 0号位 v1.6 §0.1 收敛后）】
+    ///   · **G** <c>StageFreeEligibleQty</c> ＝ <c>SumTrustedNextOperationQty</c>，即该 Stage 的
+    ///       **Plan B 可信工序起点量（s_i）之和**；剔除 <c>UNLOCATED_CONSERVATIVE</c>、
+    ///       <c>STAGE_CUMULATIVE_UNPROVEN</c>（旧累计段，仅诊断）与
+    ///       <c>NEXT_OPERATION_NO_SUCCESSOR</c>（末节点 e_k＝已做完本段工序）。
+    ///       ⛔ **不再读 <c>PositionSlice</c>、不再 <c>min(位置量, 起点量)</c>**——
+    ///       MES Stage 级累计完成量已整体退出正式计算（0号位原话「Stage 完成量没有用…仅供参考」），
+    ///       禁止经位置量、SourceKey、UNPROVEN 或末 OP 可见性间接恢复旧差分。
+    ///   · **O** <c>AlreadyCommittedQty</c> ＝ 同 PI×物料×Stage 的既有执行剩余：逐片优先
+    ///       （<c>ExistingExecutionContextDto.Slices[].SliceQty</c>），无片时退工单级兼容投影
+    ///       （<c>DerivedRemainingQty</c>）。按 <c>MaterialCode</c> 匹配，避免同 PI 跨物料串味。
+    ///       ⛔ 不做 clamp：O&gt;G 或 O&lt;0 ⇒ **该键不产基线行**（Fail Closed）并逐条留痕
+    ///       （`ResolveCommittedOrBlock`；0号位 v1.2 §5「不能用 clamp 掩盖」）。
     ///
-    /// 【fail-closed 与不变量（三条，任一不成立即不产该行，**绝不伪造**）】
-    ///   ① 缺 <c>PI Position</c> 事实 或 该 Stage 毛量 ≤ 0 ⇒ **不产行**（1号位 记「缺 Stage 合法自由量上下文」显式未满足）；
+    /// 【fail-closed 与不变量】
+    ///   ① 缺 <c>PI Position</c> 事实 或 G ≤ 0 ⇒ **不产行**；
     ///   ② **绝不回退 <c>PiRemainingFact.PiRemainingQty</c>** 充当本量（F-02 红线）；
-    ///   ③ <c>AlreadyCommittedQty</c> clamp 到 <c>[0, 毛量]</c>——重叠时溢出会让门禁取负而**错误放行**。
+    ///   ③ G 只由 Plan B 起点构成；无可信起点即 0，不以旧累计量补足。
     ///
-    /// 【分工切分】本方法只给「**入口**基线」，**不含**本轮新形成的批——那由 1号位 <c>PiStageCommitLedger</c>
-    ///   在同 Run 内逐批累加后并入（1号位 §1.4(a)：2号位 认领入口基线、1号位 认领本轮增量累计）。
+    /// <summary>
+    /// **可信起点量**（2026-12-10，PM v1.4 §2 Q3）：只累计可作为「该 PI × 物料 × Stage」
+    /// 新增加工起点的下一工序份额，并**剔除 `UNLOCATED` 保守起点**。
     ///
-    /// ⚠ 已知未接：**跨 Run 的既存新增批**（前序 Run 已形成、尚未完成的新增批）未计入已占——
-    ///   实库当前 0 ACTIVE 样本，无可核事实（同 `ExecutionConstraints` 接线债）。此处留痕不静默。
+    /// <para>为什么必须剔除：计算器对无法证明位置的份额会按「最早可信 Stage/Operation」给一个
+    /// 保守起点（`IsUnlocated=true` / `IssueCode=UNLOCATED_CONSERVATIVE`），那只是**规划占位**，
+    /// 不是可信物理位置；PM v1.4 §2 Q3 明确它不得计入 StageFreeEligibleQty、C 桶可新增数量、
+    /// PI/Stage 硬可用量或 MES 下发资格。</para>
+    ///
+    /// <para>⚠ 边界：本方法**只用于可新成批的毛量**。不得用它去扣 <c>ExistingExecutionContexts</c>
+    /// （已开工的合法 A/B 续作片可能是独立证实的份额；0号位 v1.8 P0-Q 已明文禁止按该标签扣 committed）。</para>
+    ///
+    /// <para>另：PM 同时要求「不得因此删除全部 NextOperationContext，也不得否定独立证实的 A/B 续作片」
+    /// ⇒ 这里只做过滤求和，不动源集合。</para>
     /// </summary>
+    internal static decimal SumTrustedNextOperationQty(
+        IEnumerable<NextOperationContextDto>? contexts,
+        int materialId,
+        string stage)
+    {
+        if (contexts is null || string.IsNullOrWhiteSpace(stage))
+            return 0m;
+
+        return contexts
+            .Where(c => c is not null
+                        && c.MaterialId == materialId
+                        && string.Equals(c.StartStageCode, stage, StringComparison.Ordinal)
+                        && !c.IsUnlocated
+                        && !string.Equals(c.IssueCode, "UNLOCATED_CONSERVATIVE", StringComparison.OrdinalIgnoreCase)
+                        // 2026-12-11 5号位 缺口1 甲方案：累计段 Context 打标 STAGE_CUMULATIVE_UNPROVEN
+                        // （源自 StageProgress 动态量、完成未证）⇒ **必须排除出起点腿**，否则会重排或抬高 G。
+                        && !string.Equals(c.IssueCode, "STAGE_CUMULATIVE_UNPROVEN", StringComparison.OrdinalIgnoreCase)
+                        // 2026-12-11 0号位 v1.6 §0.1：Stage 级累计完成量退出正式计算。
+                        //   `NEXT_OPERATION_NO_SUCCESSOR` 承载“末节点 e_k＝本段工序已做完”的量，
+                        //   属完成量、不是尚需起点 ⇒ 不得计入 G（不得靠它间接恢复旧差分）。
+                        && !string.Equals(c.IssueCode, "NEXT_OPERATION_NO_SUCCESSOR", StringComparison.OrdinalIgnoreCase))
+            .Sum(c => c.SliceQty);
+    }
+
     private IReadOnlyList<PiStageQuantityBaseline> BuildPiStageQuantityBaselines(
         IReadOnlyList<LogicalProductionDemand> demands,
-        ContinuityFacts continuityFacts)
+        ContinuityFacts continuityFacts,
+        IReadOnlyList<StageSequenceChain>? stageSequenceChains = null)
     {
         // 只为 **C 桶（非连续份额）＋ 已验证 MTS PI ＋ 非 UNLOCATED** 的需求产行：
         //   · A/B 连续份额不参加「新增 Stage 执行批」⇒ B-009 门禁不适用（V1_4 NEW-02）；
@@ -22339,6 +22437,7 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             .ToDictionary(g => g.Key, g => g.First().MaterialCode);
 
         var baselines = new List<PiStageQuantityBaseline>(keys.Count);
+        var blockedByContradiction = 0;
 
         // ④要求「A/B 已占与 C 自由量不重复扣减」的**矛盾显式记账**（0号位 2026-10-12 §四.3 逐字：
         //   「发现数据矛盾须显式记录，**不能以取小值掩盖**」）。
@@ -22361,89 +22460,36 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
                 continue;
             }
 
-            // ── 毛量：同一物理池的两个视图取小（保守，不做加法；5号位 2026-10-10 五轮 §三@1「可能重叠」）──
-            var eligiblePositions = position.Positions
-                .Where(p => (p.PositionType == PositionType.FIRST_STAGE_PENDING
-                             || p.PositionType == PositionType.STAGE_WAITING)
-                            && string.Equals(p.StageCode, stage, StringComparison.Ordinal))
-                .ToList();
-            var positionQty = eligiblePositions.Sum(p => p.Quantity);
+            // ── G/O 求解：收敛到纯函数 `ResolveStageBaseline`（正式入口与固定输入测试同一实现）──
+            // 2026-12-11 0号位 v1.6 §0.1–0.3：**Stage 级累计完成量退出正式计算**。
+            //   G 只取 Plan B 的可信工序起点量（s_i）；不再读 Position 切片、不再与位置量取 min。
+            //   O 按既有执行剩余（逐片优先）；O>G ⇒ 阻断该键（不 clamp）。
+            materialCodeByKey.TryGetValue((pi, materialId), out var materialCodeForStage);
+            var resolvedBaseline = ResolveStageBaseline(
+                position.NextOperationContexts, position.ExistingExecutionContexts,
+                materialCodeForStage, materialId, stage);
 
-            var nextOpQty = position.NextOperationContexts
-                .Where(c => c.MaterialId == materialId
-                            && string.Equals(c.StartStageCode, stage, StringComparison.Ordinal))
-                .Sum(c => c.SliceQty);
-
-            // 2026-12-09 5号位 F5-Q v2.0 §三.3：**三桶键**。
-            //   ① 实据占用 = ExistingExecutionContext.Slices 中带 LastReportResourceCode 的切片；
-            //   ② 池外待转 = Position `LocationKey=PiInventory:{M工号库}`（如 17288733 的 67），独立桶；
-            //   ③ 派生/UNKNOWN = 无 LastReportResourceCode 的切片（如 128），不入扣减、不入自由量，只留痕。
-            //   若该 Stage 的 eligible Position 全部是 PiInventory 仓库位，则 Stage 侧实据执行不在 C 池内
-            //   （5号位：StageFree=C(67)−Σ(池内实据∩C)=67；805/128 均不在 C 67 池）。
-            //   ⛔ 不得再按 `IsUnlocated` 标签扣减（PM v1.8 P0-Q / 5号位 F5-Q 明确禁止）。
-            var allEligibleArePiInventory = eligiblePositions.Count > 0
-                && eligiblePositions.All(p =>
-                    (p.LocationKey ?? string.Empty).StartsWith("PiInventory:", StringComparison.OrdinalIgnoreCase));
-
-            var stageFree = Math.Min(positionQty, nextOpQty);
+            var stageFree = resolvedBaseline.G;
 
             // ① 毛量 ≤ 0 ⇒ 该 (PI×物料×Stage) 无可新成批自由量 ⇒ 不产行
             if (stageFree <= 0m)
             {
                 _logger.LogWarning(
-                    "[Pegging] §1.4(a) Stage 入口基线：PI={Pi} × 物料 {MaterialId} × Stage {Stage} 可新成批自由量 ≤ 0（位置量 {PositionQty}／起点量 {NextOpQty}）⇒ 不产行",
-                    pi, materialId, stage, positionQty, nextOpQty);
+                    "[Pegging] §1.4(a) Stage 入口基线：PI={Pi} × 物料 {MaterialId} × Stage {Stage} 可新成批自由量 ≤ 0（G={G}）⇒ 不产行",
+                    pi, materialId, stage, stageFree);
                 continue;
             }
 
-            // ── 入口已占：按 5号位 F5-Q v2.0 §三.3 三桶键分类，不再用“同 Stage 全部 Existing 求和”──
-            var committedReal = 0m;      // ① 带 LastReportResourceCode 的实据执行
-            var committedDerived = 0m;   // ③ 无报工设备码的派生/UNKNOWN（不扣、不入自由量）
-            if (materialCodeByKey.TryGetValue((pi, materialId), out var materialCode))
-            {
-                foreach (var execution in position.ExistingExecutionContexts)
-                {
-                    if (!string.Equals(execution.MaterialCode, materialCode, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (execution.Slices.Count > 0)
-                    {
-                        var stageSlices = execution.Slices
-                            .Where(s => string.Equals(s.StartStageCode, stage, StringComparison.Ordinal))
-                            .ToList();
-                        committedReal += stageSlices
-                            .Where(s => !string.IsNullOrWhiteSpace(s.LastReportResourceCode))
-                            .Sum(s => s.SliceQty);
-                        committedDerived += stageSlices
-                            .Where(s => string.IsNullOrWhiteSpace(s.LastReportResourceCode))
-                            .Sum(s => s.SliceQty);
-                    }
-                    else if (string.Equals(execution.StartStageCode, stage, StringComparison.Ordinal))
-                    {
-                        // 兼容投影：旧单值字段无报工设备码 ⇒ 只能算派生/UNKNOWN，不能当实据已占。
-                        committedDerived += execution.DerivedRemainingQty;
-                    }
-                }
-            }
-
-            // ② 池外待转（PiInventory 仓库位）不并入 C 的 Stage 自由池：
-            //   若 eligible Position 全是 PiInventory，则 C 池与 Stage 实据执行是两桶，池内实据∩C=0。
-            var committed = allEligibleArePiInventory ? 0m : committedReal;
-
-            _logger.LogInformation(
-                "[Pegging] §1.4(a) Stage 入口基线三桶：PI={Pi} × 物料 {MaterialId} × Stage {Stage} 位置量 {PositionQty}（全PiInventory={AllInv}）／实据占用 {CommittedReal}／派生无凭 {CommittedDerived} ⇒ 用于已占 {Committed}",
-                pi, materialId, stage, positionQty, allEligibleArePiInventory, committedReal, committedDerived, committed);
-
-            // ③ clamp：位置量与执行量可能重叠，已占溢出会让门禁出负而**错误放行** ⇒ 上限取毛量。
-            //   钳制前后差值**逐条记账**（不静默）：负值 = 计算/事实异常；溢出 = 「A/B 已占 ⊄ 该 Stage 自由池」，
-            //   属 0号位 §四.3 ④ 要求证明的那条关系被反例推翻，须交给 5号位 核 位置量与执行剩余量的重叠口径。
-            if (committed < 0m || committed > stageFree)
+            // ③ **禁止 clamp 掩盖**（0号位 v1.2 §5）：O>G/负值 ⇒ 该键不产基线行（Fail Closed），逐条留痕。
+            if (resolvedBaseline.Blocked)
             {
                 overlapContradictions.Add(
-                    $"PI={pi}/物料{materialId}/Stage={stage}: 已占 {committed}（实据 {committedReal}，派生 {committedDerived}） vs 毛量 {stageFree}（差 {committed - stageFree}）");
+                    $"PI={pi}/物料{materialId}/Stage={stage}: {resolvedBaseline.BlockReason}");
+                blockedByContradiction++;
+                continue;
             }
-            if (committed < 0m) committed = 0m;
-            if (committed > stageFree) committed = stageFree;
+
+            var committed = resolvedBaseline.O;
 
             baselines.Add(new PiStageQuantityBaseline
             {
@@ -22463,8 +22509,9 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
         {
             // 只打印前 20 条样本，避免日志爆量；总数始终给出（下游按总数判断严重度）。
             _logger.LogWarning(
-                "[Pegging] §1.4(a) Stage 入口基线：「A/B 已占 ⊄ 该 Stage 自由量」矛盾 {Count} 条（已 clamp 到 [0,毛量] 防门禁出负，但**矛盾本身待 5号位 核口径**）样本：\n{Samples}",
+                "[Pegging] §1.4(a) Stage 入口基线：「已占 ⊄ 合法尚需」矛盾 {Count} 条 ⇒ **这些键不产基线行（Fail Closed，未 clamp；已阻断 {Blocked} 个键）**，交 5号位 核位置量与执行占用的重叠口径。样本：\n{Samples}",
                 overlapContradictions.Count,
+                blockedByContradiction,
                 string.Join("\n", overlapContradictions.Take(20)));
         }
         else

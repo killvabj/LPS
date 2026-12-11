@@ -54,4 +54,20 @@ public interface ISupplyFactTraceRepository
         int take = 100,
         CancellationToken ct = default,
         IReadOnlySet<string>? allowedFactories = null);
+
+    /// <summary>12-10（4号位两件）：页形状——items（合并后全量 SQL 分页）＋total（同 WHERE 同授权 COUNT）；
+    /// <c>documentType</c>=冻结五值大写归一后传入（null=不限）。</summary>
+    Task<(List<SupplyFactTraceDto> Items, int Total)> QueryPageAsync(
+        string? sourceType = null,
+        string? materialCode = null,
+        int? materialId = null,
+        string? factoryCode = null,
+        string? supplyType = null,
+        string? sourceDocumentNo = null,
+        bool activeOnly = true,
+        int skip = 0,
+        int take = 100,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null,
+        string? documentType = null);
 }

@@ -1067,8 +1067,8 @@ watch(
     max-width: 100%;
     overflow: hidden;
     color: #ef4444;
-    white-space: nowrap;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

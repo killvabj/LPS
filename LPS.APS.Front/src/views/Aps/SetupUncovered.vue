@@ -634,7 +634,7 @@ async function handleExportCsv(): Promise<void> {
 }
 
 .header-left h2 {
-  margin: 0 0 4px 0;
+  margin: 0 0 4px;
   font-size: 20px;
   font-weight: 600;
   color: var(--el-text-color-primary);
@@ -659,8 +659,8 @@ async function handleExportCsv(): Promise<void> {
 }
 
 .th-hint {
-  border-bottom: 1px dashed var(--el-text-color-placeholder);
   cursor: help;
+  border-bottom: 1px dashed var(--el-text-color-placeholder);
 }
 
 .cell-muted {

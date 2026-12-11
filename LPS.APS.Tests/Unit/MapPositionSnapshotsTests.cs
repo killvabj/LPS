@@ -22,6 +22,69 @@ public class MapPositionSnapshotsTests
             IsUnlocated = unlocated
         };
 
+    // ── 2026-12-11（0号位 回复 #2）：STAGE_WAITING 的下一段必须有可信完成事实 ──────────
+    private static List<ProductionInstructionPositionInput> TightenInputs(IReadOnlyList<StageProgressFact> progress) => new()
+    {
+        new()
+        {
+            ProductionInstructionNo = "PI-W",
+            MaterialId = 1001,
+            ErpRemainingQty = 100m,
+            StageProgress = progress,
+            StagePath = new List<StagePathFact>
+            {
+                new() { StageCode = "BJ_MACH", StageSequence = 10, IsStartStage = true },
+                new() { StageCode = "BJ_SURF", StageSequence = 20 }
+            }
+        }
+    };
+
+    private static Dictionary<string, ProductionInstructionPositionResult> WaitingResult(decimal qty, string stage = "BJ_MACH")
+        => new()
+        {
+            ["PI-W"] = new()
+            {
+                ProductionInstructionNo = "PI-W",
+                TotalRemainingQty = 100m,
+                IsSuccess = true,
+                Positions = new[]
+                {
+                    new PositionSlice { PositionType = PositionType.STAGE_WAITING, StageCode = stage, Quantity = qty, SourceKey = null }
+                }
+            }
+        };
+
+    [Fact(DisplayName = "STAGE_WAITING 无可信工序起点 ⇒ NextStage 留 NULL")]
+    public void 无可信完成事实_不推进且留痕()
+    {
+        var (rows, issues) = PeggingOrchestrator.MapPositionSnapshots(
+            7, 42, TightenInputs(Array.Empty<StageProgressFact>()),
+            WaitingResult(100m), new Dictionary<string, string> { ["PI-W"] = "MAT-W" });
+
+        var row = rows.Single();
+        row.PositionType.Should().Be("STAGE_WAITING");
+        row.NextStageCode.Should().BeNull("码名不证明本段已完成，事实不足时不得推进");
+        issues.Should().BeEmpty("v1.6 后不再以“完成未证”记 Issue，只留 NULL");
+    }
+
+    [Fact(DisplayName = "STAGE_WAITING 即使 StageProgress 有完成量也**不推进**——v1.6 已令其退出计算")]
+    public void 动态完成量_不再作判据()
+    {
+        var (rows, issues) = PeggingOrchestrator.MapPositionSnapshots(
+            7, 42,
+            TightenInputs(new List<StageProgressFact>
+            {
+                new() { StageCode = "BJ_MACH", StageSequence = 10, PlannedQty = 100m, GoodCompletedQty = 60m }
+            }),
+            WaitingResult(100m), new Dictionary<string, string> { ["PI-W"] = "MAT-W" });
+
+        var row = rows.Single();
+        row.NextStageCode.Should().BeNull(
+            "StageProgress.GoodCompletedQty 是动态最深工序量，v1.3 §11.2 明令不得作完成判据");
+        row.SourceKey.Should().BeNull("原始血缘原样保留，不补造");
+        issues.Should().BeEmpty("v1.6 后不再以“完成未证”记 Issue，只留 NULL");
+    }
+
     [Fact]
     public void 闭合正常_映射全量行且无异常码()
     {

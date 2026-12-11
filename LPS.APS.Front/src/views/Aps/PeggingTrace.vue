@@ -2,6 +2,25 @@
 /**
  * APS V1 4号位 — 供需追溯（Supply/Pegging 追溯）
  *
+ * 2026-12-08（**与 P03 同口径**：用户圈图「若是库存……最早已知可用时间就是不应该提供时间的吧，
+ *   别让用户觉得应该提供，其实是就不应该提供的」）：
+ *   - **「真实供给时间」格按来源类型分词**（展开行摘要的「供给时间」＋主表「真实供给时间」列
+ *     **两处同源**）：库存（`INVENTORY`）无值 ⇒ 「**在库即用**」（**库存没有可用时间这个概念**）；
+ *     其它来源无值 ⇒ 仍「**未提供**」（那才是真缺值）；有值 ⇒ 显真值（走 `formatUtcDateTime`）。
+ *   - ⚠️ **来源单据号那边本就分词过**（R30：库存 ⇒「无（自有库存）」）⇒ 本轮**零改动**。
+ *   - ⚠️ **零口径变化**：只改这一格的**措辞**；承接量/承诺性/仓库/时点判定全部原样。
+ *
+ * 2026-12-04（第三轮）：供给清单补「**需求厂**」列 + 仓库列改读**仓码数组**
+ *   （依据 5号位 2026-12-04《复4号位·R1/R2 已落码…》§一 R1/R2-①，后端 r14716～r14718；dev 实测已下发）
+ *   - ✅ **归组行新带三个数组键**：`demandFactoryCodes` / `supplyWarehouseCodes` / `supplyWarehouseNames`
+ *     ⇒ ① 主表新加「**需求厂**」列（**归组行本来没有需求厂**，原来只能到「分配明细」页签看逐笔对照）。
+ *   - ✅ **仓库列改读数组**（**权威源**）：单值 `supplyWarehouseCode` / `supplyWarehouseName`
+ *     **只在唯一仓时给值**，多仓 ⇒ null ⇒ 多仓场景一律读数组（不再「挑一个」冒充）。
+ *   - ⚠️ **旧「在途兜底旁路」保留**：仓码数组**现恒 `[]`**（PSA 仓码列全空，12-01 之后没有新批跑出）
+ *     ⇒ 采购在途来源仍走 `supply-fact-trace` 反查（回执 §二.4：新批落值当天可撤，撤不撤我方定）。
+ *   - dev 实测（PV 999692，`/supplies` 前 200 行）：需求厂数组长度**均 1**（CN 183 / BJ 10 / TJ 7）；
+ *     两个仓数组**恒 `[]`**；单值键 `supplyWarehouseCode` / `supplyWarehouseName` **全部缺键**。
+ *
  * 2026-12-04（第二轮）：供给清单「仓库」列改成**列表级**显示（用户：列表上拿不到吗？拿不到怎么办？
  *   工厂用户需要看这个仓库吗？）
  *   - ⚠️ **列表端点拿不到**（dev 实测 PV 999692）：`/api/pegging-trace/supplies` 的归组行
@@ -18,6 +37,9 @@
  *     仓名取仓库字典 `governance-query/warehouses`（同挂 `aps.plan.view`）。
  *   - ✅ 其余类型显「—」＋悬停说明（货已在本厂，不区分库位）；查不到显「未提供」。
  *   - 配套：`useSupplyWarehouse` 加**组级解析**（`resolveGroups`，一个 PO 一次请求、**并发限 3**）。
+ *   - ⚠️ **实看抓到的真缺陷（Element Plus 的 `OnlyChild`）**：`ElTooltip` 的默认插槽**只支持一个根节点**，
+ *     两个平级节点时它只渲染**第一个** ⇒ 仓库格的**仓名那一行被悄悄吞掉**（解析结果里有仓名、DOM 里没有）
+ *     ⇒ 仓码 div 与仓名 div 必须包在**同一个** div 里（已修；静态断言 PT60 锁死）。
  *
  * 2026-12-04：供给清单两列改成**「只显示拿得到的真值」**（用户：这两列对工厂用户要显示什么、
  *   且我们能拿到值）
@@ -794,6 +816,21 @@ function supplyFactoryHint(row: PeggingSupplyGroupRow): string {
   return '这一来源挂在该厂名下（库存／在制都是本厂自己的货）。'
 }
 
+/**
+ * 需求厂格的悬停说明（2026-12-04 R1：主表新带 `demandFactoryCodes` 数组）。
+ *
+ * ⚠️ 空数组＝**该组没有需求厂** ⇒ 显「未提供」，**不拿供给厂顶替**。
+ */
+function demandFactoryHint(row: PeggingSupplyGroupRow): string {
+  if (!row.demandFactoryCodes.length) {
+    return '这个来源没有需求厂（后端给的「需求厂数组」是空的）⇒ 显「未提供」，不拿供给厂顶替。'
+  }
+  if (row.demandFactoryCodes.length > 1) {
+    return '这一来源承接了多个需求厂的需求：这里列出全部需求厂（后端给的数组，已去重并升序）。'
+  }
+  return '这一来源承接的需求厂（后端在归组行里给的「需求厂数组」）。'
+}
+
 /* ===== 展开行「承接明细表」（2026-12-01 用户拍板：10 列 + 分页）=====
  *
  * ⚠️ 一行 = 一个**需求**（不是一笔分配）：「需要 / 已承接 / 缺口」本来就是需求级的量，
@@ -875,11 +912,24 @@ function supplyFactHint(row: PeggingSupplyGroupRow): string {
     : '这一来源没有来源单据号'
 }
 
+/**
+ * **真实供给时间**（按**来源类型**分词）
+ *
+ * ⚠️ 2026-12-08（用户圈图，与 P03 同口径）：库存来源**没有可用时间这个概念**（在库即用）
+ *   ⇒ 不写「未提供」（那会让人以为「应该有、只是没给」）；
+ *   非库存来源无值 ⇒ 仍「未提供」（那才是真缺值）。
+ * ⚠️ 有值一律显真值（走 `formatUtcDateTime` 正式格式）。
+ */
+function supplyAvailableTimeText(row: PeggingSupplyGroupRow): string {
+  if (row.earliestAvailableTime) return formatUtcDateTime(row.earliestAvailableTime)
+  return row.supplyType === 'INVENTORY' ? '在库即用' : '未提供'
+}
+
 /** 真实供给时间格的悬停说明（**R30**：库存来源天然没有可用时间） */
 function supplyTimeHint(row: PeggingSupplyGroupRow): string {
   if (row.earliestAvailableTime) return '这一来源的真实可用时间'
   return row.supplyType === 'INVENTORY'
-    ? '库存来源没有可用时间（自有库存随时可用），所以这一格是「未提供」——事实如此'
+    ? '库存来源没有可用时间（自有库存随时可用），所以这一格显示「在库即用」——事实如此'
     : '后端没有给这一来源的可用时间'
 }
 
@@ -1216,6 +1266,12 @@ function loadPiTotalsOf(detail: PeggingSupplyDetail | null): void {
  *   （dev 实测 50/50 个在途组都命中**唯一**仓库：BE12453 → 990102 BJ_5课_保税材料库；
  *    POC-26092356 → 980105 CN_3课_原材料库(课税)）。
  * ⇒ 主表**不再等展开**：在途行在**列表级**解析；其余类型如实显「—」＋原因说明。
+ *
+ * ⚠️ **2026-12-04 第三轮（R1/R2-①）**：后端在归组行里补了**仓码数组 / 仓名数组**
+ *   （`supplyWarehouseCodes` / `supplyWarehouseNames`）⇒ **数组是权威源**
+ *   （单值键只在**唯一仓**时给值，多仓 ⇒ null）。
+ *   ⚠️ 现库内两数组**恒 `[]`**（PSA 仓码列全空，12-01 之后没有新批跑出）
+ *   ⇒ 上面的「在途反查」旁路**暂时保留**（回执 §二.4：新批落值当天可撤，撤不撤我方定）。
  */
 
 /** 只有**采购在途**来源有可查的存储地点（供给事实行＝采购在途档案） */
@@ -1242,7 +1298,9 @@ function resolveVisibleWarehouses(): void {
     (r) =>
       r.supplyType === WAREHOUSE_RESOLVABLE_TYPE &&
       !!r.supplyDocumentNo &&
+      // ⚠️ 后端已给仓码（单值或**数组**）⇒ 不用再反查
       !r.supplyWarehouseCode &&
+      !r.supplyWarehouseCodes.length &&
       !groupWarehouseOf(r.key)?.resolved
   )
   if (rows.length === 0) return
@@ -1257,16 +1315,27 @@ watch(supplyGroups, () => resolveVisibleWarehouses(), { immediate: true })
  * 这一组（一个来源）的仓库：**代码 ＋ 名称**（两行显示；稿 v0.2 §4.3 第 4 列）。
  *
  * ✅ **2026-12-01（R22）**：归组行自带 `supplyWarehouseCode` / `supplyWarehouseName`（现值全空）。
- * ✅ **2026-12-04**：行内没有时，**采购在途来源**按「PO × 物料」在**列表级**解析；
+ * ✅ **2026-12-04 第三轮（R1/R2-①）**：归组行新带**仓码数组 / 仓名数组**，
+ *   且单值键**只在唯一仓时给值**（多仓 ⇒ null）⇒ **数组是权威源**，多仓全量列出。
+ * ✅ **2026-12-04 第二轮**：行内没有时，**采购在途来源**按「PO × 物料」在**列表级**解析；
  *   库存／在制／跨厂三类来源**后端没有库位** ⇒ 显「—」（**不再写「展开后显示」**：
  *   那是个空头承诺 —— 展开库存行拿到的仍是「未提供」）。
  */
 function groupWarehouseView(row: PeggingSupplyGroupRow): GroupWarehouseView {
-  // ① 行内仓码/仓名（R22）⇒ 直接用
+  // ① 行内**仓码数组**（2026-12-04 R1/R2-①，**权威源**：多仓时单值键为 null）
+  if (row.supplyWarehouseCodes.length) {
+    return {
+      code: row.supplyWarehouseCodes.join('、'),
+      // ⚠️ 仓名数组与仓码数组**不按位对齐**（字典未命中的仓码不入列）⇒ 各自成列，不配对
+      name: row.supplyWarehouseNames.filter(Boolean).join('、'),
+      state: 'row'
+    }
+  }
+  // ② 行内单值仓码/仓名（R22；旧构建只有这两个键）⇒ 直接用
   if (row.supplyWarehouseCode) {
     return { code: row.supplyWarehouseCode, name: row.supplyWarehouseName ?? '', state: 'row' }
   }
-  // ② 组级解析结果（采购在途档案）
+  // ③ 组级解析结果（采购在途档案）
   const g = groupWarehouseOf(row.key)
   if (g?.resolved) {
     if (g.warehouses.length === 1) {
@@ -1278,7 +1347,7 @@ function groupWarehouseView(row: PeggingSupplyGroupRow): GroupWarehouseView {
     }
     return { code: '未提供', name: '', state: 'unresolved' }
   }
-  // ③ 不是采购在途来源 ⇒ 后端没有库位 ⇒ 这一列对它没有意义
+  // ④ 不是采购在途来源 ⇒ 后端没有库位 ⇒ 这一列对它没有意义
   if (row.supplyType !== WAREHOUSE_RESOLVABLE_TYPE) {
     return { code: '—', name: '', state: 'not-applicable' }
   }
@@ -1290,7 +1359,9 @@ function groupWarehouseHint(row: PeggingSupplyGroupRow): string {
   const v = groupWarehouseView(row)
   switch (v.state) {
     case 'row':
-      return '仓码与仓名由后端在归组行里给出。'
+      return row.supplyWarehouseCodes.length > 1
+        ? '这一来源跨了多个仓库：后端在归组行里给了**仓码数组**（全量列出，不是挑一个）；仓名只给仓字典里有的码。'
+        : '仓码与仓名由后端在归组行里给出。'
     case 'resolved':
       return '来源：采购在途档案（供给事实行）的存储地点，按「PO × 物料」匹配。'
     case 'ambiguous':
@@ -1842,12 +1913,7 @@ onBeforeUnmount(() => {
                         <span class="chain-k">可承接量</span>{{ qty(row.allocatedQty) }}
                       </span>
                       <span class="chain-kv">
-                        <span class="chain-k">供给时间</span
-                        >{{
-                          (row.earliestAvailableTime &&
-                            formatUtcDateTime(row.earliestAvailableTime)) ||
-                          '未提供'
-                        }}
+                        <span class="chain-k">供给时间</span>{{ supplyAvailableTimeText(row) }}
                       </span>
                       <span class="chain-kv">
                         <span class="chain-k">承诺性</span>{{ groupCommitmentText(row) }}
@@ -2035,13 +2101,32 @@ onBeforeUnmount(() => {
                 </div>
               </template>
             </ElTableColumn>
-            <!-- ③ 供给厂（2026-12-04：原「需求厂 → 供给厂」改**单列供给厂**）
-                 ⚠️ **需求厂不在归组行里**（后端没投影这个字段）⇒ 主表显示不出来；
-                   展开后的逐笔明细里才有（那一层仍按「需求厂 → 供给厂」两列比对）。
+            <!-- ③ 需求厂（2026-12-04 第三轮：后端在归组行里补了「需求厂数组」）
+                 ⚠️ 归组行**没有单值需求厂键**（dev 实测 200 行全缺键）⇒ 只读数组。
+                 ⚠️ 空数组＝该组没有需求厂 ⇒ 显「未提供」，**不拿供给厂顶替**。 -->
+            <ElTableColumn label="需求厂" width="130">
+              <template #default="{ row }: { row: PeggingSupplyGroupRow }">
+                <ElTooltip :content="demandFactoryHint(row)" placement="top">
+                  <div>
+                    <div :class="{ muted: !row.demandFactoryCodes.length }">
+                      {{
+                        row.demandFactoryCodes.length ? row.demandFactoryCodes.join('、') : '未提供'
+                      }}
+                    </div>
+                    <div v-if="row.demandFactoryCodes.length > 1" class="sub">
+                      承接了 {{ row.demandFactoryCodes.length }} 个需求厂
+                    </div>
+                  </div>
+                </ElTooltip>
+              </template>
+            </ElTableColumn>
+            <!-- ④ 供给厂（2026-12-04：原「需求厂 → 供给厂」改**单列供给厂**）
                  ⚠️ 口径：`supplyFactoryCode` ＝ **供给方（发货厂）**
                    （3号位 2026-11-16 R1.1 裁定；冻结 07 v5.1.16 :4171）
                    ⇒ 库存／在制＝本厂自己的货；跨厂＝对方厂（另打「跨厂」标签）；
-                     采购在途来源库里没落厂 ⇒ 显「未提供」。 -->
+                     采购在途来源库里没落厂 ⇒ 显「未提供」。
+                 ⚠️ 需求厂已由上一列给出（2026-12-04 第三轮：后端补了需求厂数组）
+                   ⇒ 逐笔的「需求厂 → 供给厂」对照仍在「分配明细」页签看。 -->
             <ElTableColumn label="供给厂" width="150">
               <template #default="{ row }: { row: PeggingSupplyGroupRow }">
                 <ElTooltip :content="supplyFactoryHint(row)" placement="top">
@@ -2059,26 +2144,31 @@ onBeforeUnmount(() => {
                 </ElTag>
               </template>
             </ElTableColumn>
-            <!-- ④ 仓库（代码 + 名称两行；2026-12-04 改成列表级解析，不再等展开） -->
+            <!-- ⑤ 仓库（代码 + 名称两行；2026-12-04 第二轮改成列表级解析，第三轮改读**仓码数组**）
+                 ⚠️ **ElTooltip 的默认插槽只支持一个根节点**（Element Plus 的 OnlyChild）：
+                   两个平级节点时它只渲染**第一个** ⇒ 仓名那一行会被悄悄吞掉
+                   （实测：仓码出来、仓名不见）。⇒ 两行必须包在**同一个** div 里。 -->
             <ElTableColumn label="仓库" width="180">
               <template #default="{ row }: { row: PeggingSupplyGroupRow }">
                 <ElTooltip :content="groupWarehouseHint(row)" placement="top">
-                  <div
-                    :class="{
-                      muted:
-                        groupWarehouseView(row).state === 'not-applicable' ||
-                        groupWarehouseView(row).state === 'pending'
-                    }"
-                  >
-                    {{ groupWarehouseView(row).code }}
-                  </div>
-                  <div v-if="groupWarehouseView(row).name" class="sub">
-                    {{ groupWarehouseView(row).name }}
+                  <div>
+                    <div
+                      :class="{
+                        muted:
+                          groupWarehouseView(row).state === 'not-applicable' ||
+                          groupWarehouseView(row).state === 'pending'
+                      }"
+                    >
+                      {{ groupWarehouseView(row).code }}
+                    </div>
+                    <div v-if="groupWarehouseView(row).name" class="sub">
+                      {{ groupWarehouseView(row).name }}
+                    </div>
                   </div>
                 </ElTooltip>
               </template>
             </ElTableColumn>
-            <!-- ⑤ 可承接量（= 这一来源被分配出去的合计；**不是**该来源的可用量） -->
+            <!-- ⑥ 可承接量（= 这一来源被分配出去的合计；**不是**该来源的可用量） -->
             <ElTableColumn label="可承接量" width="120" align="right">
               <template #default="{ row }: { row: PeggingSupplyGroupRow }">
                 <ElTooltip
@@ -2093,12 +2183,7 @@ onBeforeUnmount(() => {
             <ElTableColumn label="真实供给时间" width="160">
               <template #default="{ row }: { row: PeggingSupplyGroupRow }">
                 <ElTooltip :content="supplyTimeHint(row)" placement="top">
-                  <span>
-                    {{
-                      (row.earliestAvailableTime && formatUtcDateTime(row.earliestAvailableTime)) ||
-                      '未提供'
-                    }}
-                  </span>
+                  <span>{{ supplyAvailableTimeText(row) }}</span>
                 </ElTooltip>
               </template>
             </ElTableColumn>
@@ -2186,11 +2271,14 @@ onBeforeUnmount(() => {
             「<strong>供给厂</strong>」＝<strong>供给方（发货厂）</strong>（3号位 2026-11-16
             裁定）：
             库存／在制是本厂自己的货，跨厂是对方厂（另打「跨厂」标签），采购在途来源库里没落厂 ⇒
-            显「未提供」。 ⚠️ <strong>需求厂不在归组行里</strong>（后端没投影）⇒ 主表不显示它；
-            要看「需求厂 → 供给厂」逐笔对照，去<strong>「分配明细」</strong>页签。
+            显「未提供」。
+            「<strong>需求厂</strong>」＝这一来源承接的<strong>需求厂</strong>（后端在归组行里给的
+            需求厂数组，已去重并升序；一个来源可能承接<strong>多个</strong>需求厂）；
+            该组没有需求厂时显「未提供」（<strong>不用供给厂顶替</strong>）。 要看「需求厂 →
+            供给厂」逐笔对照，去<strong>「分配明细」</strong>页签。
             「<strong>仓库</strong>」＝<strong>采购在途</strong>来源的<strong>收货库</strong>：
-            列表端点不给仓码（归组行里那一列现值全空），页面按<strong>「PO × 物料」</strong>
-            到<strong>采购在途档案</strong>查存储地点，<strong>列表上直接显示</strong>仓码与仓名
+            归组行的<strong>仓码数组</strong>现值全空，页面按<strong>「PO × 物料」</strong>到
+            <strong>采购在途档案</strong>查存储地点，<strong>列表上直接显示</strong>仓码与仓名
             （保税库／课税库／一般贸易库差别会影响这批料能不能用）；查不到或命中多个仓库时显「未提供」。
             ⚠️ <strong>库存／在制／跨厂三类来源后端没有记录库位</strong>（货已在本厂，不区分库位） ⇒
             这一列对它们显「—」，<strong>不是「展开就能看到」</strong>。

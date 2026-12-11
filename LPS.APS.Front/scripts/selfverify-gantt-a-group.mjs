@@ -133,17 +133,21 @@ const cases = [
   },
   {
     // 「只看工序」改成按任务号筛 ⇒ 应转红
+    // ⚠️ 2026-12-05 口径改为**按「名+码」成对**过滤（原锚点 raw || OP_NAME_MISSING 已不存在）
     id: 'GT94',
     file: GANTT,
-    from: 'operationFilter.value.includes(t.operationCode)',
+    from: 'operationFilter.value.includes(key)',
     to: 'operationFilter.value.includes(t.taskNo)'
   },
   {
     // 工序选项改从「过滤后」取 ⇒ 打开筛选后选项自己消失 ⇒ 应转红
+    // ⚠️ 2026-12-04：锚点必须**带上下文**（`availableOperations` 里那句后面紧跟
+    //   `const name = t.operationName?.trim() ?? ''`）——光用 `for (const t of ganttData.value?.tasks ?? [])`
+    //   会命中**文件里第一处**同名循环（不在 availableOperations 里）⇒ 变异打空了 ⇒ 假绿。
     id: 'GT94',
     file: GANTT,
-    from: 'for (const t of ganttData.value?.tasks ?? [])',
-    to: 'for (const t of filteredTasks.value)'
+    from: "for (const t of ganttData.value?.tasks ?? []) {\n    const name = t.operationName?.trim() ?? ''",
+    to: "for (const t of filteredTasks.value) {\n    const name = t.operationName?.trim() ?? ''"
   },
 
   /* ===== GT95：页面层给「工序 | 订单号」标签（任务号不上条）===== */
@@ -175,6 +179,15 @@ const cases = [
     from: 'const instruction = t.mtS_InstructionNo?.trim()',
     to: 'const instruction = t.orderNo?.trim()'
   },
+  {
+    // 条上工序退回「只显工序码」（工序名不见了，与下拉/首列不一致）⇒ 应转红
+    // ⚠️ 2026-12-05：条标签工序段改成 `名（码）`；锚点带**上一行**以锁定 barLabelOf
+    //   （`gridLabelOf` 里那行同名，但上一行不同 ⇒ 不会误伤）。
+    id: 'GT95',
+    file: GANTT,
+    from: "const instruction = t.mtS_InstructionNo?.trim()\n  const op = operationLabelOf(operationNameOf(t), t.operationCode ?? '')",
+    to: "const instruction = t.mtS_InstructionNo?.trim()\n  const op = t.operationCode ?? ''"
+  },
 
   /* ===== GT96：任务号一律写在条内（无条尾外挂标签）===== */
   {
@@ -186,10 +199,11 @@ const cases = [
   },
   {
     // 又出现条尾外挂标签（dhx-tail-label 类名回到条内 span 上）⇒ 应转红
+    // ⚠️ 2026-12-05：条内标签内容改走 `highlightOpCode`（工序码那段调浅）⇒ 锚点同步
     id: 'GT96',
     file: DHX,
-    from: '<span class="dhx-bar-label">${escapeHtml(task.barLabel)}</span>',
-    to: '<span class="dhx-tail-label">${escapeHtml(task.barLabel)}</span>'
+    from: '<span class="dhx-bar-label">${highlightOpCode(escapeHtml(task.barLabel), task.operationCode)}</span>',
+    to: '<span class="dhx-tail-label">${highlightOpCode(escapeHtml(task.barLabel), task.operationCode)}</span>'
   },
   {
     // 条宽判断写反（撑得下反而不写）⇒ 应转红
@@ -207,10 +221,12 @@ const cases = [
   },
   {
     // 省略号截断被摘（过窄的任务号会溢出条外）⇒ 应转红
+    // ⚠️ 2026-12-04：锚点更新——`.dhx-bar-label` 样式块 11-06 起多了 `font-weight: 600;`，
+    //   老锚点整块已不存在（MISSING-MUTATION-ANCHOR）⇒ 收窄到**块内唯一**那两行。
     id: 'GT96',
     file: DHX,
-    from: ':deep(.dhx-bar-label) {\n  display: block;\n  overflow: hidden;\n  font-size: 11px;\n  line-height: 26px;\n  text-overflow: ellipsis;',
-    to: ':deep(.dhx-bar-label) {\n  display: block;\n  overflow: hidden;\n  font-size: 11px;\n  line-height: 26px;\n  text-overflow: clip;'
+    from: 'line-height: 26px;\n  text-overflow: ellipsis;',
+    to: 'line-height: 26px;\n  text-overflow: clip;'
   },
   {
     // 条内容重新放开溢出 ⇒ 文字盖到相邻条上 ⇒ 应转红
@@ -227,6 +243,45 @@ const cases = [
     to: 'barLabelX?: string'
   },
 
+  /* ===== GT143：工序码「括号半角」＋「颜色调浅」（2026-12-05 二次微调）===== */
+  {
+    // 工序码括号退回全角（占地方）⇒ 应转红
+    id: 'GT143',
+    file: GANTT,
+    from: 'if (n && c) return `${n}(${c})`',
+    to: 'if (n && c) return `${n}（${c}）`'
+  },
+  {
+    // 下拉选项里工序码不再单独一段（颜色调浅失效）⇒ 应转红
+    id: 'GT143',
+    file: GANTT,
+    from: 'class="op-code-soft"',
+    to: 'class="op-code-plain"'
+  },
+  {
+    // 条内标签不再裹工序码（工序码调浅失效）⇒ 应转红
+    id: 'GT143',
+    file: DHX,
+    from: 'highlightOpCode(escapeHtml(task.barLabel), task.operationCode)',
+    to: 'escapeHtml(task.barLabel)'
+  },
+  {
+    // 工序码的浅色样式被去掉（opacity 归 1 ⇒ 与工序名同色）⇒ 应转红
+    id: 'GT143',
+    file: DHX,
+    from: ':deep(.dhx-op-code) {\n  opacity: 0.7;\n}',
+    to: ':deep(.dhx-op-code) {\n  opacity: 1;\n}'
+  },
+
+  /* ===== GT31：左表首列悬停显示完整文本 ===== */
+  {
+    // 首列 title 被摘掉（悬停看不到完整文本）⇒ 应转红
+    id: 'GT31',
+    file: DHX,
+    from: 'return `<span title="${escapeHtml(plain)}">',
+    to: 'return `<span>'
+  },
+
   /* ===== GT120：左表首列合并物料 ===== */
   {
     // 首列退回「工序 | 订单」⇒ 应转红
@@ -237,10 +292,11 @@ const cases = [
   },
   {
     // 列标题没带上物料 ⇒ 应转红
+    // ⚠️ 2026-12-04：首列表头改由**页面下发**（`props.firstColumnLabel`）⇒ 锚点跟着改成现形。
     id: 'GT120',
     file: DHX,
-    from: "label: '工序 / 指示号 / 物料',",
-    to: "label: '工序 / 指示号',"
+    from: "label: props.firstColumnLabel || '工序 / 阶段 / 指示号 / 物料',",
+    to: "label: '工序 / 指示号 / 物料',"
   },
   {
     // 首列列宽缩回原值（没吃掉物料列让出的宽度）⇒ 应转红
@@ -355,28 +411,30 @@ const cases = [
 
   /* ===== GT122：人工泳道按部门拆 + 三段式标签（2026-11-06）===== */
   {
-    // 三段分隔符被改回旧写法 ⇒ 应转红
+    // 两段分隔符被改回旧写法 ⇒ 应转红
+    // ⚠️ 2026-12-04：标签由三段改两段（去掉工厂段）⇒ 锚点跟着改
     id: 'GT122',
     file: GANTT,
-    from: "  return `${name} | ${factory || '—'} | ${department || '—'}`",
-    to: "  return `${name} | ${factory || '—'} / ${department || '—'}`"
+    from: "  return `${name} | ${department || '—'}`",
+    to: "  return `${name} / ${department || '—'}`"
   },
   {
     // 设备行改回内联拼串（绕过 laneLabel）⇒ 应转红
     // ⚠️ 2026-12-03：设备行第三段已改显「本行任务的执行部门」⇒ 锚点跟着改
     //   （旧锚点早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
+    // ⚠️ 2026-12-04：工厂段已去掉 ⇒ 锚点再跟一次
     id: 'GT122',
     file: GANTT,
-    from: '          label: laneLabel(identity, factory, execDeptText || null),',
-    to: '          label: `${identity} | ${factory} / ${execDeptText}`,'
+    from: '          label: laneLabel(identity, execDeptText || null),',
+    to: '          label: `${identity} / ${execDeptText}`,'
   },
-  /* ===== GT131：按资源泳道第三段＝本行任务的执行部门（2026-12-03） ===== */
+  /* ===== GT131：按资源泳道部门段＝本行任务的执行部门（2026-12-03） ===== */
   {
-    // 第三段改回设备归属部门（主数据）⇒ 应转红
+    // 部门段改回设备归属部门（主数据）⇒ 应转红
     id: 'GT131',
     file: GANTT,
-    from: '          label: laneLabel(identity, factory, execDeptText || null),',
-    to: '          label: laneLabel(identity, factory, r.productionDepartmentName),'
+    from: '          label: laneLabel(identity, execDeptText || null),',
+    to: '          label: laneLabel(identity, r.productionDepartmentName),'
   },
   {
     // 多部门文案（「等 N 个部门」）被抹掉 ⇒ 一行跨多执行部门时说不清 ⇒ 应转红
@@ -462,7 +520,7 @@ const cases = [
     // 人工泳道标签退回旧的一条「未分配资源」⇒ 应转红
     id: 'GT122',
     file: GANTT,
-    from: "      label: laneLabel('人工', v.factory, v.dept),",
+    from: "      label: laneLabel('人工', v.dept),",
     to: "      label: '未分配资源 | 无指定设备',"
   },
   {
@@ -494,13 +552,6 @@ const cases = [
     file: 'src/api/aps-v1/departmentLookup.ts',
     from: 'async listDepartments(limit = 200)',
     to: 'async listDepartments(limit = 100)'
-  },
-  {
-    // 聚合行（-1）不再跳过 ⇒ 负荷带按 lane--1 画到不存在的行 ⇒ 应转红
-    id: 'GT122',
-    file: GANTT,
-    from: '    if (group.resourceId === UNASSIGNED_RESOURCE_ID) continue\n',
-    to: ''
   },
   {
     // 阶段维度不再回落到任务自带 stageCode ⇒ 人工任务全进「未配置」⇒ 应转红
@@ -665,7 +716,9 @@ for (const c of cases) {
   const red = mine.some((l) => l.includes('❌'))
   const others = out
     .split('\n')
-    .filter((l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果'))
+    .filter(
+      (l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果')
+    )
     .map((l) => l.trim().slice(0, 40))
   console.log(
     `${c.id}: ${red ? 'RED ✅' : 'STILL-GREEN ❌'} | 其它红项=${others.length ? others.join(' / ') : '无'}`

@@ -151,8 +151,30 @@ internal sealed class K06RepairUnitTransaction
                 if (unitWindowsSet.Contains((resourceId, window.Start, window.End))) continue;
                 if (start < window.End && window.Start < end)
                 {
+                    // 2026-12-10（真实数据实测：单需求自撞）：占用窗**无任何 Task 背书**且与候选区间完全一致
+                    //   ⇒ 视为本候选自身的残留窗（失败尝试未回滚），跳过；否则整条需求被自己的残影挡死。
+                    //   只放过「无背书 + 与自身同区间」这一种，别的一概不放过。
+                    var backedEarly = existing.Any(t => t.ResourceId == resourceId
+                                                        && t.PlannedStartTime == window.Start
+                                                        && t.PlannedEndTime == window.End);
+                    if (!backedEarly && window.Start == start && window.End == end)
+                    {
+                        continue;
+                    }
+
+                    // 2026-12-10 诊断：区分「别的任务真占」与「残留窗/自身重复」。
+                    var twin = existing.Where(t => t.ResourceId == resourceId
+                                                   && !string.Equals(t.FinalDraftId, task.FinalDraftId, StringComparison.Ordinal)
+                                                   && t.PlannedStartTime == window.Start
+                                                   && t.PlannedEndTime == window.End).ToList();
+                    var backed = existing.Any(t => t.ResourceId == resourceId
+                                                   && t.PlannedStartTime == window.Start
+                                                   && t.PlannedEndTime == window.End);
                     refusal = $"K06_UNIT_OVERLAP：`{task.FinalDraftId}` 占用 [{start:O},{end:O}) "
-                              + $"与既有占用 [{window.Start:O},{window.End:O}) 重叠";
+                              + $"与既有占用 [{window.Start:O},{window.End:O}) 重叠"
+                              + $"［诊断：窗口有 Task 背书={backed}；同区间他任务={twin.Count}"
+                              + (twin.Count > 0 ? "（" + string.Join(",", twin.Take(3).Select(t => t.FinalDraftId + "/" + t.SourceDraftId)) + "）" : string.Empty)
+                              + "］";
                     return false;
                 }
             }

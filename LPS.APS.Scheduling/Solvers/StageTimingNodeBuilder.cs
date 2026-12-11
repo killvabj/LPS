@@ -1,4 +1,5 @@
 using LPS.APS.Core.Dto;
+using LPS.APS.Core.Entities.APS;
 
 namespace LPS.APS.Scheduling.Solvers;
 
@@ -102,8 +103,12 @@ public static class StageTimingNodeBuilder
     internal static List<DemandCompletionFact> Build(
         DomainSolveRequest request,
         ConstraintContext constraints,
-        IReadOnlyList<FinalTaskDraft> allScheduledTasks)
+        IReadOnlyList<FinalTaskDraft> allScheduledTasks,
+        // 2026-12-10：**只建指定需求**（真实域 15 万需求全量建一次 883 秒；
+        //   P5 跨物料校正只需要「无任务的 LT-only 子件」那一小撮）。null ⇒ 全量（原行为）。
+        IReadOnlySet<string>? onlyDemandKeys = null)
     {
+        var swPrep = System.Diagnostics.Stopwatch.StartNew();
         var tasksByDemand = new Dictionary<string, List<FinalTaskDraft>>(StringComparer.Ordinal);
         foreach (var group in allScheduledTasks.GroupBy(t => t.SourceDraftId, StringComparer.Ordinal))
         {
@@ -121,6 +126,8 @@ public static class StageTimingNodeBuilder
             }
         }
 
+        swPrep.Stop();
+
         var pathUndetermined = new List<string>();
         var completionTimeUnavailable = new List<string>();
         var missingLeadTimeStages = new List<(string DemandKey, string StageCode)>();
@@ -129,13 +136,19 @@ public static class StageTimingNodeBuilder
         var stageFactoryUnverifiedStages = new List<(string DemandKey, string StageCode, string RuleFactory)>();
         // AE-006（0号位 v1.3 §4.3）：WORK 交接缺合法窗口 ⇒ 不应用但**必须留痕**。
         var handoffWorkNoCalendarStages = new List<(string DemandKey, string StageCode)>();
+        var swCore = System.Diagnostics.Stopwatch.StartNew();
         var facts = BuildCore(
             request, constraints.EffectiveStages, terminalByDemandKey,
             pathUndetermined, completionTimeUnavailable, missingLeadTimeStages,
             workWindowUnavailableStages, tasksByDemand,
             constraints.StageFactoryByDemandStage, stageFactoryUnverifiedStages,
             constraints.StageFactoryIdByDemandStage, handoffWorkNoCalendarStages,
-            constraints.DepartmentFactoryMap);
+            constraints.DepartmentFactoryMap,
+            onlyDemandKeys);
+        swCore.Stop();
+        SolveProgressReporter.Report("ST", "Split", 0, 0,
+            $"prep={swPrep.Elapsed.TotalMilliseconds:F0}ms core={swCore.Elapsed.TotalMilliseconds:F0}ms"
+            + $" onlyKeys={(onlyDemandKeys?.Count.ToString() ?? "null")}");
 
         // ── S2-01（0号位 2026-10-14《…再次整改回执正式审核回复》§二）──
         //   判词逐字：「**对尚未选定Path或实际未排下的需求，不得把任意候选路径并集产生的时间当作权威承诺时间，
@@ -301,7 +314,8 @@ public static class StageTimingNodeBuilder
         // AE-006（0号位 v1.3 §4.3）：WORK 交接缺合法窗口的留痕收集器（不得静默跳过）。
         ICollection<(string DemandKey, string StageCode)>? handoffWorkNoCalendarStages = null,
         // 2026-11-26（0号位 v1.7 §2 / P0-1）：部门 → 唯一所属厂（链没给厂时的可证来源）。
-        IReadOnlyDictionary<int, int>? departmentFactoryMap = null)
+        IReadOnlyDictionary<int, int>? departmentFactoryMap = null,
+        IReadOnlySet<string>? onlyDemandKeys = null)
     {
         var result = new List<DemandCompletionFact>();
 
@@ -341,8 +355,29 @@ public static class StageTimingNodeBuilder
         //   都走最后一条链（不报错、只是时间算错）。
         var chainIndex = DemandChainResolver.BuildIndex(request);
 
+        // ── 2026-12-11 性能修复：本方法内逐需求调 `ResolveRoutelessStages` 时原先把
+        //   `request.RoutingOperations` 全表扫两遍（路径判定 + 有 Routing Stage 集合）。
+        //   实测（真实域 6,933 个 LT-only 需求）：`BuildCore` 42.9 秒，几乎全在这里。
+        //   ⇒ 建一次「物料 → 工序行」索引 + 范围缓存，本方法内共用；不改变任何判据。
+        var routingOpsByMaterial = new Dictionary<int, List<RoutingOperation>>();
+        foreach (var op in request.RoutingOperations)
+        {
+            if (!routingOpsByMaterial.TryGetValue(op.MaterialId, out var opsOfMaterial))
+            {
+                opsOfMaterial = new List<RoutingOperation>();
+                routingOpsByMaterial[op.MaterialId] = opsOfMaterial;
+            }
+
+            opsOfMaterial.Add(op);
+        }
+
+        var routelessScopeCache = new RoutelessStageScopeCache(request, routingOpsByMaterial);
+
         foreach (var demand in request.LogicalProductionDemands)
         {
+            if (onlyDemandKeys is not null
+                && !onlyDemandKeys.Contains(demand.LogicalDemandKey)) continue;
+
             terminalByDemandKey.TryGetValue(demand.LogicalDemandKey, out var terminal);
 
             // 有末端真实 Task ⇒ 从它的 End 起累加；整条需求无真实 Operation Task ⇒ 自计划起点纯提前期累计
@@ -388,7 +423,8 @@ public static class StageTimingNodeBuilder
                 : null;
             var routeless = ResolveRoutelessStages(
                 demand.MaterialId, effectiveStages, request,
-                terminal?.RouteCode, terminal?.PathId, demandChainStages);
+                terminal?.RouteCode, terminal?.PathId, demandChainStages,
+                routingOpsByMaterial, routelessScopeCache);
             var routelessStages = routeless.Stages;
 
             // ── 0号位 2026-10-14 第七轮正式复核 §八.3 门控（2026-10-15 落码）──
@@ -1591,13 +1627,87 @@ public static class StageTimingNodeBuilder
     /// 见 <see cref="GetRoutelessStages(int, IReadOnlyDictionary{int, HashSet{string}}, DomainSolveRequest, string?, long?)"/>
     /// 的 remarks（路径确定性三档）。
     /// </summary>
+    /// <summary>
+    /// **「该物料在该 Route/Path 下有哪些 Stage 带真实 Routing」的缓存**（2026-12-11）。
+    ///
+    /// <para><b>为什么需要</b>：`ResolveRoutelessStages` 的「路径判定 + 有 Routing Stage 集合」只由
+    /// `(物料, RouteCode, PathId)` 决定，与具体需求无关；原实现每个需求重算一遍，
+    /// 真实域 151,720 需求下实测占 P1 的 **28.5 秒**（`RoutelessSplit: chain=149ms routeless=28,542ms`）。</para>
+    ///
+    /// <para><b>生命周期</b>：由调用方（每次 `BuildConstraints`）建一份、不跨请求复用 ⇒ 不存在陈旧缓存；
+    /// 不传缓存的调用方（如 `BuildCore`）行为与改造前逐字相同。</para>
+    /// </summary>
+    internal sealed class RoutelessStageScopeCache
+    {
+        private readonly DomainSolveRequest _request;
+        private readonly IReadOnlyDictionary<int, List<RoutingOperation>>? _routingOpsByMaterial;
+        private readonly Dictionary<(int MaterialId, string RouteKey, long PathKey), (bool PathDetermined, long? PathId, HashSet<string> Stages)> _cache = new();
+
+        internal RoutelessStageScopeCache(
+            DomainSolveRequest request,
+            IReadOnlyDictionary<int, List<RoutingOperation>>? routingOpsByMaterial = null)
+        {
+            _request = request;
+            _routingOpsByMaterial = routingOpsByMaterial;
+        }
+
+        internal (bool PathDetermined, long? PathId, HashSet<string> StagesWithRouting) Get(
+            int materialId,
+            string? selectedRouteCode,
+            long? selectedPathId)
+        {
+            var key = (materialId, selectedRouteCode ?? string.Empty, selectedPathId ?? -1L);
+            if (_cache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            var hasRoute = !string.IsNullOrWhiteSpace(selectedRouteCode);
+            long? pathId = null;
+            var pathDetermined = hasRoute && TryResolveDeterminedPath(
+                materialId, _request, selectedRouteCode!, selectedPathId, out pathId, _routingOpsByMaterial);
+
+            var materialOps = _routingOpsByMaterial is not null
+                              && _routingOpsByMaterial.TryGetValue(materialId, out var indexedOps)
+                ? (IEnumerable<RoutingOperation>)indexedOps
+                : _request.RoutingOperations;
+
+            var stages = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var op in materialOps)
+            {
+                if (op.MaterialId != materialId || string.IsNullOrEmpty(op.StageCode))
+                {
+                    continue;
+                }
+
+                if (hasRoute && !string.Equals(op.RouteCode, selectedRouteCode, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (pathDetermined && pathId.HasValue && op.PathId != pathId.Value)
+                {
+                    continue;
+                }
+
+                stages.Add(op.StageCode!);
+            }
+
+            var result = (pathDetermined, pathId, stages);
+            _cache[key] = result;
+            return result;
+        }
+    }
+
     internal static RoutelessStageResolution ResolveRoutelessStages(
         int materialId,
         IReadOnlyDictionary<int, HashSet<string>> effectiveStages,
         DomainSolveRequest request,
         string? selectedRouteCode,
         long? selectedPathId,
-        IReadOnlyCollection<string>? demandChainStages = null)
+        IReadOnlyCollection<string>? demandChainStages = null,
+        IReadOnlyDictionary<int, List<RoutingOperation>>? routingOpsByMaterial = null,
+        RoutelessStageScopeCache? scopeCache = null)
     {
         if (!effectiveStages.TryGetValue(materialId, out var inScopeStages) || inScopeStages.Count == 0)
         {
@@ -1621,29 +1731,51 @@ public static class StageTimingNodeBuilder
         }
 
         var hasRoute = !string.IsNullOrWhiteSpace(selectedRouteCode);
-        long? pathId = null;
-        var pathDetermined = hasRoute && TryResolveDeterminedPath(
-            materialId, request, selectedRouteCode!, selectedPathId, out pathId);
 
-        var stagesWithRouting = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var op in request.RoutingOperations)
+        bool pathDetermined;
+        long? pathId;
+        HashSet<string> stagesWithRouting;
+
+        if (scopeCache is not null)
         {
-            if (op.MaterialId != materialId || string.IsNullOrEmpty(op.StageCode))
-            {
-                continue;
-            }
+            // 2026-12-11 性能修复：这两步只由 (物料, Route, Path) 决定、与需求无关。
+            //   每个需求重算一遍曾占 P1 的 28.5 秒（实测 RoutelessSplit: chain=149ms routeless=28,542ms）。
+            (pathDetermined, pathId, stagesWithRouting) =
+                scopeCache.Get(materialId, selectedRouteCode, selectedPathId);
+        }
+        else
+        {
+            pathId = null;
+            pathDetermined = hasRoute && TryResolveDeterminedPath(
+                materialId, request, selectedRouteCode!, selectedPathId, out pathId, routingOpsByMaterial);
 
-            if (hasRoute && !string.Equals(op.RouteCode, selectedRouteCode, StringComparison.Ordinal))
-            {
-                continue;
-            }
+            // 2026-12-11 性能修复：传了物料级索引就只扫该物料的工序行（原为逐需求扫全表）；
+            //   未传（老调用方）⇒ 仍扫 `request.RoutingOperations`，行为与判据完全不变。
+            var materialOps = routingOpsByMaterial is not null
+                              && routingOpsByMaterial.TryGetValue(materialId, out var indexedOps)
+                ? (IEnumerable<RoutingOperation>)indexedOps
+                : request.RoutingOperations;
 
-            if (pathDetermined && pathId.HasValue && op.PathId != pathId.Value)
+            stagesWithRouting = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var op in materialOps)
             {
-                continue;
-            }
+                if (op.MaterialId != materialId || string.IsNullOrEmpty(op.StageCode))
+                {
+                    continue;
+                }
 
-            stagesWithRouting.Add(op.StageCode!);
+                if (hasRoute && !string.Equals(op.RouteCode, selectedRouteCode, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (pathDetermined && pathId.HasValue && op.PathId != pathId.Value)
+                {
+                    continue;
+                }
+
+                stagesWithRouting.Add(op.StageCode!);
+            }
         }
 
         // 本范围内**存在** Routing 工序 ⇒ 「有真实 Routing」（与「纯无 Routing」相对）。
@@ -1667,7 +1799,8 @@ public static class StageTimingNodeBuilder
         DomainSolveRequest request,
         string selectedRouteCode,
         long? selectedPathId,
-        out long? pathId)
+        out long? pathId,
+        IReadOnlyDictionary<int, List<RoutingOperation>>? routingOpsByMaterial = null)
     {
         pathId = null;
         if (string.IsNullOrWhiteSpace(selectedRouteCode))
@@ -1675,8 +1808,13 @@ public static class StageTimingNodeBuilder
             return false;
         }
 
+        var materialOps = routingOpsByMaterial is not null
+                          && routingOpsByMaterial.TryGetValue(materialId, out var indexedOps)
+            ? (IEnumerable<RoutingOperation>)indexedOps
+            : request.RoutingOperations;
+
         var pathIds = new HashSet<long>();
-        foreach (var op in request.RoutingOperations)
+        foreach (var op in materialOps)
         {
             if (op.MaterialId != materialId)
             {

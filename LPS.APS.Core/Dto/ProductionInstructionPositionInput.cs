@@ -40,6 +40,22 @@ public sealed class ProductionInstructionPositionInput
     public decimal ErpRemainingQty { get; init; }
 
     /// <summary>
+    /// **ERP 最终已收讫量 D**（2026-12-11，0号位 v1.3 §11.1 批准的**唯一**新增字段）。
+    ///
+    /// <para>【为什么需要】工序净化方案B 的互斥已过范围是 `H = D ∪ X`：
+    /// X（下游 XC）已有载体，**D 没有**——`ErpRemainingQty` 已经扣过 D，`StrongFacts` 又不收最终入库，
+    /// 导致 `b_i = max(0, g_i − H)` 缺一半输入（C13 型 N550/D466/R84 会算不相容）。</para>
+    ///
+    /// <para>【来源】直接承接同切面 `PiRemainingFact.PiReceivedQty`（`[Order].ReceivedQty`），
+    /// 不新增查询、不新表、不新 API。</para>
+    ///
+    /// <para>【三值语义】**NULL＝源缺失（不是 0）**；`0`＝真实无收讫；
+    /// `&gt;0`＝真实已收讫量。超收（D&gt;N）由 2号位 依 `HasOverReceivedQty` 记 Issue 且 R 按 0 落库，
+    /// **不得用 R+D 反推原量 N**（0号位 v1.3 §11.1 明令，不再要 N 字段）。</para>
+    /// </summary>
+    public decimal? ErpReceivedQty { get; init; }
+
+    /// <summary>
     /// Stage进度事实列表（2号位从快照中提取）
     /// </summary>
     public IReadOnlyList<StageProgressFact> StageProgress { get; init; } = Array.Empty<StageProgressFact>();

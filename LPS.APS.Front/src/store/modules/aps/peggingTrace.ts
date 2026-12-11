@@ -257,6 +257,14 @@
  * 依据同件 §一 **P07-R9**（仓库谓词已落码）：
  *   `supplyWarehouseCode` 谓词已上线（列表与 count 同一 WHERE），但 PSA 该列**现值全空**
  *   ⇒ 现在选任何仓码都是 **0 行**（**明确零行，不是查询失败**）⇒ 页面照实写明。
+ *
+ * 2026-12-04：归组行补**三个数组键**（依据 5号位 2026-12-04 回执 §一 R1/R2-①，r14716～r14718）
+ *   - `demandFactoryCodes` / `supplyWarehouseCodes` / `supplyWarehouseNames` 落进
+ *     `PeggingSupplyGroupRow`（数组原样透传，**不排序、不截断、不补默认值**）。
+ *   - ⚠️ **单值旧键语义收紧**：多仓时 `supplyWarehouseCode` / `supplyWarehouseName` **为 null**
+ *     ⇒ 页面读多值**一律读数组**（旧的 MIN 挑一个是假值）。
+ *   - dev 实测（PV 999692，`/supplies` 前 200 行）：需求厂数组长度**均 1**；两个仓数组**恒 `[]`**
+ *     （PSA 仓码列全空，12-01 之后没有新批）⇒ 空数组＝**无仓**，不是「没算」。
  */
 
 import { defineStore } from 'pinia'
@@ -416,6 +424,27 @@ export interface PeggingSupplyGroupRow {
   supplyWarehouseCode: string | null
   /** **供给仓库名**（同上；与治理端仓库字典同源） */
   supplyWarehouseName: string | null
+  /**
+   * **供给仓库码数组**（5号位 2026-12-04 回执 §一 R1/R2-① 落码）
+   *
+   * ⚠️ **权威源**：单值 `supplyWarehouseCode` 只在**唯一仓**时给值（多仓 ⇒ null）
+   *   ⇒ 多仓场景一律读本数组（旧的 MIN 挑一个是假值）。
+   * ⚠️ 现库内**恒 `[]`**（PSA 仓码列全空，12-01 之后没有新批跑出）⇒ 空数组＝无仓，不是「没算」。
+   */
+  supplyWarehouseCodes: string[]
+  /**
+   * **供给仓库名数组**（同上；按 `ext_MES_ProcessCode_View.processname` 解析）
+   *
+   * ⚠️ 字典未命中的仓码**不入列** ⇒ 长度**可能短于** `supplyWarehouseCodes`（不按位对齐）。
+   */
+  supplyWarehouseNames: string[]
+  /**
+   * **需求工厂码数组**（5号位 2026-12-04 回执 §一 R1 落码）
+   *
+   * ⚠️ 归组行**没有单值需求厂键** ⇒ 本数组是主表上「需求厂」的唯一来源。
+   * ⚠️ `[]` ＝ 该组没有需求厂 ⇒ **不用供给厂顶替**。
+   */
+  demandFactoryCodes: string[]
   /** 被承接的分配笔数 */
   allocationCount: number
   /** 被承接量（各笔分配量之和；**不是该来源的可用量**） */
@@ -960,6 +989,10 @@ export const usePeggingTraceStore = defineStore('aps.peggingTrace', () => {
       // R22：仓码/仓名由后端在归组行里带出（列现值全空 ⇒ 常为 null）
       supplyWarehouseCode: dto.supplyWarehouseCode ?? null,
       supplyWarehouseName: dto.supplyWarehouseName ?? null,
+      // 2026-12-04（R1/R2-①）：三个数组键（**多仓时单值键为 null ⇒ 数组才是权威源**）
+      supplyWarehouseCodes: dto.supplyWarehouseCodes ?? [],
+      supplyWarehouseNames: dto.supplyWarehouseNames ?? [],
+      demandFactoryCodes: dto.demandFactoryCodes ?? [],
       allocationCount: dto.allocationCount ?? 0,
       allocatedQty: Number(dto.allocatedQtySum ?? 0),
       demandCount: uncomputedCount(dto.demandCount, dto.allocationCount),

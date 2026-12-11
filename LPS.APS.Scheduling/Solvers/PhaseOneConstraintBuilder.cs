@@ -25,8 +25,49 @@ internal class PhaseOneConstraintBuilder
     /// <summary>
     /// 构建硬约束上下文
     /// </summary>
+    /// <summary>P1 各步骤耗时（毫秒），供诊断输出。</summary>
+    internal static readonly Dictionary<string, double> LastBreakdown = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// `LastBreakdown` 的并发闸（2026-12-11）。并行单测里多个 `BuildConstraints` 同时写同一个
+    /// 静态字典 ⇒ 实测抛 `Operations that change non-concurrent collections must have exclusive access`。
+    /// 写一律持锁；读走 <see cref="SnapshotBreakdown"/>。
+    /// </summary>
+    private static readonly object BreakdownGate = new();
+
+    /// <summary>持锁拷贝一份供诊断打印（直接枚举 `LastBreakdown` 会与并行写入竞争）。</summary>
+    internal static Dictionary<string, double> SnapshotBreakdown()
+    {
+        lock (BreakdownGate)
+        {
+            return new Dictionary<string, double>(LastBreakdown, StringComparer.Ordinal);
+        }
+    }
+
+    private static void AddBreakdown(string name, double ms)
+    {
+        lock (BreakdownGate)
+        {
+            LastBreakdown[name] = ms;
+        }
+    }
+
+    private static void Timed(string name, Action action)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        action();
+        sw.Stop();
+        AddBreakdown(name, sw.Elapsed.TotalMilliseconds);
+        SolveProgressReporter.Report("P1", name, 0, 0, $"{sw.Elapsed.TotalMilliseconds:F0}ms");
+    }
+
     public ConstraintContext BuildConstraints(DomainSolveRequest request)
     {
+        lock (BreakdownGate)
+        {
+            LastBreakdown.Clear();
+        }
+
         var context = new ConstraintContext();
 
         // ── R09-③（2026-10-29 落码）：Phase2 要按 WORK 窗口推进「中间无 Routing Stage 的提前期」──
@@ -46,86 +87,90 @@ internal class PhaseOneConstraintBuilder
         // 0.0 StageSeq 全序校验（B-1，0号位 2026-09-29 裁决 §二）
         //     冲突物料记入 context.StageSequenceConflictMaterialIds ⇒ 下游不生成正式计划
         // ═══════════════════════════════════════════════
-        ValidateStageSequences(request, context);
+        Timed("ValidateStageSequences", () => ValidateStageSequences(request, context));
 
         // ═══════════════════════════════════════════════
         // 0. 部门锁定（最小 B）：按 (MaterialId, StageCode) → ProductionDepartmentId
         //    过滤 Routing 三件套；缺失 Context 的 Material 记入 context.MissingDepartmentContextMaterialIds
         // ═══════════════════════════════════════════════
+        var swDept = System.Diagnostics.Stopwatch.StartNew();
         ApplyDepartmentLock(request, context,
             out var lockedOperations,
             out var lockedDependencies,
             out var lockedEligibilities);
+        swDept.Stop();
+        AddBreakdown("ApplyDepartmentLock", swDept.Elapsed.TotalMilliseconds);
+        SolveProgressReporter.Report("P1", "ApplyDepartmentLock", 0, 0, $"{swDept.Elapsed.TotalMilliseconds:F0}ms");
 
         // ═══════════════════════════════════════════════
         // 1. 解析工序依赖图（使用部门锁定后的 Routing）
         // ═══════════════════════════════════════════════
-        BuildRoutingGraphs(lockedOperations, lockedDependencies, context);
+        Timed("BuildRoutingGraphs", () => BuildRoutingGraphs(lockedOperations, lockedDependencies, context));
 
         // ═══════════════════════════════════════════════
         // 1.5 解析跨物料依赖 DAG（任务喂任务，方案A）：子先父后拓扑分层
         // ═══════════════════════════════════════════════
-        BuildCrossMaterialDag(request, context);
+        Timed("BuildCrossMaterialDag", () => BuildCrossMaterialDag(request, context));
 
         // ═══════════════════════════════════════════════
         // 2. 解析工序资源资格（使用部门锁定后的 Eligibility）
         // ═══════════════════════════════════════════════
-        BuildOperationResourceEligibility(lockedEligibilities, context);
+        Timed("BuildOperationResourceEligibility", () => BuildOperationResourceEligibility(lockedEligibilities, context));
 
         // ═══════════════════════════════════════════════
         // 2.5 解析资源编码（ResourceId → ResourceCode）
         // ═══════════════════════════════════════════════
-        BuildResourceCodes(request, context);
+        Timed("BuildResourceCodes", () => BuildResourceCodes(request, context));
 
         // ═══════════════════════════════════════════════
         // 2.6 工序资源模式合法性（R2-F）——**分层**处置：
         //     · 值域损坏（模式越域）⇒ 整域 Fail Closed（①/④）；
         //     · 候选 Path 无合法资源候选 ⇒ **仅该候选不成立** + 留痕（②/③），**不**传播为整域失败。
         // ═══════════════════════════════════════════════
-        ValidateOperationPlanningModes(request, context);
+        Timed("ValidateOperationPlanningModes", () => ValidateOperationPlanningModes(request, context));
 
         // ═══════════════════════════════════════════════
         // 3. 解析资源日历（Resource → 可用时间窗列表）
         // ═══════════════════════════════════════════════
-        BuildResourceCalendars(request, context);
+        Timed("BuildResourceCalendars", () => BuildResourceCalendars(request, context));
 
         // 3.1（2026-11-26，0号位 v1.8 §1）：登记**本次载荷已下发的资源定义集**。
         //   找槽时「占用表未命中」的处置要靠它区分「合法空集」与「资源未知/占用未装载」——
         //   见 `ConstraintContext.DefinedResourceIds` 注释。
-        BuildDefinedResourceIds(request, context);
+        Timed("BuildDefinedResourceIds", () => BuildDefinedResourceIds(request, context));
 
         // ═══════════════════════════════════════════════
         // 4. 解析物料多段可用性（AllocationSequence → Quantity-Time 分段）
         // ═══════════════════════════════════════════════
-        BuildMaterialAvailability(request, context);
+        Timed("BuildMaterialAvailability", () => BuildMaterialAvailability(request, context));
 
         // 2026-11-26（0号位 v1.7 §2）：部门 → 唯一所属厂（供 Stage 取窗解析执行厂，替代「回落需求厂」）
-        BuildDepartmentFactoryMap(request, context);
+        Timed("BuildDepartmentFactoryMap", () => BuildDepartmentFactoryMap(request, context));
 
         // ═══════════════════════════════════════════════
         // 5. 解析锁定任务约束（DraftId → 锁定信息）
         // ═══════════════════════════════════════════════
-        BuildLockedTasks(request, context);
+        Timed("BuildLockedTasks", () => BuildLockedTasks(request, context));
 
         // ═══════════════════════════════════════════════
         // 6. 解析共享资源占用块（Resource → 占用时间块列表）
         // ═══════════════════════════════════════════════
-        BuildResourceBlocks(request, context);
+        Timed("BuildResourceBlocks", () => BuildResourceBlocks(request, context));
 
         // ═══════════════════════════════════════════════
         // 7. 装载 Setup 换型规则（P1-02 item1：第⑦块 → EXACT/DEFAULT 查找字典）
         // ═══════════════════════════════════════════════
-        BuildSetupTransitionRules(request, context);
+        Timed("BuildSetupTransitionRules", () => BuildSetupTransitionRules(request, context));
 
         // ═══════════════════════════════════════════════
         // 8. 装载 RunScope（M5 第一批：Run 级交期覆盖 + Task 软目标）
         // ═══════════════════════════════════════════════
-        BuildRunScope(request, context);
+        Timed("BuildRunScope", () => BuildRunScope(request, context));
 
         // ═══════════════════════════════════════════════
         // 9. 装载 ⑧块 Batch Policy（P0-01：Material + ProductionDepartment 键控）
         // ═══════════════════════════════════════════════
-        BuildExecutionBatchPolicies(request, context);
+        Timed("BuildExecutionBatchPolicies", () => BuildExecutionBatchPolicies(request, context));
 
         return context;
     }
@@ -478,8 +523,37 @@ internal class PhaseOneConstraintBuilder
         //    P1-06修复：StartOperation/StartStage 之前的已完成 Stage 不再参与本次求解，
         //    即使其缺 Department Context 也不应误杀当前剩余 Routing。
         //    无 Start 信息的需求（新单从首工序起）仍校验全量 Stage。
+        // ── 起点工序 → Stage 反查索引（2026-12-11 性能修复）────────────────────────────
+        //   `ResolveStartStageSeq` 原先对**每个有起点工序的需求**扫一遍 `request.RoutingOperations` 全表，
+        //   且一轮里被走两遍（BuildReachableStages + BuildRoutelessLeadSteps 各一次）。
+        //   真实域 151,720 需求 × 全表 ⇒ 十几分钟。改为**建一次索引、两个调用点共用**。
+        //   口径逐字保持：同 (物料, 工序码) 的 StageCode 去重后按 Ordinal 升序，取第一个。
+        var startStageLookup = BuildStartStageLookup(request);
+
+        // ── 物料 → 工序行 索引（2026-12-11 性能修复）──────────────────────────────────
+        //   `BuildReachableStages` 早就在建这份索引；`BuildRoutelessLeadSteps` 里每个需求调用的
+        //   `ResolveRoutelessStages` 却仍扫 `request.RoutingOperations` **全表两遍**
+        //   （`TryResolveDeterminedPath` 一次 + `stagesWithRouting` 一次）。
+        //   真实域 151,720 需求 × 全表 ⇒ 分钟级。改为建一次、两处共用。
+        var routingOpsByMaterial = new Dictionary<int, List<RoutingOperation>>();
+        foreach (var op in request.RoutingOperations)
+        {
+            if (!routingOpsByMaterial.TryGetValue(op.MaterialId, out var opsOfMaterial))
+            {
+                opsOfMaterial = new List<RoutingOperation>();
+                routingOpsByMaterial[op.MaterialId] = opsOfMaterial;
+            }
+
+            opsOfMaterial.Add(op);
+        }
+
+        var swReach = System.Diagnostics.Stopwatch.StartNew();
         var reachableStages = BuildReachableStages(
-            request, out var stageFactoryByDemandStage, out var stageFactoryIdByDemandStage);
+            request, routingOpsByMaterial, startStageLookup,
+            out var stageFactoryByDemandStage, out var stageFactoryIdByDemandStage);
+        swReach.Stop();
+        AddBreakdown("ApplyDept_BuildReachableStages", swReach.Elapsed.TotalMilliseconds);
+        SolveProgressReporter.Report("P1", "BuildReachableStages", 0, 0, $"{swReach.Elapsed.TotalMilliseconds:F0}ms");
 
         // 供 Phase5 计算「无 Routing Stage」时间节点（0号位 2026-09-29 裁决 §十四第4项）。
         // 见 ConstraintContext.EffectiveStages 注释：语义不变，仅把原本的局部变量挂出来复用。
@@ -489,7 +563,11 @@ internal class PhaseOneConstraintBuilder
 
         // R09-③（2026-10-29）：把「中间无 Routing Stage」的提前期前置算好，供 Phase2 当硬时间约束。
         //   必须在 EffectiveStages 赋值**之后**调用 —— 它读 context.EffectiveStages 判「本范围无 Routing」。
-        BuildRoutelessLeadSteps(request, context);
+        var swRls = System.Diagnostics.Stopwatch.StartNew();
+        BuildRoutelessLeadSteps(request, context, startStageLookup, routingOpsByMaterial);
+        swRls.Stop();
+        AddBreakdown("ApplyDept_BuildRoutelessLeadSteps", swRls.Elapsed.TotalMilliseconds);
+        SolveProgressReporter.Report("P1", "BuildRoutelessLeadSteps", 0, 0, $"{swRls.Elapsed.TotalMilliseconds:F0}ms");
         foreach (var op in request.RoutingOperations)
         {
             var stageCode = op.StageCode ?? string.Empty;
@@ -648,6 +726,8 @@ internal class PhaseOneConstraintBuilder
     /// </summary>
     private Dictionary<int, HashSet<string>> BuildReachableStages(
         DomainSolveRequest request,
+        IReadOnlyDictionary<int, List<RoutingOperation>> opsByMaterial,
+        IReadOnlyDictionary<(int MaterialId, string OperationCode), string[]> startStageLookup,
         out Dictionary<string, Dictionary<string, string>> stageFactoryByDemandStage,
         out Dictionary<string, Dictionary<string, int>> stageFactoryIdByDemandStage)
     {
@@ -655,14 +735,16 @@ internal class PhaseOneConstraintBuilder
         stageFactoryByDemandStage = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         stageFactoryIdByDemandStage = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
 
-        // 预处理：物料 → 工序行 与依赖行（V1 默认 DEFAULT 路径）
-        var opsByMaterial = request.RoutingOperations
-            .GroupBy(op => op.MaterialId)
-            .ToDictionary(g => g.Key, g => g.ToList());
+        // 预处理：物料 → 工序行 已在 `ApplyDepartmentLock` 建好并传入（2026-12-11）；
+        //   此处只建依赖行索引（V1 默认 DEFAULT 路径）。
 
         var depsByMaterial = request.RoutingDependencies
             .GroupBy(dep => dep.MaterialId)
             .ToDictionary(g => g.Key, g => g.ToList());
+
+        // 逐物料缓存「路径 → 预编译图」（2026-12-11）。图只由 ops/deps 决定、与需求无关，
+        // 同物料多需求时不再重复分组与建图；口径与逐需求现算**逐字一致**。
+        var compiledByMaterial = new Dictionary<int, List<CompiledPathGraph>>();
 
         // N8-01（0号位 2026-10-15 第九轮 §3.2/§3.3）：BOM/Stage 权威链也是 Stage 范围的取源。
         // 2026-11-25（A31③）：改为**逐需求**取链（`DemandChainResolver` 单点），
@@ -675,7 +757,7 @@ internal class PhaseOneConstraintBuilder
             opsByMaterial.TryGetValue(demand.MaterialId, out var ops);
 
             // ① N8-01：BOM/Stage 权威链里、按起点裁剪后仍在范围内的 Stage（含零 Routing 的 Stage）。
-            var chainStages = ResolveChainStagesInScope(request, demand, chainIndex);
+            var chainStages = ResolveChainStagesInScope(request, demand, chainIndex, startStageLookup);
 
             // 2026-11-25（0号位 Q1）：同时登记「该需求每个 Stage 的执行厂」，供交接等待与 Stage 级日历消费。
             if (DemandChainResolver.TryResolve(chainIndex, demand, out var chainSteps, out _))
@@ -737,25 +819,35 @@ internal class PhaseOneConstraintBuilder
             // V1 装载层归一化为单路径（'DEFAULT'/1）⇒ 恰好一组，与旧实现（只取 'DEFAULT'）**行为等价**；
             // V2 多路径 ⇒ 逐路径各算再并集：只并**集合**、不跨路径连边（并集是保守口径，
             // 宁可判「该 Stage 在范围内」也不误报缺失，延续 P1-06 初衷）。
-            foreach (var pathGroup in ops.GroupBy(op => RoutePathKey.Of(op.RouteCode, op.PathId)))
+            if (!compiledByMaterial.TryGetValue(demand.MaterialId, out var compiledPaths))
             {
-                CollectReachableStagesForPath(
-                    pathGroup,
-                    depsForMaterial.Where(d => d.RouteCode == pathGroup.Key.RouteCode
-                                            && d.PathId == pathGroup.Key.PathId),
-                    demand,
-                    stageSet);
+                compiledPaths = new List<CompiledPathGraph>();
+                foreach (var pathGroup in ops.GroupBy(op => RoutePathKey.Of(op.RouteCode, op.PathId)))
+                {
+                    compiledPaths.Add(CompilePathGraph(
+                        pathGroup,
+                        depsForMaterial.Where(d => d.RouteCode == pathGroup.Key.RouteCode
+                                                && d.PathId == pathGroup.Key.PathId)));
+                }
+
+                compiledByMaterial[demand.MaterialId] = compiledPaths;
+            }
+
+            foreach (var compiled in compiledPaths)
+            {
+                CollectReachableStagesForPath(compiled, demand, stageSet);
             }
         }
 
         return result;
 
-        // 单条 (RouteCode, PathId) 路径内的可达 Stage 收集（局部函数：复用外层实例方法 ResolveNodeKey）
-        void CollectReachableStagesForPath(
+        // 单条 (RouteCode, PathId) 路径图的**一次性预编译**（2026-12-11 性能修复）。
+        //   原实现在 `CollectReachableStagesForPath` 里对**每个需求**都重建 nodes / nodesByOperationCode /
+        //   adjacency / inDegree —— 这四张表只由 ops/deps 决定、与需求无关 ⇒ 同物料多需求时白算 N 遍。
+        //   现拆出来按物料缓存；建图口径逐字保持。
+        CompiledPathGraph CompilePathGraph(
             IEnumerable<RoutingOperation> pathOps,
-            IEnumerable<RoutingDependency> pathDeps,
-            LogicalProductionDemand demand,
-            HashSet<string> stageSet)
+            IEnumerable<RoutingDependency> pathDeps)
         {
             // 工序节点集合（单条路径内）：键 = (StageCode, OperationCode)。
             // ⚠ 0号位 2026-09-29 裁决 §5.3：原实现是「工序码 → StageCode」单键 + First() 任取，
@@ -813,6 +905,20 @@ internal class PhaseOneConstraintBuilder
                     inDegree[toKey.Value]++;
                 }
             }
+
+            return new CompiledPathGraph(nodes, nodesByOperationCode, adjacency, inDegree);
+        }
+
+        // 单条 (RouteCode, PathId) 路径内的可达 Stage 收集（局部函数：复用外层实例方法 ResolveNodeKey）
+        void CollectReachableStagesForPath(
+            CompiledPathGraph graph,
+            LogicalProductionDemand demand,
+            HashSet<string> stageSet)
+        {
+            var nodes = graph.Nodes;
+            var nodesByOperationCode = graph.NodesByOperationCode;
+            var adjacency = graph.Adjacency;
+            var inDegree = graph.InDegree;
 
             // 起点工序集合
             var hasStartOperation = !string.IsNullOrWhiteSpace(demand.StartOperationCode);
@@ -908,7 +1014,67 @@ internal class PhaseOneConstraintBuilder
     /// `StageTimingNodeBuilder.BuildCore` 从末端 Task 往后累加（在 `:344` 按 `seq <= terminalSeq` 筛），
     /// 重复登记会**双计**；链首部分不在 R09-③「**中间**」的字面范围内，本次不扩。</para>
     /// </summary>
-    private static void BuildRoutelessLeadSteps(DomainSolveRequest request, ConstraintContext context)
+    /// <summary>
+    /// 单条 (RouteCode, PathId) 路径的预编译图（2026-12-11）。
+    /// 四张表只由该路径的工序行/依赖行决定，与具体需求无关 ⇒ 按物料缓存、多需求复用。
+    /// </summary>
+    private sealed class CompiledPathGraph
+    {
+        internal CompiledPathGraph(
+            Dictionary<OperationNodeKey, RoutingOperation> nodes,
+            Dictionary<string, List<OperationNodeKey>> nodesByOperationCode,
+            Dictionary<OperationNodeKey, List<OperationNodeKey>> adjacency,
+            Dictionary<OperationNodeKey, int> inDegree)
+        {
+            Nodes = nodes;
+            NodesByOperationCode = nodesByOperationCode;
+            Adjacency = adjacency;
+            InDegree = inDegree;
+        }
+
+        internal Dictionary<OperationNodeKey, RoutingOperation> Nodes { get; }
+
+        internal Dictionary<string, List<OperationNodeKey>> NodesByOperationCode { get; }
+
+        internal Dictionary<OperationNodeKey, List<OperationNodeKey>> Adjacency { get; }
+
+        internal Dictionary<OperationNodeKey, int> InDegree { get; }
+    }
+
+    /// <summary>
+    /// **起点工序 → 该工序所在 Stage** 的反查索引（2026-12-11 性能修复）。
+    ///
+    /// <para><b>为什么需要</b>：<see cref="ResolveStartStageSeq"/> 原实现每次调用都扫
+    /// <c>request.RoutingOperations</c> 全表。真实域 151,720 需求、一轮走两遍
+    /// （`BuildReachableStages` + `BuildRoutelessLeadSteps`）⇒ P1 的 11 分钟全在这里。
+    /// 建一次 (物料, 工序码) → StageCode[] 索引后，逐需求降为一次字典查找。</para>
+    ///
+    /// <para><b>口径逐字保持</b>：同一 (物料, 工序码) 的 StageCode 去重后按 <c>Ordinal</c> 升序；
+    /// 调用方仍取「过滤 StartStageCode 后的第一个」，与原 `OrderBy(...).ToList()[0]` 等价。</para>
+    /// </summary>
+    private static Dictionary<(int MaterialId, string OperationCode), string[]> BuildStartStageLookup(
+        DomainSolveRequest request)
+    {
+        var lookup = new Dictionary<(int MaterialId, string OperationCode), string[]>();
+        foreach (var group in request.RoutingOperations
+                     .Where(op => !string.IsNullOrWhiteSpace(op.StageCode))
+                     .GroupBy(op => (op.MaterialId, OperationCode: op.OperationCode ?? string.Empty)))
+        {
+            lookup[group.Key] = group
+                .Select(op => op.StageCode!)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(c => c, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        return lookup;
+    }
+
+    private static void BuildRoutelessLeadSteps(
+        DomainSolveRequest request,
+        ConstraintContext context,
+        IReadOnlyDictionary<(int MaterialId, string OperationCode), string[]> startStageLookup,
+        IReadOnlyDictionary<int, List<RoutingOperation>> routingOpsByMaterial)
     {
         // 2026-11-25（A31③）：原判据只看物料级兼容载体；新 DTO 下多链物料会**从该载体里消失**
         //   （2号位 撤隔离后），若仍以它为空提前返回，会让这些需求**丢失无 Routing 阶段的提前期**。
@@ -927,6 +1093,14 @@ internal class PhaseOneConstraintBuilder
             leadTimeByKey[(fact.MaterialId, fact.StageCode)] = fact;
         }
 
+        // 2026-12-11：两段累计计时（纯观测）。P1 里本步已是最大头，先分清是「链解析」还是
+        //   「无 Routing 判定」再动刀——避免又凭猜测优化。
+        double chainTicks = 0;
+        double routelessTicks = 0;
+
+        // 2026-12-11：路径判定/有 Routing Stage 集合按 (物料, Route, Path) 缓存，避免逐需求重算。
+        var scopeCache = new StageTimingNodeBuilder.RoutelessStageScopeCache(request, routingOpsByMaterial);
+
         foreach (var demand in request.LogicalProductionDemands)
         {
             if (string.IsNullOrEmpty(demand.LogicalDemandKey))
@@ -935,7 +1109,9 @@ internal class PhaseOneConstraintBuilder
             }
 
             // 权威链（已按起点裁剪）：顺序就是工艺顺序，跨 Stage 段的「中间」由它定义。
-            var chainStages = ResolveChainStagesInScope(request, demand, chainIndex);
+            var tChain = System.Diagnostics.Stopwatch.GetTimestamp();
+            var chainStages = ResolveChainStagesInScope(request, demand, chainIndex, startStageLookup);
+            chainTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tChain;
             if (chainStages.Count == 0)
             {
                 continue;
@@ -943,12 +1119,16 @@ internal class PhaseOneConstraintBuilder
 
             // ⚠ 路径口径用**需求自述**的 RouteCode/PathId：Phase1 还没选路（Phase2 才选），
             //   与 `ResolveRoutelessStages` 的「未确定 ⇒ 全部 Route 并集（候选口径）」一致。
+            var tRouteless = System.Diagnostics.Stopwatch.GetTimestamp();
             var routeless = StageTimingNodeBuilder.ResolveRoutelessStages(
                 demand.MaterialId,
                 context.EffectiveStages,
                 request,
                 demand.RouteCode,
-                demand.PathId);
+                demand.PathId,
+                routingOpsByMaterial: routingOpsByMaterial,
+                scopeCache: scopeCache);
+            routelessTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tRouteless;
 
             if (routeless.Stages.Count == 0)
             {
@@ -1007,6 +1187,14 @@ internal class PhaseOneConstraintBuilder
                 context.RoutelessLeadStepsByDemand[demand.LogicalDemandKey] = steps;
             }
         }
+
+        var freq = (double)System.Diagnostics.Stopwatch.Frequency;
+        var chainMs = chainTicks * 1000.0 / freq;
+        var routelessMs = routelessTicks * 1000.0 / freq;
+        AddBreakdown("Routeless_ChainResolve", chainMs);
+        AddBreakdown("Routeless_ResolveStages", routelessMs);
+        SolveProgressReporter.Report("P1", "RoutelessSplit", 0, 0,
+            $"chain={chainMs:F0}ms routeless={routelessMs:F0}ms");
     }
 
     /// <summary>
@@ -1022,7 +1210,8 @@ internal class PhaseOneConstraintBuilder
     private static List<string> ResolveChainStagesInScope(
         DomainSolveRequest request,
         LogicalProductionDemand demand,
-        DemandChainResolver.Index chainIndex)
+        DemandChainResolver.Index chainIndex,
+        IReadOnlyDictionary<(int MaterialId, string OperationCode), string[]> startStageLookup)
     {
         // 2026-11-25（A31③）：逐需求取链（绑定优先、无绑定行才回落物料级兼容载体）。
         if (!DemandChainResolver.TryResolve(chainIndex, demand, out var steps, out _) || steps.Count == 0)
@@ -1030,7 +1219,7 @@ internal class PhaseOneConstraintBuilder
             return new List<string>();
         }
 
-        var startSeq = ResolveStartStageSeq(request, demand, steps);
+        var startSeq = ResolveStartStageSeq(request, demand, steps, startStageLookup);
 
         var stages = new List<string>();
         foreach (var step in steps)
@@ -1059,7 +1248,8 @@ internal class PhaseOneConstraintBuilder
     private static int? ResolveStartStageSeq(
         DomainSolveRequest request,
         LogicalProductionDemand demand,
-        IReadOnlyList<StageSequenceStep> chainSteps)
+        IReadOnlyList<StageSequenceStep> chainSteps,
+        IReadOnlyDictionary<(int MaterialId, string OperationCode), string[]> startStageLookup)
     {
         var hasStartOperation = !string.IsNullOrWhiteSpace(demand.StartOperationCode);
         var hasStartStage = !string.IsNullOrWhiteSpace(demand.StartStageCode);
@@ -1073,23 +1263,22 @@ internal class PhaseOneConstraintBuilder
 
         if (hasStartOperation)
         {
-            var candidates = request.RoutingOperations
-                .Where(op => op.MaterialId == demand.MaterialId
-                          && string.Equals(op.OperationCode, demand.StartOperationCode, StringComparison.Ordinal)
-                          && !string.IsNullOrWhiteSpace(op.StageCode))
-                .Select(op => op.StageCode!)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(c => c, StringComparer.Ordinal)
-                .ToList();
+            // 2026-12-11：原为逐需求扫 `request.RoutingOperations` 全表；改为查一次性索引
+            //   （索引里已是「去重 + Ordinal 升序」，下列取第一个与旧 `OrderBy(...)[0]` 等价）。
+            var candidates = startStageLookup.TryGetValue(
+                (demand.MaterialId, demand.StartOperationCode!),
+                out var stagesOfOperation)
+                ? stagesOfOperation
+                : Array.Empty<string>();
 
             if (hasStartStage)
             {
                 candidates = candidates
                     .Where(c => string.Equals(c, demand.StartStageCode, StringComparison.Ordinal))
-                    .ToList();
+                    .ToArray();
             }
 
-            boundaryStage = candidates.Count > 0 ? candidates[0] : null;
+            boundaryStage = candidates.Length > 0 ? candidates[0] : null;
         }
         else
         {
@@ -1127,6 +1316,14 @@ internal class PhaseOneConstraintBuilder
         // 按 MaterialId 分组
         var operationsByMaterial = routingOperations
             .GroupBy(op => op.MaterialId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        // 依赖行同样按物料预先分组（2026-12-11 性能修复）：
+        //   原实现在**每个物料**的路径循环里扫 `routingDependencies` 全表
+        //   （`.Where(dep => dep.MaterialId == materialId ...)`）⇒ 物料数 × 全表。
+        //   顺序保持：分组内保留原相对顺序，过滤条件不变。
+        var dependenciesByMaterial = routingDependencies
+            .GroupBy(dep => dep.MaterialId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
         foreach (var (materialId, operations) in operationsByMaterial)
@@ -1190,11 +1387,12 @@ internal class PhaseOneConstraintBuilder
                 // ⚠ 契约 RoutingDependency **无 StageCode 字段**（只有 From/ToOperationCode + 单值
                 //   ProductionDepartmentId）⇒ 边的 Stage 归属必须从本图节点反查消解。消解不唯一时
                 //   计数并丢弃该边，**不猜**（0号位 §5.3「禁止半升级」+ 不静默原则）。
-                var dependencies = routingDependencies
-                    .Where(dep => dep.MaterialId == materialId
-                                  && dep.RouteCode == pathKey.RouteCode
-                                  && dep.PathId == pathKey.PathId)
-                    .ToList();
+                var dependencies = dependenciesByMaterial.TryGetValue(materialId, out var depsOfMaterial)
+                    ? depsOfMaterial
+                        .Where(dep => dep.RouteCode == pathKey.RouteCode
+                                      && dep.PathId == pathKey.PathId)
+                        .ToList()
+                    : new List<RoutingDependency>();
 
                 // 工序码 → 候选节点键索引（消解依赖端点用；同码跨 Stage 时 >1 个候选）
                 var nodesByOperationCode = new Dictionary<string, List<OperationNodeKey>>();
@@ -1922,6 +2120,21 @@ internal class ConstraintContext
     /// </list>
     /// </summary>
     public HashSet<int> DefinedResourceIds { get; set; } = new();
+
+    /// <summary>
+    /// **共享供给时间线的需求索引**（2026-12-11，0号位 v1.5 A2-②）。
+    /// <para>P2 试批内逐边调 `BuildTimelineForDemand`，原实现每次全表扫
+    /// `LogicalProductionDemands`（15 万）+ `AllocationLineage`（91 万）⇒ 5,000 档实测 148 秒。
+    /// `request` 在一次求解内不变 ⇒ 建一次、全程复用；语义与原 `FirstOrDefault` 逐字一致
+    /// （同键重复取**首条**，`TryAdd` 保证）。</para>
+    /// </summary>
+    internal Dictionary<string, LogicalProductionDemand>? SupplyDemandByKey { get; set; }
+
+    /// <summary>
+    /// **共享供给时间线的血缘索引**（2026-12-11，同上）：按 `AllocationLineage.DemandKey` 分组，
+    /// 组内**保持原顺序**（同 `AllocationSequence` 多行加 `#序号` 的编号依赖顺序）。
+    /// </summary>
+    internal Dictionary<string, List<AllocationLineage>>? SupplyLineageByDemandKey { get; set; }
 
     /// <summary>
     /// **本次载荷是否真的下发了 `Resources` 字段**（2026-11-26，0号位 v1.13 复核）。

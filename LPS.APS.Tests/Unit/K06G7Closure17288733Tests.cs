@@ -19,14 +19,14 @@ namespace LPS.APS.Tests.Unit;
 /// <para>两个基线对照，同一输入文件、只改
 /// `PiStageQuantityBaselines[0].AlreadyCommittedQty`（即 2号位 口径里的「67/0」与「67/67」）：</para>
 /// <list type="bullet">
-///   <item><b>67/0（F5-Q v2.0 更正后，正确基线）</b>：Stage 自由 67 − 已占 0 ⇒ 自由 67
-///     ⇒ C 自由片 67 可新成批（逐工序）；A/B 续作照排。</item>
+///   <item><b>67/0（2号位 交付版，2026-12-10 已撤回）</b>：Stage 自由 67 − 已占 0 ⇒ 自由 67 ⇒ C 自由片照排。仅供对照。</item>
 ///   <item><b>67/67（r14902 撤回标签法后的旧 clamp，仅作对照）</b>：自由 67 − 已占 67 ⇒ 自由 0
 ///     ⇒ C 自由片 67 被 PI 合法量门禁拦，未排原因 `PI_LEGAL_QTY_OVER_LIMIT`。</item>
 /// </list>
 ///
-/// <para>门禁公式 = `min(配置 Max, PI Original, PI Remaining,
-/// StageFreeEligibleQty − AlreadyCommittedQty − 本轮增量)`；断言口径以实际 P1–P5 为准。</para>
+/// <para>⚠ **0号位 v2.32 + 2号位 2026-12-10**：67 的归属尚未成立（2号位 已**撤回 67/0**，仅确认 PiPositions=UNLOCATED 1000、无 FREE 片、基线 0 行），本组**只证明门禁对输入差异有响应**，
+/// 不得作为真实输入验收，也不得称 67/0 为「正确业务基线」；待 2/5 整改后按真实新切面重出。
+/// <para>⚠ 门禁公式中的「配置 Max」须核对实现：**经济 Max 不得当硬上限**（另项待核）。</para>
 ///
 /// <para>入口：设 `APS_G7_CLOSURE_JSON` 指向该 JSON；未设则跳过（Unit 全量不受影响）。</para>
 /// </summary>
@@ -49,14 +49,10 @@ public sealed class K06G7Closure17288733Tests
     // ─────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task 闭包17288733_基线67_0_AB续作与C自由片全排()
+    public async Task 闭包17288733_67_0与67_67_门禁对照_非真实验收()
     {
-        var path = Environment.GetEnvironmentVariable(EnvPath);
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            _output.WriteLine($"未设置 {EnvPath}，跳过。");
-            return;
-        }
+        var path = Guard();
+        if (path is null) return;
 
         var request = Load(path);
         var baseline = Assert.Single(request.PiStageQuantityBaselines);
@@ -65,7 +61,7 @@ public sealed class K06G7Closure17288733Tests
 
         var result = await Run(request);
 
-        // A/B 续作照排（真实工单续作，不占新 PI 自由量）。
+        // 同 WO 续作切片（S1/S2）照排（真实工单续作，不占新 PI 自由量）。
         Assert.NotEmpty(result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S1"));
         Assert.NotEmpty(result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S2"));
 
@@ -86,14 +82,10 @@ public sealed class K06G7Closure17288733Tests
     // ─────────────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task 闭包17288733_旧基线67_67_C自由片被PI门禁拦_对照()
+    public async Task 闭包17288733_67_67_冻结态_门禁对照_非真实验收()
     {
-        var path = Environment.GetEnvironmentVariable(EnvPath);
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            _output.WriteLine($"未设置 {EnvPath}，跳过。");
-            return;
-        }
+        var path = Guard();
+        if (path is null) return;
 
         var request = LoadWithCommitted(path, 67m);
         var baseline = Assert.Single(request.PiStageQuantityBaselines);
@@ -115,6 +107,36 @@ public sealed class K06G7Closure17288733Tests
     }
 
     // ─────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 0号位 v2.32：验收专跑**不得空跑 PASS**。未设环境变量 ⇒ 明确 Skip（非 PASS）；
+    /// 设了但文件不存在/哈希不符 ⇒ 直接失败并报出实际值。
+    /// </summary>
+    private string? Guard()
+    {
+        var path = Environment.GetEnvironmentVariable(EnvPath);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            // 0号位 v2.32：验收专跑不得空跑 PASS —— 设 APS_G7_ACCEPTANCE=1 即强制要求输入。
+            if (Environment.GetEnvironmentVariable("APS_G7_ACCEPTANCE") == "1")
+            {
+                Assert.Fail($"验收专跑已开启，但未提供 {EnvPath}");
+            }
+
+            _output.WriteLine($"未设置 {EnvPath}（普通回归跳过；验收专跑请设 APS_G7_ACCEPTANCE=1）");
+            return null!;
+        }
+
+        Assert.True(File.Exists(path), $"{EnvPath} 已设置但文件不存在：{path}");
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path!)))
+            .ToLowerInvariant();
+        var bytes = new FileInfo(path!).Length;
+        _output.WriteLine($"[G7] 输入 {Path.GetFileName(path)}  {bytes} B  sha256={hash}");
+
+        // 2号位 公布的 67/0 版本；不一致时明确报出（对照测试会改一个字段，故仅在此校验原文件）。
+        Assert.Equal("5d74775c5e8a5e6e58bb58bbc58dd19ebc1f77d4aef2f7333da453dfc5a9929d", hash);
+        return path!;
+    }
 
     private static DomainSolveRequest Load(string path)
     {

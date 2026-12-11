@@ -100,8 +100,17 @@ public class TaskListItemDto
     /// 消费环留痕缺口=Q-d，禁由空值反推任何一侧）。R3′（11-18 4号位件·我方 N2 函"两属性"实只落一个，
     /// SQL 有列 DTO 无属性 ⇒ Dapper 静默丢列、键恒不出现——第四次函码不一致，认账补）。</summary>
     public string? MesDispatchStatus { get; init; }
-    /// <summary>换型来源标签（D05-19：59%=SETUP_RULE_MISSING_ZERO_FALLBACK，展示须带此底）。</summary>
+    /// <summary>换型来源标签（D05-19：59%=SETUP_RULE_MISSING_ZERO_FALLBACK，展示须带此底）。
+    /// 数值列（换型小时）无持久列——落库请求函 2026-12-11 已致 1/2 号位（SetupHours 建议名/小时制/NULL≠0 三态语义），
+    /// 列一到本 DTO 同批补 `SetupHours` 键（键名纪律同 4号位 R2 要求：变更必先知会）。</summary>
     public string? SetupSource { get; init; }
+
+    /// <summary>12-11 P05-R1（4号位件）：MES 衔接分类位——**Q-a 未裁前的最短落键**（沿用 P11 同名键
+    /// <c>mesRequirementCategory</c>，11-23 认领四枚举）。当前只落两值：<c>INELIGIBLE</c>
+    /// （=无正式 PI 执行身份且无 MES 工单——UNLOCATED 订单行天然被涵盖）／<c>UNKNOWN</c>
+    /// （其余全部——REQUIRED/NOT_REQUIRED 两腿等 Q-a 权威，禁半权威值）。支持按其筛选（同名参数，四枚举值域）。
+    /// 悬停建议文案：UNKNOWN=分类权威未裁，非页面缺陷。</summary>
+    public string? MesRequirementCategory { get; init; }
 }
 
 /// <summary>

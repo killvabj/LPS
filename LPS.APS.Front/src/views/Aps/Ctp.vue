@@ -89,13 +89,41 @@
  *     评估落在用户正在看的那个域里（既过得了范围校验，也与用户看的版本同域）。
  *     拿不到版本域（纯新单 / 池未加载）⇒ 不带该字段 ⇒ 交回后端 resolve（行为与改前一致）。
  *   - 另：403 在页内翻成大白话（「当前账号没有这个排程域的处理权限…」），不再甩内部域键给用户。
+ *
+ * 2026-12-10：按《P09插单评估页显示内容与字段清单_依据收口核对稿v0.2_20261210.md》
+ *   （底稿＝v0.2 收口核对稿 §4.9）**收敛本页显示**：
+ *   - 【改】表单「业务用途」下拉 ⇒「**评估模式**」，选项＝**正常承诺 / 急单影响**（§七 第 6 项：
+ *     二选一模式，**页面不许出现 RunType/Purpose 技术选择器**）；模式解释只留稿 §4.9.4 两条原文。
+ *   - 【撤】「复制结论」按钮（用户 12-10 决定撤除）。
+ *   - 【撤】「超出阈值」警示条与受影响订单卡头的阈值数字（用户 12-10 决定撤除）。
+ *   - 【补】受影响订单表：变化天数改**带符号天数**；新增「**提前**」「**加重延期**」两列
+ *     （§九 主级 5/6 项）——「加重延期」缺正式客户交期 ⇒ 显「**未提供**」，不臆断。
+ *   - 【补】结果区新增「**供给依据与口径**」卡：规划采购占位是否仅估算（true/false 两态）
+ *     ＋ 口径四件套（DomainKey / 计划版本 / 排产运行 / 数据截止时间，缺者显未提供）。
+ *   - 【补】结果区新增「**计划变化明细**」卡：Task 资源/时间变化、真实候选甘特（§九 次级 11/12 项）
+ *     —— 后端读面未提供 ⇒ 显「未提供」并写明原因。
+ *   - 【改】跨域卡：撤除「阶段 B 跨域」内部阶段名与「V1 仅汇总展示，不展开递归」技术措辞
+ *     （§十二 第 7 项：页面不得出现内部码/内部阶段名）；**补数量—时间切片**（后端 DTO 已有该字段）。
+ *
+ * 2026-12-10 二次复核（同一份《P09插单评估页显示内容与字段清单》再逐条对页）：
+ *   - 【撤】结果工具条的「**评估时刻**」：稿 §四/§九/§9.4 **均无此项**，且与「供给依据与口径」
+ *     卡的「数据截止时间」构成**两个并行时间源**（一个是客户端时刻、一个是真实 Cutoff）⇒ 撤除，
+ *     口径时间只由「数据截止时间」承载。
+ *   - 【补】「**历史回看（只读）**」标识：稿 §9.4 第 3 条【已有冻结】要求「**历史只读，不能把历史
+ *     计划当现场当前执行**」；原先载入会话历史后，结果区与新评估长得完全一样 ⇒ 现显式标出。
+ *   - 【补】受影响根订单表**缺值一律显「未提供」**（新完成列 / 提前列），不再用 '-' 占位
+ *     （稿 §十二 第 5 条：NULL 是未知，不能转 0、不能留空）。
+ *   - 【改】需求保护冲突列改「是 / 否」，与「新增延期」「加重延期」同口径（稿 §九 主级第 7 项
+ *     「触及与否」）。
+ *   - 【改】受影响根订单卡头单数改用**后端 `impactedOrderCount`**（服务端总数），与判定卡一致
+ *     （稿 §十二 第 6 条：不得拿已加载条数冒充总数）。
  */
 
 import { computed, onMounted, reactive, ref } from 'vue'
 import dayjs from 'dayjs'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
-import { useCtpStore } from '@/store/modules/aps/ctp'
+import { useCtpStore, type CtpHistoryEntry } from '@/store/modules/aps/ctp'
 import { useDomainStore } from '@/store/modules/aps/domain'
 import { useApsAuthStore } from '@/store/modules/aps/auth'
 import { domainApi } from '@/api/aps-v1/domain'
@@ -137,17 +165,8 @@ import {
 } from 'element-plus'
 
 const ctpStore = useCtpStore()
-const {
-  result,
-  history,
-  loading,
-  error,
-  errorCode,
-  errorTraceId,
-  evaluatedAt,
-  hasResult,
-  isOverThreshold
-} = storeToRefs(ctpStore)
+const { result, history, loading, error, errorCode, errorTraceId, hasResult } =
+  storeToRefs(ctpStore)
 
 const domainStore = useDomainStore()
 function humanLabel(domainKey: string | undefined | null): string {
@@ -156,6 +175,16 @@ function humanLabel(domainKey: string | undefined | null): string {
 
 /** 模板内拿到的就一定是 NonNull 的（与 hasResult 配套使用） */
 const resultNN = computed(() => result.value!)
+
+/**
+ * 当前结果区展示的是否为「**历史回看**」
+ *
+ * 稿 §9.4 第 3 条【已有冻结】：「**历史只读，不能把历史计划当现场当前执行**」。
+ * ⚠️ 载入会话历史后，结果区与「刚跑出来的评估」长得一模一样 ⇒ 用户会把上一轮结论当成
+ *   当前结论。⇒ 回看时必须显式标「历史回看（只读）」并给出那一轮的时间。
+ *   （真正按 Run 回看真实结果的读面仍缺，见 P09 回执 R5。）
+ */
+const viewingHistory = ref<CtpHistoryEntry | null>(null)
 
 /** 下拉数据源加载失败提示（不伪造选项，如实告诉用户） */
 const optionLoadError = ref<string | null>(null)
@@ -419,6 +448,7 @@ function onStepClick(step: StepKey): void {
 
 /** 放弃本次评估（稿 §4.9.3「结束/放弃本次评估（ACTIVE 不变）」） */
 function onAbandonEval(): void {
+  viewingHistory.value = null
   ctpStore.reset()
   insertedCandidate.value = null
   ElMessage.info('本次试算已放弃，当前生效计划没有任何改变')
@@ -500,12 +530,16 @@ function impactChangeDays(row: {
     .startOf('day')
     .diff(dayjs(row.originalCompletion).startOf('day'), 'day')
 }
-/** 变化天数文案（模板用；避免在模板里写 TS 断言，eslint-plugin-vue 模板解析不支持） */
+/** 变化天数文案（模板用；避免在模板里写 TS 断言，eslint-plugin-vue 模板解析不支持）
+ *  2026-12-10：改**带符号天数**（+3 / -2 / 0）——正=推迟、负=提前。
+ *  ⚠️ 方向词已独立成「提前」列（稿 §4.9.5 主级第 6 项：**提前与新增/加重延时分列**），
+ *    这一列只给**差值本身**，不再混着说方向。
+ */
 function impactChangeText(row: { originalCompletion?: string; newCompletion?: string }): string {
   const d = impactChangeDays(row)
-  if (d === null) return '—'
-  if (d === 0) return '不变'
-  return d > 0 ? `推迟 ${d} 天` : `提前 ${-d} 天`
+  if (d === null) return '未提供'
+  if (d === 0) return '0 天'
+  return d > 0 ? `+${d} 天` : `-${-d} 天`
 }
 /** 变化天数标签色：推迟=警告、提前=成功、无变化/未知=info（模板用它判断是否用中性文字） */
 function impactChangeType(row: {
@@ -516,6 +550,50 @@ function impactChangeType(row: {
   if (d === null || d === 0) return 'info'
   return d > 0 ? 'warning' : 'success'
 }
+/**
+ * 提前天数（稿 §4.9.5 主级第 6 项：**与「新增延期」「加重延期」分列**，不混成一个数）
+ *
+ * 只有**后端两个日期的差**为负（完成时间提前）才有值。
+ * ⚠️ 2026-12-10 二次复核：**未知 ≠ 不提前**（稿 §十二 第 5 条：NULL 是未知，不能转成假值）
+ *   —— 缺新完成时间 ⇒ 显「未提供」；确实没提前才显「—」。
+ */
+function impactAdvanceText(row: { originalCompletion?: string; newCompletion?: string }): string {
+  const d = impactChangeDays(row)
+  if (d === null) return '未提供'
+  if (d >= 0) return '—'
+  return `${-d} 天`
+}
+
+/**
+ * 日期格式化：缺值 / 非法值一律显「未提供」（稿 §十二 第 5 条）
+ *
+ * ⚠️ 不用 '-'、不用空串、不用 0 顶替 —— NULL 是**未知**，不是「没有」。
+ */
+function fmtDate(v?: string | null): string {
+  if (!v) return '未提供'
+  const d = dayjs(v)
+  return d.isValid() ? d.format('MM-DD') : '未提供'
+}
+/**
+ * 加重延期（稿 §4.9.5 主级第 5 项：原已延期又被推后）
+ *
+ * ⚠️ **判「加重」必须有正式客户交期**（原完成时间已晚于客户交期，且新完成时间更晚）。
+ *   后端 `CtpImpactedOrderDto` **没有 `dueDate`**（读面未提供，已出函 5号位，回执 R3）
+ *   ⇒ 页面显「**未提供**」，**不拿「原完成 vs 客户请求交期」互相顶替**（§2.3：NULL 是未知，不能转 0）。
+ */
+function impactAggravatedText(row: {
+  dueDate?: string
+  originalCompletion?: string
+  newCompletion?: string
+}): string {
+  if (!row.dueDate) return '未提供'
+  const pushed = impactChangeDays(row)
+  if (pushed === null || pushed <= 0) return '否'
+  const wasDelayed = dayjs(row.originalCompletion)
+    .startOf('day')
+    .isAfter(dayjs(row.dueDate).startOf('day'))
+  return wasDelayed ? '是' : '否'
+}
 
 /** P0-04：purpose-aware 文案（标题/说明/历史过滤）
  *  - CTP 给客户承诺
@@ -523,7 +601,7 @@ function impactChangeType(row: {
  */
 const PURPOSE_TITLE: Record<'CTP' | 'INSERT_IMPACT_ANALYSIS', string> = {
   CTP: '插单评估',
-  INSERT_IMPACT_ANALYSIS: '插单影响分析'
+  INSERT_IMPACT_ANALYSIS: '急单影响评估'
 }
 const PURPOSE_SUB: Record<'CTP' | 'INSERT_IMPACT_ANALYSIS', string> = {
   CTP: '填物料、数量、工厂和客户交期，判断这单能不能按期做完',
@@ -533,10 +611,16 @@ const PURPOSE_HISTORY_TAG: Record<'CTP' | 'INSERT_IMPACT_ANALYSIS', 'primary' | 
   CTP: 'primary',
   INSERT_IMPACT_ANALYSIS: 'info'
 }
-/** 历史/标签页展示用途用（避免前端暴露 raw enum "CTP" / "INSERT_IMPACT_ANALYSIS"） */
+/**
+ * 模式名（2026-12-10 改：原「可靠交期判断 / 插单影响分析」不是稿里的模式名）
+ *
+ * v0.2 §4.9.2/§4.9.3 的第 2 步是选**模式**，两个模式＝**正常承诺（场景1）/ 急单影响（场景2）**；
+ * 「插单影响分析」是场景 2 的业务名，**不是模式名**，两处混用会让用户以为有第三种选择。
+ * ⚠️ raw enum（`CTP` / `INSERT_IMPACT_ANALYSIS`）只进接口载荷，**不上屏**（§十二 第 7 项）。
+ */
 const PURPOSE_LABEL: Record<'CTP' | 'INSERT_IMPACT_ANALYSIS', string> = {
-  CTP: '可靠交期判断',
-  INSERT_IMPACT_ANALYSIS: '插单影响分析'
+  CTP: '正常承诺',
+  INSERT_IMPACT_ANALYSIS: '急单影响'
 }
 /** 需求保护冲突标签中文化（未知名词回退显示原值，避免漏翻译错位） */
 const CONFLICT_TYPE_LABEL: Record<string, string> = {
@@ -579,40 +663,39 @@ const friendlyError = computed(() => {
   return raw
 })
 
-/* ===== 结论复制（工厂用户要把结论直接发给客户/销售）===== */
-const verdictText = computed(() => {
+/* ===== 结果区口径标注（稿 §4.9.5 / §2.1 第 2 条）=====
+ * 页面任何结果显示都要能追到口径：`DomainKey ＋ PlanVersionId ＋ RunId ＋ DataCutoffTime`。
+ * ⚠️ 后端结果 DTO 当前**四项全无**（2026-12-10 出函 5号位，回执 R2）
+ *   ⇒ 缺者显「未提供」，**不由前端自造**（§2.3：NULL 是未知，不能转 0）。
+ */
+const resultCaliber = computed(() => {
   const r = result.value
-  if (!r) return ''
-  const factoryName =
-    FACTORY_OPTIONS.value.find((f) => f.code === form.factoryCode)?.name ?? form.factoryCode
-  const materialName = selectedMaterial.value?.name
+  const domainKey = r?.domainKey ?? evaluatedDomainKey.value ?? pickedDomainKey.value
   return [
-    `插单评估结论（${PURPOSE_LABEL[form.purpose]}）`,
-    `物料：${materialName ? `${materialName}（${form.materialCode}）` : form.materialCode} × ${form.quantity}`,
-    `工厂：${factoryName}`,
-    `客户请求交期：${form.requestedDueDate}`,
-    `判定：${r.meetsRequestedDueDate ? '可按期完成' : '无法按期完成'}`,
-    `最早完成日期：${dayjs(r.earliestCompletion).format('YYYY-MM-DD')}${
-      r.meetsRequestedDueDate ? '' : `（延期 ${delayDays.value} 天）`
-    }`,
-    `主要瓶颈：${r.mainBottleneck}`,
-    `受影响订单：${r.impactedOrderCount} 个`
-  ].join('\n')
+    { label: '排程域', value: domainKey ? humanLabel(domainKey) : '未提供' },
+    { label: '计划版本', value: r?.planVersionId ? `#${r.planVersionId}` : '未提供' },
+    { label: '排产运行', value: r?.runId ? `#${r.runId}` : '未提供' },
+    {
+      label: '数据截止时间',
+      value: r?.dataCutoffTime ? dayjs(r.dataCutoffTime).format('YYYY-MM-DD HH:mm') : '未提供'
+    }
+  ]
 })
 
-async function copyVerdict(): Promise<void> {
-  const text = verdictText.value
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success('结论已复制，可直接发给客户')
-  } catch {
-    ElMessage.warning('复制失败，请手动选中结论文字复制')
-  }
-}
+/**
+ * 规划采购占位是否仅估算（稿 §4.9.5 主级第 8 项）
+ *
+ * ⚠️ 必须**两态都显**（不能只在 true 时挂个徽章）：规划采购 `ESTIMATED`/`NOT_COMMITTED`
+ *   **不是 PO、不是确定承诺**（§2.3 第 2 条）。
+ */
+const estimatedSupplyText = computed(() =>
+  result.value?.dependsOnEstimatedSupply ? '仅估算（非承诺）' : '不依赖估算占位'
+)
 
 /* ===== 操作 ===== */
 async function onSubmit(): Promise<void> {
+  // 新一轮评估 ⇒ 结果区不再是「历史回看」
+  viewingHistory.value = null
   // 兜底：必填校验防止 422（撤下拉后用户不再被「请选择事业部」卡住，会直接点评估）
   if (!form.materialCode || !form.factoryCode || !form.requestedDueDate) {
     ElMessage.warning('请填写物料、工厂、客户请求交期后再评估')
@@ -634,6 +717,7 @@ async function onSubmit(): Promise<void> {
   })
 }
 function onReset(): void {
+  viewingHistory.value = null
   Object.assign(form, {
     orderCanonicalId: '',
     materialCode: '',
@@ -651,6 +735,8 @@ function onReset(): void {
 function onLoadHistory(entryId: number): void {
   const entry = history.value.find((h) => h.id === entryId)
   if (!entry) return
+  // 标成「历史回看（只读）」：稿 §9.4 第 3 条 —— 历史只读，不能把历史计划当现场当前执行
+  viewingHistory.value = entry
   ctpStore.loadFromHistory(entry)
   // 2026-11-26：历史条目里的 domainKey 是**那一轮**的评估上下文，不回灌到表单
   //   （表单没有域键字段；再次评估时用的域键来自当前选单池上下文 pickedDomainKey）。
@@ -816,10 +902,12 @@ function onLoadHistory(entryId: number): void {
           />
         </div>
         <div ref="modeAnchor" class="input-field">
-          <span class="field-label">业务用途</span>
+          <span class="field-label">评估模式</span>
+          <!-- 2026-12-10：稿 §4.9.2/§4.9.3 第 2 步是选**模式**（正常承诺 / 急单影响），
+               页面**不许出现 RunType/Purpose 技术选择器** ⇒ 标签与选项全是中文业务名。 -->
           <ElSelect v-model="form.purpose" class="field-input">
-            <ElOption label="可靠交期判断" value="CTP" />
-            <ElOption label="插单影响分析" value="INSERT_IMPACT_ANALYSIS" />
+            <ElOption label="正常承诺" value="CTP" />
+            <ElOption label="急单影响" value="INSERT_IMPACT_ANALYSIS" />
           </ElSelect>
         </div>
         <div class="input-actions">
@@ -838,15 +926,12 @@ function onLoadHistory(entryId: number): void {
         </div>
       </div>
 
-      <!-- 业务解释（v0.2 §4.9.4：模式口径随当前用途变） -->
+      <!-- 业务解释（v0.2 §4.9.4：**措辞按稿落**，禁止前端自造简化说法）
+           2026-12-10：原标题「正常交期承诺评估（按正常优先）」「急单插入影响分析（按急单优先）」
+             是前端自造的简化说法 ⇒ 撤除；标题只留**模式名**，正文两行＝稿原文
+             （PRIORITY_MODE_EXPLAIN / TRIGGER_BUSINESS_EXPLAIN 已是 §4.9.4 原文）。 -->
       <ElAlert type="info" :closable="false" show-icon class="mode-explain">
-        <template #title>
-          {{
-            form.purpose === 'CTP'
-              ? '当前模式：正常交期承诺评估（按正常优先）'
-              : '当前模式：急单插入影响分析（按急单优先）'
-          }}
-        </template>
+        <template #title>{{ PURPOSE_LABEL[form.purpose] }}模式</template>
         <div class="explain-line">{{ PRIORITY_MODE_EXPLAIN[currentMode] }}</div>
         <div class="explain-line">{{ TRIGGER_BUSINESS_EXPLAIN[purposeTrigger] }}</div>
       </ElAlert>
@@ -868,15 +953,28 @@ function onLoadHistory(entryId: number): void {
 
     <!-- ===== 结果区 ===== -->
     <div v-if="hasResult" ref="resultAnchor" class="result-area">
-      <!-- 结果工具条：把结论复制走（工厂用户要直接发给客户/销售） -->
+      <!-- 历史回看（只读）标识（2026-12-10 二次复核补；稿 §9.4 第 3 条【已有冻结】：
+           「历史只读，不能把历史计划当现场当前执行」）—— 载入会话历史后，结果区与新评估
+           长得一模一样，不标出来用户会把上一轮结论当成当前结论。 -->
+      <ElAlert
+        v-if="viewingHistory"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="history-readonly-alert"
+      >
+        <template #title>历史回看（只读）</template>
+        这是
+        {{ dayjs(viewingHistory.evaluatedAt).format('YYYY-MM-DD HH:mm') }}
+        那次评估的结果，仅供对照，不代表当前生效计划。
+      </ElAlert>
+
+      <!-- 结果工具条（2026-12-10：**「复制结论」按钮已撤除**，稿未要求；
+           二次复核**再撤「评估时刻」**—— 稿 §四/§九/§9.4 均无此项，
+           且它与「供给依据与口径」卡的「数据截止时间」构成两个并行时间源
+           ⇒ 口径时间只由「数据截止时间」承载。保留：放弃/切换分支（稿 §4.9.3）。） -->
       <div class="result-toolbar">
-        <span class="muted-tag">
-          评估时刻：{{ evaluatedAt ? dayjs(evaluatedAt).format('YYYY-MM-DD HH:mm') : '-' }}
-        </span>
         <div class="toolbar-btns">
-          <ElButton size="small" @click="copyVerdict">
-            <Icon icon="vi-ep:copy-document" /> 复制结论
-          </ElButton>
           <!-- 放弃 / 切换分支（v0.2 §4.9.3） -->
           <ElButton size="small" @click="onSwitchMode">
             <Icon icon="vi-ep:refresh" />
@@ -963,15 +1061,30 @@ function onLoadHistory(entryId: number): void {
         </template>
       </ElAlert>
 
-      <!-- 受影响订单数超阈值（U15） -->
-      <ElAlert v-if="isOverThreshold" type="warning" :closable="false" show-icon class="over-alert">
-        <template #title>
-          <ElTag effect="dark" size="small" type="warning">超出阈值</ElTag>
-          评估影响 <strong>{{ resultNN.impactedOrderCount }}</strong> 个订单，已超过阈值
-          <strong>{{ resultNN.maxImpactedOrdersThreshold }}</strong
-          >，仅给出警示，不表示截断。
+      <!-- 供给依据与口径（2026-12-10 新增）
+           · 「规划采购占位是否仅估算」＝稿 §4.9.5 主级第 8 项（**两态都显**，不能只在 true 时挂徽章）
+           · 口径四件套＝DomainKey ＋ PlanVersionId ＋ RunId ＋ DataCutoffTime（§2.1 第 2 条）
+             ⚠️ 后端结果 DTO 四项全无（回执 R2）⇒ 缺者显「未提供」，不由前端自造。 -->
+      <ElCard class="panel caliber-card">
+        <template #header>
+          <div class="panel-header">
+            <span>供给依据与口径</span>
+            <span class="muted-tag">结果可追溯到口径</span>
+          </div>
         </template>
-      </ElAlert>
+        <div class="spec-list">
+          <div class="spec-row">
+            <span class="spec-label">规划采购占位是否仅估算</span>
+            <span class="spec-val" :class="{ warn: resultNN.dependsOnEstimatedSupply }">
+              {{ estimatedSupplyText }}
+            </span>
+          </div>
+          <div v-for="c in resultCaliber" :key="c.label" class="spec-row">
+            <span class="spec-label">{{ c.label }}</span>
+            <span class="spec-val" :class="{ muted: c.value === '未提供' }">{{ c.value }}</span>
+          </div>
+        </div>
+      </ElCard>
 
       <!-- 主要瓶颈 + 原因 -->
       <div class="content-row">
@@ -1023,35 +1136,45 @@ function onLoadHistory(entryId: number): void {
           </div>
         </ElCard>
 
-        <!-- 受影响订单 -->
+        <!-- 受影响根订单（稿 §4.9.5 主级第 2 项：逐单对照 正式ACTIVE预计完成 vs WHATIF/Candidate预计完成） -->
         <ElCard class="panel">
           <template #header>
             <div class="panel-header">
-              <span> 受影响订单 </span>
-              <ElTag size="small" :type="isOverThreshold ? 'danger' : 'info'">
-                {{ resultNN.impactedOrders.length }} / {{ resultNN.maxImpactedOrdersThreshold }}
-              </ElTag>
+              <span> 受影响根订单 </span>
+              <!-- 2026-12-10：阈值数字已撤除（用户决定）；二次复核改用**后端总数**
+                   `impactedOrderCount`（服务端给的单数），不拿已加载行数冒充总数（稿 §十二 第 6 条）。 -->
+              <ElTag size="small" type="info">{{ resultNN.impactedOrderCount }} 单</ElTag>
             </div>
           </template>
           <div v-if="!resultNN.impactedOrders.length" class="panel-empty">
-            <ElEmpty description="无受影响订单" />
+            <ElEmpty description="无受影响根订单" />
           </div>
           <ElTable v-else :data="resultNN.impactedOrders" size="small" border>
             <ElTableColumn prop="orderNo" label="订单号" width="150" />
+            <!-- 原完成 / 新完成：缺值一律显「未提供」（稿 §十二 第 5 条：NULL 是未知，
+                 不用 '-'、不用空串、不用 0 顶替） -->
             <ElTableColumn label="原完成" width="140">
               <template #default="{ row }">
-                {{ dayjs(row.originalCompletion).format('MM-DD') }}
+                <span :class="{ muted: !row.originalCompletion }">
+                  {{ fmtDate(row.originalCompletion) }}
+                </span>
               </template>
             </ElTableColumn>
             <ElTableColumn label="新完成" width="140">
               <template #default="{ row }">
-                <span :class="{ del: row.becomesDelayed }">
-                  {{ row.newCompletion ? dayjs(row.newCompletion).format('MM-DD') : '-' }}
+                <span
+                  :class="{
+                    muted: !row.newCompletion,
+                    del: row.becomesDelayed && !!row.newCompletion
+                  }"
+                >
+                  {{ fmtDate(row.newCompletion) }}
                 </span>
               </template>
             </ElTableColumn>
-            <!-- 变化天数（v0.2 §4.9.5：正式ACTIVE预计完成 vs WHATIF/Candidate预计完成、变化天数、提前）：
-                 两个后端日期的减法，正=推迟 / 负=提前；不推算根因 -->
+            <!-- 变化天数（v0.2 §4.9.5 主级第 3 项：正式ACTIVE预计完成 vs WHATIF/Candidate预计完成）：
+                 两个后端日期的减法，正=推迟 / 负=提前；不推算根因。
+                 2026-12-10：改**带符号天数**，方向词独立到「提前」列。 -->
             <ElTableColumn label="变化天数" width="110" align="center">
               <template #default="{ row }">
                 <ElTag
@@ -1076,10 +1199,45 @@ function onLoadHistory(entryId: number): void {
                 </ElTag>
               </template>
             </ElTableColumn>
+            <!-- 加重延期（v0.2 §4.9.5 主级第 5 项）：原已延期又被推后。
+                 ⚠️ 需**正式客户交期**才能判，后端读面未提供 ⇒ 显「未提供」，不臆断。 -->
+            <ElTableColumn
+              label="加重延期"
+              width="110"
+              align="center"
+              title="原已延期又被推后（需正式客户交期才能判，后端未提供该字段时显示未提供）"
+            >
+              <template #default="{ row }">
+                <ElTag v-if="impactAggravatedText(row) === '是'" size="small" type="danger">
+                  是
+                </ElTag>
+                <span v-else-if="impactAggravatedText(row) === '否'" class="muted">否</span>
+                <span v-else class="muted">{{ impactAggravatedText(row) }}</span>
+              </template>
+            </ElTableColumn>
+            <!-- 提前（v0.2 §4.9.5 主级第 6 项）：提前天数，与「新增/加重延期」**分列** -->
+            <ElTableColumn
+              label="提前"
+              width="90"
+              align="center"
+              title="完成时间提前的天数（与新增/加重延时分列，不混成一个数）"
+            >
+              <template #default="{ row }">
+                <span
+                  :class="{
+                    muted: impactAdvanceText(row) === '—' || impactAdvanceText(row) === '未提供'
+                  }"
+                >
+                  {{ impactAdvanceText(row) }}
+                </span>
+              </template>
+            </ElTableColumn>
+            <!-- 需求保护冲突（v0.2 §4.9.5 主级第 7 项：是否触及 + 冲突明细）
+                 二次复核：改「是 / 否」，与「新增延期」「加重延期」同口径。 -->
             <ElTableColumn label="需求保护冲突" width="120" align="center">
               <template #default="{ row }">
-                <ElTag v-if="row.hasProtectionConflict" size="small" type="warning"> 冲突 </ElTag>
-                <span v-else class="muted">-</span>
+                <ElTag v-if="row.hasProtectionConflict" size="small" type="warning">是</ElTag>
+                <span v-else class="muted">否</span>
               </template>
             </ElTableColumn>
           </ElTable>
@@ -1099,30 +1257,38 @@ function onLoadHistory(entryId: number): void {
         </ElCard>
       </div>
 
-      <!-- 跨 Domain 链式 WHATIF -->
+      <!-- 计划变化明细（2026-12-10 新增；稿 §4.9.5 次级第 11/12 项）
+           ⚠️ 后端结果 DTO **没有** Task 级差异、也**没有**真实候选甘特读面（回执 R4）
+             ⇒ 两项显「未提供」并写明原因，**不画模拟甘特**（稿：真实 Candidate 甘特，不是模拟图）。 -->
+      <ElCard class="panel">
+        <template #header>
+          <div class="panel-header">
+            <span>计划变化明细</span>
+            <span class="muted-tag">任务级差异与候选甘特</span>
+          </div>
+        </template>
+        <div class="spec-list">
+          <div class="spec-row">
+            <span class="spec-label">任务资源与时间变化</span>
+            <span class="spec-val muted">未提供</span>
+          </div>
+          <div class="spec-note"> 后端未返回任务级的资源与时间差异，本次不做任何推算。 </div>
+          <div class="spec-row">
+            <span class="spec-label">候选版本甘特</span>
+            <span class="spec-val muted">未提供</span>
+          </div>
+          <div class="spec-note"> 真实候选甘特需由候选版本生成后查看；本页不展示模拟甘特图。 </div>
+        </div>
+      </ElCard>
+
+      <!-- 跨 Domain 链式 WHATIF
+           2026-12-10：撤除「阶段 B 跨域」内部阶段名与「V1 仅汇总展示，不展开递归」技术措辞
+             （稿 §十二 第 7 项：页面不得出现内部码/内部阶段名）；改中文业务说明 ＋ 补数量—时间切片。 -->
       <ElCard v-if="resultNN.isCrossDomainChained && resultNN.domainResults?.length" class="panel">
         <template #header>
           <div class="panel-header">
-            <span>
-              跨排程域链式评估
-              <ElTag size="small" type="info" effect="plain">阶段 B 跨域</ElTag>
-            </span>
-            <span class="muted-tag">
-              {{
-                form.purpose === 'INSERT_IMPACT_ANALYSIS'
-                  ? 'INSERT链式：仅汇总影响，不展开递归'
-                  : 'V1 仅汇总展示，不展开递归'
-              }}
-            </span>
-            <ElTag
-              v-if="form.purpose === 'INSERT_IMPACT_ANALYSIS'"
-              size="small"
-              type="info"
-              effect="plain"
-              style="margin-left: 8px"
-            >
-              插单影响分析
-            </ElTag>
+            <span>跨排程域链式评估</span>
+            <span class="muted-tag">各排程域按依赖顺序传递数量与时间，最终给出一次统一结论</span>
           </div>
         </template>
         <div class="domain-chain">
@@ -1147,6 +1313,17 @@ function onLoadHistory(entryId: number): void {
             </div>
             <div class="chain-bn">{{ d.mainBottleneck }}</div>
             <div v-if="d.failureReason" class="chain-fail">{{ d.failureReason }}</div>
+            <!-- 数量—时间切片（2026-12-10 补显示；后端 DTO 已有该字段）
+                 稿 §4.9.5 末句：跨域由单域 WHATIF 按拓扑传递**数量—时间切片**，不得只汇总成一个时间点。 -->
+            <div class="chain-segments">
+              <span class="chain-seg-title">数量与可用时间</span>
+              <template v-if="d.quantityTimeSegments?.length">
+                <span v-for="(s, si) in d.quantityTimeSegments" :key="si" class="chain-seg">
+                  {{ s.quantity }} @ {{ dayjs(s.availableTime).format('MM-DD HH:mm') }}
+                </span>
+              </template>
+              <span v-else class="muted">未提供</span>
+            </div>
           </div>
         </div>
       </ElCard>
@@ -1171,7 +1348,7 @@ function onLoadHistory(entryId: number): void {
               {{ dayjs(row.evaluatedAt).format('MM-DD HH:mm:ss') }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="用途" width="100">
+          <ElTableColumn label="模式" width="100">
             <template #default="{ row }">
               <ElTag size="small" effect="plain" :type="purposeTagTypeOf(row.input.purpose)">
                 {{ purposeLabelOf(row.input.purpose) }}
@@ -1193,9 +1370,10 @@ function onLoadHistory(entryId: number): void {
               {{ dayjs(row.result.earliestCompletion).format('YYYY-MM-DD') }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="影响/阈值" width="100">
+          <!-- 2026-12-10：阈值数字已撤除（用户决定），只留受影响单数 -->
+          <ElTableColumn label="受影响订单" width="100">
             <template #default="{ row }">
-              {{ row.result.impactedOrderCount }} / {{ row.result.maxImpactedOrdersThreshold }}
+              {{ row.result.impactedOrderCount }}
             </template>
           </ElTableColumn>
           <ElTableColumn label="操作" width="80" align="center">
@@ -1334,12 +1512,17 @@ function onLoadHistory(entryId: number): void {
   }
 }
 
-/* 结果工具条 */
+/* 结果工具条（2026-12-10 二次复核：撤掉「评估时刻」后只剩放弃/切换两钮 ⇒ 右对齐） */
 .result-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding: 0 2px;
+}
+
+/* 历史回看（只读）标识 */
+.history-readonly-alert {
+  margin-bottom: 12px;
 }
 
 /* Verdict 判定 */
@@ -1584,6 +1767,65 @@ function onLoadHistory(entryId: number): void {
     font-size: 11px;
     color: #b91c1c;
   }
+
+  /* 数量—时间切片（2026-12-10 补） */
+  .chain-segments {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 11px;
+  }
+
+  .chain-seg-title {
+    color: #94a3b8;
+  }
+
+  .chain-seg {
+    padding: 1px 6px;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+  }
+}
+
+/* 口径清单（2026-12-10 新增：供给依据与口径 / 计划变化明细 两卡共用） */
+.spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.spec-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.spec-label {
+  color: #475569;
+}
+
+.spec-val {
+  color: #0f172a;
+
+  &.warn {
+    color: #b45309;
+  }
+
+  /* 「未提供」＝中性灰，不与真实值同色 */
+  &.muted {
+    color: #94a3b8;
+  }
+}
+
+.spec-note {
+  font-size: 12px;
+  color: #94a3b8;
 }
 
 /* ESTIMATED 顶部徽章 */
@@ -1591,7 +1833,7 @@ function onLoadHistory(entryId: number): void {
   margin-bottom: 12px;
 }
 
-.over-alert {
+.caliber-card {
   margin-bottom: 12px;
 }
 

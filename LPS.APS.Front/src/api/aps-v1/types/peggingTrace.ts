@@ -68,6 +68,14 @@
  *   - R28：`NeedBy` 全库无源 ⇒ 维持「未提供」，不拿 `demandDueDate`/ETA 顶替。
  *   - R29：单位随行给（`uom`）。
  *   - R30：`INVENTORY` 来源天然无单据号/无可用时间 ⇒ 供给清单两格「未提供」是事实。
+ *
+ * 2026-12-04：`PeggingSupplyGroupDto` 补**三个数组键**（依据 5号位 2026-12-04 回执 §一 R1/R2-①，
+ *   后端 r14716～r14718；dev 实测已下发）：
+ *   - `demandFactoryCodes` / `supplyWarehouseCodes` / `supplyWarehouseNames`（**都是数组**）。
+ *   - **单值旧键语义收紧**：`supplyWarehouseCode` / `supplyWarehouseName` **仅当唯一仓时给值**，
+ *     多仓 ⇒ null ⇒ **数组才是权威源**（旧的 MIN 挑一个是假值）。
+ *   - dev 实测（PV 999692，`/supplies` 前 200 行）：`demandFactoryCodes` 长度**均 1**
+ *     （CN 183 / BJ 10 / TJ 7）；两个仓数组**恒 `[]`**（PSA 仓码列全空，12-01 后没有新批）。
  */
 
 import type { IsoDateTime } from './common'
@@ -173,6 +181,26 @@ export interface PeggingTraceDto {
   completedStageCode?: string | null
   nextRequiredStageCode?: string | null
 
+  /* ===== 逐笔晚到（2026-12-09 5号位 Q1；后端 r14842～r14845）===== */
+  /**
+   * **需用日**（A34 `BindingRefs[].NeedBy` 按节点键取**最早值**＝甲口径）
+   *
+   * ⚠️ 与 `supplyLateUndeterminedCount` **同判据**；无源 ⇒ 键省略 ⇒ 页面显「未提供」。
+   */
+  needByTime?: IsoDateTime | null
+  /**
+   * **晚到状态**：`LATE` ／ `ON_TIME` ／ `UNDETERMINED`（两侧缺一即**待定**）
+   *
+   * ⚠️ 现批读数＝LATE 0 / ON_TIME 0 / UNDETERMINED 767,879（结构性空集，是**事实**不是缺码）。
+   */
+  lateState?: string | null
+  /**
+   * **晚到天数**＝**自然日、不足一天进一**（`CEILING(秒差/86400)`）
+   *
+   * ⚠️ **仅 LATE 有值**；其余态 null（**不显 0**）。
+   */
+  lateDays?: number | null
+
   createdAt: IsoDateTime
 }
 
@@ -221,10 +249,36 @@ export interface PeggingSupplyGroupDto {
    * **供给仓库码**（5号位 2026-12-01 复函 **R22** 落码）
    *
    * ⚠️ 列现值全空 ⇒ 页面显示「未提供」；键已在 ⇒ 2号位 落值当天自动出。
+   *
+   * ⚠️ **2026-12-04 语义收紧**（5号位 2026-12-04 回执 §一 R2-①）：
+   *   本键**仅当组内唯一仓时给值**，多仓 ⇒ **null（键被省掉）**
+   *   ⇒ **数组 `supplyWarehouseCodes` 才是权威源**，页面读多值一律读数组。
    */
   supplyWarehouseCode?: string | null
-  /** **供给仓库名**（同上；与治理端仓库字典**同源**） */
+  /** **供给仓库名**（同上；与治理端仓库字典**同源**；唯一仓时才有值） */
   supplyWarehouseName?: string | null
+  /**
+   * **供给仓库码数组**（5号位 2026-12-04 回执 §一 R1/R2-① 落码，r14716～r14718）
+   *
+   * - 组内 `SupplyWarehouseCode` 去重、**升序**（**替代旧的 MIN 挑一个**——那是假值）。
+   * - `[]` ＝ 该来源无仓（**现库内所有组都是 `[]`**：PSA 该列全空，12-01 之后没有新批）。
+   * - ⚠️ **权威源**：单值键 `supplyWarehouseCode` 只在**唯一仓**时给值 ⇒ 多值一律读本键。
+   */
+  supplyWarehouseCodes?: string[] | null
+  /**
+   * **供给仓库名数组**（同上；按 `ext_MES_ProcessCode_View.processname` 解析，与治理端同源）
+   *
+   * ⚠️ 字典未命中的仓码**不入列** ⇒ 本数组长度**可能短于** `supplyWarehouseCodes`。
+   */
+  supplyWarehouseNames?: string[] | null
+  /**
+   * **需求工厂码数组**（5号位 2026-12-04 回执 §一 R1 落码）
+   *
+   * - 组内 `DemandFactoryCode` 去重、升序；SQL 已滤空串。
+   * - `[]` ＝ 该组没有需求厂 ⇒ **绝不用供给厂顶替**。
+   * - ⚠️ 归组行**没有单值需求厂键**（dev 实测 200 行全缺键）⇒ 多值只读本键。
+   */
+  demandFactoryCodes?: string[] | null
   /** 被承接的分配笔数 */
   allocationCount: number
   /** 被承接量（各笔分配量之和；**不是该来源的可用量**） */
@@ -508,6 +562,15 @@ export interface PeggingTraceQuery {
    * ⚠️ 非正整数整项**丢弃**；空清单＝**不筛**（不是全放行）。
    */
   rootOrderIds?: string
+  /**
+   * **晚到状态**筛选（逗号多值；`LATE` / `ON_TIME` / `UNDETERMINED`）
+   *
+   * 2026-12-09（5号位 12-09 回执 Q1；后端 r14842～r14845）：
+   *   - 列表支持 LATE/ON_TIME；**`/count` 三态全支持**（含 UNDETERMINED，谓词与列表同一表达式单源）。
+   *   - ⚠️ 纯 UNDETERMINED 请求列表＝**空列表**（该态占全库绝大多数，不是异常明细）
+   *     ⇒ 看数用 `/count`，别拉列表。
+   */
+  lateState?: string
   skip?: number
   take?: number
 }

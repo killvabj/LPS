@@ -27,7 +27,54 @@ internal class PhaseFiveCompression
     /// 文档：§六 Phase 5
     /// 职责：在不破坏高优先级交期的情况下压缩空隙
     /// </summary>
-    public DomainSolveResult Compress(
+        /// <summary>
+    /// **P5 硬校验失败卷宗**（2026-12-10）：失败时把足够反查的事实落到一个 JSON。
+    /// 目录取 `APS_P5_FAILURE_DIR`（未设则不写盘，零开销）；同时保留在内存供用例读取。
+    /// </summary>
+    internal static string? LastFailureDossierForTest { get; private set; }
+
+    /// <summary>上一次 P5 里跨物料时序校正的耗时（毫秒），供用例/诊断读取。</summary>
+    internal static double LastCrossMaterialRepairMs { get; private set; }
+
+    /// <summary>最近一次跨物料重排被拒的真实原因（诊断用）。</summary>
+    internal static string? LastReplanRefusal { get; private set; }
+
+    /// <summary>跨物料校正内部的子段耗时（毫秒），供定位剩余热点。</summary>
+    internal static readonly Dictionary<string, double> LastCrossRepairBreakdown = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// `LastCrossRepairBreakdown` 的并发闸（2026-12-11）。并行单测同时跑多个 P5 会并发写/清同一静态字典，
+    /// 实测抛 `Operations that change non-concurrent collections must have exclusive access`。
+    /// 写与清一律持锁；读走 <see cref="SnapshotCrossRepairBreakdown"/>。
+    /// </summary>
+    private static readonly object CrossRepairBreakdownGate = new();
+
+    /// <summary>持锁拷贝一份供诊断打印。</summary>
+    internal static Dictionary<string, double> SnapshotCrossRepairBreakdown()
+    {
+        lock (CrossRepairBreakdownGate)
+        {
+            return new Dictionary<string, double>(LastCrossRepairBreakdown, StringComparer.Ordinal);
+        }
+    }
+
+    private static void AddBreakdown(string key, double ms)
+    {
+        double total;
+        lock (CrossRepairBreakdownGate)
+        {
+            LastCrossRepairBreakdown.TryGetValue(key, out var cur);
+            total = cur + ms;
+            LastCrossRepairBreakdown[key] = total;
+        }
+
+        // 直接写进度文件：子段完成即出，不依赖测试打印时机。
+        SolveProgressReporter.Report("XR", key, 0, 0, $"{total:F0}ms");
+    }
+
+    private const string FailureDossierDirVariable = "APS_P5_FAILURE_DIR";
+
+public DomainSolveResult Compress(
         DomainSolveRequest request,
         InitialScheduleResult scheduleResult,
         RepairResult repairResult,
@@ -35,6 +82,9 @@ internal class PhaseFiveCompression
         ConstraintContext constraints,
         CancellationToken cancellationToken = default)
     {
+        SolveProgressReporter.ResetTimer();
+        SolveProgressReporter.Report("Phase5", "Entry", 0, 10);
+
         // 合并所有已排程任务
         var allScheduledTasks = new List<FinalTaskDraft>();
         allScheduledTasks.AddRange(scheduleResult.ScheduledTasks);
@@ -53,14 +103,19 @@ internal class PhaseFiveCompression
         //   【做什么】遍历跨物料边，若 `父开工 < 子完工 + lag`，把父件整体后移到位；后移产生资源冲突时
         //     继续后推到空闲，并保持需求内工序顺序；多轮直至无违例（上限 8 轮防死循环）。
         //   【不做】不改数量/份额/未排判定；不产新 Task；不改任何原因码。
+        var swCrossRepair = System.Diagnostics.Stopwatch.StartNew();
         RepairCrossMaterialInversions(allScheduledTasks, request, constraints);
+        swCrossRepair.Stop();
+        LastCrossMaterialRepairMs = swCrossRepair.Elapsed.TotalMilliseconds;
+        SolveProgressReporter.Report("Phase5", "CrossMaterialRepair", 0, 10,
+            $"{swCrossRepair.Elapsed.TotalMilliseconds:F0}ms");
 
         // ── 2026-10-28：Phase5 入口快照（**仅当宿主显式设 `APS_PHASE5_SNAPSHOT_DIR` 时执行**）──
         //   目的（用户 2026-10-28 要求）：一轮全量跑 71 分钟，其中 Phase1+Phase2+Phase4 约 43 分钟只是
         //   **产生 Phase5 的输入**。把这两份入参落盘后，Phase5 的 bug 可以**离线重放**——
         //   不连库、不重跑 Phase2，还能按需求切片（几秒一轮）。
         //   零 I/O 红线不变：环境变量未设 ⇒ `SnapshotPhase5Inputs` 第一行即返回，程序集行为逐字不变。
-        SnapshotPhase5Inputs(allScheduledTasks, request, constraints);
+        SnapshotPhase5Inputs(allScheduledTasks, request, constraints, scheduleResult, repairResult);
         ProbeOverlaps("ENTRY", allScheduledTasks);   // 2026-11-14 探针：Phase2/4 交付时就有的重叠
 
         // ── R11-2（0号位 2026-10-28《R11_致1号位核查通知_新交付》§R11-2「可停止搜索」）──
@@ -79,7 +134,9 @@ internal class PhaseFiveCompression
         // BACKWARD/MIXED 倒排 JIT 锚点即「避免过早生产」语义本身，V1 不做前向拉早。
         // 必须在 Shares/Dependency/硬校验/诊断之前执行，让下游看到压实后的最终时间。
         long swP5Compact = SolverDiagnostics.HotspotStart();
+        SolveProgressReporter.Report("Phase5", "CompactGaps", 5, 10);
         CompactGaps(allScheduledTasks, request, constraints, cancellationToken);
+        SolveProgressReporter.Report("Phase5", "CompactGapsDone", 6, 10);
         ProbeOverlaps("AFTER_COMPACT", allScheduledTasks);   // 压实后
         SolverDiagnostics.HotspotEnd(swP5Compact, SolverDiagnostics.Hotspot.Phase5CompactGaps);
 
@@ -90,6 +147,7 @@ internal class PhaseFiveCompression
         OptimizeSetupSequences(allScheduledTasks, request, constraints, cancellationToken);
         ProbeOverlaps("AFTER_SETUP", allScheduledTasks);   // Setup 序列优化后
         SolverDiagnostics.HotspotEnd(swP5Setup, SolverDiagnostics.Hotspot.Phase5SetupSeq);
+        SolveProgressReporter.Report("Phase5", "SetupSeq", 1, 10);
 
         // ── N8-02（2026-10-17，1号位）：末端 Task × Demand 产出构成 —— 必须在**份额生成之前**算 ──
         //   原因：未排量 `U` 依赖 Demand 级已落定量，而份额的闭合目标（甲式）＝ `声明量 − 未排量`
@@ -107,6 +165,7 @@ internal class PhaseFiveCompression
             landedQtyByDemand[c.DemandKey] = landedQtyByDemand.GetValueOrDefault(c.DemandKey) + c.Qty;
         }
         SolverDiagnostics.HotspotEnd(swP5Terminal, SolverDiagnostics.Hotspot.Phase5Terminal);
+        SolveProgressReporter.Report("Phase5", "Terminal", 2, 10);
 
         // ── 2026-11-20（本号位）**份额 / 末端构成 / Task 时刻电子账**（`APS_DUMP_SHARE_LEDGER=<path>`）──
         //   0号位 v1.8 §二 特别提醒要求：47 条由有 Task 变零 Task 必须给「按真实 Demand/Allocation 的去向 +
@@ -551,6 +610,7 @@ internal class PhaseFiveCompression
         var allocationShares = GenerateAllocationShares(
             allScheduledTasks, terminalContributions, request, unscheduledQtyByAllocation);
         SolverDiagnostics.HotspotEnd(swP5Shares, SolverDiagnostics.Hotspot.Phase5Shares);
+        SolveProgressReporter.Report("Phase5", "Shares", 3, 10);
 
         // 第4轮Item 10：Phase5最终硬约束校验（§十一）
         long swP5Validate = SolverDiagnostics.HotspotStart();
@@ -558,8 +618,309 @@ internal class PhaseFiveCompression
             allScheduledTasks, allocationShares, taskDependencies, request, constraints,
             unscheduledDemandKeysForValidation, scheduleResult.AllocationTaskShare, unscheduledTasks);
         SolverDiagnostics.HotspotEnd(swP5Validate, SolverDiagnostics.Hotspot.Phase5Validate);
+        SolveProgressReporter.Report("Phase5", "Validate", 4, 10);
+        static List<object> BuildLineageRows(InitialScheduleResult sr, string taskId)
+        {
+            var rows = new List<object>();
+            if (sr.AllocationTaskShare.TryGetValue(taskId, out var lin) && lin is not null)
+            {
+                foreach (var x in lin) rows.Add(new { x.DemandKey, x.ShareQty });
+            }
+            return rows;
+        }
+
+        static IEnumerable<string> shareOverTasksKeys(
+            List<FinalTaskDraft> tasksList, List<AllocationTaskShare> sharesList)
+            => sharesList
+                .GroupBy(x => x.FinalDraftId)
+                .Where(g => tasksList.Any(t => t.FinalDraftId == g.Key
+                                               && g.Sum(x => x.ComponentQty) > t.Quantity + 0.001m))
+                .SelectMany(g => tasksList.Where(t => t.FinalDraftId == g.Key).Select(t => t.SourceDraftId));
+
         if (!validationResult.IsValid)
         {
+            // ── **P5 判负全量卷宗**（2026-12-10）：任何硬校验失败都留足反查事实。
+            //   只写 `APS_P5_FAILURE_DIR`（未设则零开销）；写盘失败绝不影响判定。
+            try
+            {
+                var shareByTask = allocationShares
+                    .GroupBy(x => x.FinalDraftId)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.ComponentQty));
+                var declaredByDemand = request.LogicalProductionDemands
+                    .ToDictionary(d => d.LogicalDemandKey, d => d.NetOutputQty);
+                var uByDemand = unscheduledTasks
+                    .GroupBy(u => u.DraftId)
+                    .ToDictionary(g => g.Key, g => g.Sum(x => x.UnscheduledQty));
+
+                // 2026-12-10：**先建两张索引**，否则下面「每需求 × 每份额 × 全任务 Any」是三次方，
+                //   真实域 151,720 需求实测会跑 20 分钟以上（本轮 21 分钟卡点的真正原因）。
+                var taskToDemand = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var t in allScheduledTasks)
+                {
+                    if (t?.FinalDraftId is string fid && t.SourceDraftId is string src)
+                        taskToDemand[fid] = src;
+                }
+
+                var shareByDemandKey = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                var sharesByTaskList = new Dictionary<string, List<AllocationTaskShare>>(StringComparer.Ordinal);
+                foreach (var x in allocationShares)
+                {
+                    if (taskToDemand.TryGetValue(x.FinalDraftId, out var dk))
+                        shareByDemandKey[dk] = shareByDemandKey.GetValueOrDefault(dk) + x.ComponentQty;
+                    if (!sharesByTaskList.TryGetValue(x.FinalDraftId, out var sl))
+                        sharesByTaskList[x.FinalDraftId] = sl = new List<AllocationTaskShare>();
+                    sl.Add(x);
+                }
+
+                var demandRows = request.LogicalProductionDemands.Select(d =>
+                {
+                    var share = shareByDemandKey.GetValueOrDefault(d.LogicalDemandKey);
+                    var u = uByDemand.GetValueOrDefault(d.LogicalDemandKey);
+                    var rows = allScheduledTasks
+                        .Where(t => t.SourceDraftId == d.LogicalDemandKey)
+                        .Take(50)
+                        .Select(t => new
+                        {
+                            t.FinalDraftId, t.OperationCode, t.Quantity,
+                            t.PlannedStartTime, t.PlannedEndTime,
+                            share = allocationShares.Where(x => x.FinalDraftId == t.FinalDraftId)
+                                                     .Sum(x => x.ComponentQty)
+                        }).ToList();
+                    return new
+                    {
+                        key = d.LogicalDemandKey, declared = d.NetOutputQty, share, u,
+                        diff = share + u - d.NetOutputQty,
+                        tasks = rows
+                    };
+                }).Where(x => x.diff != 0m).Take(200).ToList();
+
+                // ── 证据区：出事需求用到的原始输入行（让 2/5号位 可直接按图索骥）──
+                var failingKeys = demandRows.Select(x => x.key)
+                    .Concat(shareOverTasksKeys(allScheduledTasks, allocationShares))
+                    .Concat(unscheduledTasks.Select(u => u.DraftId))
+                    .Distinct().Take(50).ToList();
+                var externalChecks = new List<object>();
+                var evidence = failingKeys.Select(key =>
+                {
+                    var d = request.LogicalProductionDemands.FirstOrDefault(x => x.LogicalDemandKey == key);
+                    if (d is null) return (object)new { key, found = false };
+                    var pi = d.ProductionInstructionNo;
+                    var piFacts = request.PiRemainingFacts
+                        .Where(x => x.ProductionInstructionNo == pi && x.MaterialId == d.MaterialId).ToList();
+                    var baseLines = request.PiStageQuantityBaselines
+                        .Where(x => x.ProductionInstructionNo == pi && x.MaterialId == d.MaterialId).ToList();
+                    var matRows = request.MaterialConstraints
+                        .Where(x => x.MaterialId == d.MaterialId && x.FactoryId == d.FactoryId).ToList();
+                    var ops = request.RoutingOperations.Where(x => x.MaterialId == d.MaterialId).ToList();
+                    var lt = request.StageLeadTimes.Where(x => x.MaterialId == d.MaterialId).ToList();
+                    var missing = new List<string>();
+                    void Need(bool ok, string table, string owner, string what, string actual)
+                    {
+                        if (ok) return;
+                        missing.Add(table + "(" + what + ")");
+                        externalChecks.Add(new
+                        {
+                            owner,
+                            table,
+                            key = new
+                            {
+                                PI = pi, MaterialId = d.MaterialId, FactoryId = d.FactoryId,
+                                Stage = d.StartStageCode, DemandKey = d.LogicalDemandKey
+                            },
+                            expected = what,
+                            actual
+                        });
+                    }
+
+                    if (!string.IsNullOrEmpty(pi))
+                    {
+                        Need(baseLines.Count > 0, "PiStageQuantityBaselines", "2号位",
+                            "存在该 PI×物料×Stage 的合法自由量行", "0 行");
+                        Need(piFacts.Count > 0, "PiRemainingFacts", "2号位",
+                            "存在该 PI×物料的剩余事实", "0 行");
+                    }
+
+                    Need(ops.Count > 0, "RoutingOperations", "2号位",
+                        "该物料有工序行", "0 行");
+                    if (!d.IsContinuation)
+                    {
+                        Need(matRows.Count > 0, "MaterialConstraints", "5号位/2号位",
+                            "该物料×厂有可用供给片", "0 行");
+                    }
+                    return (object)new
+                    {
+                        key,
+                        found = true,
+                        demand = new
+                        {
+                            d.MaterialId, d.FactoryId, d.ProductionInstructionNo, d.NetOutputQty,
+                            d.StartStageCode, d.StartOperationCode, d.IsContinuation, d.ContinuationKey,
+                            d.RouteCode, d.PathId, d.AllocationSequence
+                        },
+                        piFacts,
+                        piBaselines = baseLines,
+                        materialConstraints = matRows.Take(50).ToList(),
+                        routingOps = ops.Select(x => new { x.OperationCode, x.StageCode, x.StandardDuration, x.SetupTime }).ToList(),
+                        leadTimes = lt,
+                        missingFacts = missing,
+                        attribution = missing.Count > 0 ? "FACT_INPUT（输入缺事实）" : "ALGORITHM_OR_CONTRACT（输入齐，需算法侧排查）"
+                    };
+                }).ToList();
+
+                var dossier = new
+                {
+                    generatedAt = DateTime.Now.ToString("O"),
+                    runId = request.ScheduleRunId,
+                    planVersionId = request.PlanVersionId,
+                    domainKey = request.DomainKey,
+                    check = validationResult.ErrorMessage,
+                    evidence,
+                    externalChecks,
+                    counts = new
+                    {
+                        tasks = allScheduledTasks.Count,
+                        shares = allocationShares.Count,
+                        unscheduled = unscheduledTasks.Count,
+                        demands = request.LogicalProductionDemands.Count
+                    },
+                    sums = new
+                    {
+                        sumQty = allScheduledTasks.Sum(t => t.Quantity),
+                        sumShare = allocationShares.Sum(x => x.ComponentQty),
+                        sumU = unscheduledTasks.Sum(u => u.UnscheduledQty),
+                        sumDeclared = request.LogicalProductionDemands.Sum(d => d.NetOutputQty)
+                    },
+                    shareOverTasks = allScheduledTasks
+                        .Where(t => shareByTask.TryGetValue(t.FinalDraftId, out var sh) && sh > t.Quantity + 0.001m)
+                        .Take(200)
+                        .Select(t => new
+                        {
+                            t.FinalDraftId, t.SourceDraftId, t.StageCode, t.OperationCode, t.Quantity,
+                            t.ResourceId, t.ExecutionBatchDraftKey,
+                            t.PlannedStartTime, t.PlannedEndTime,
+                            share = shareByTask[t.FinalDraftId],
+                            // 该任务的**全部**份额行（谁分的、分了多少）
+                            shares = (sharesByTaskList.TryGetValue(t.FinalDraftId, out var sl2)
+                                      ? sl2
+                                      : new List<AllocationTaskShare>())
+                                .Select(x => new { x.AllocationSequence, x.ComponentQty }).ToList(),
+                            // 合批血缘（P2 登记的 Task → Demand/Qty）
+                            lineage = BuildLineageRows(scheduleResult, t.FinalDraftId),
+                            // 涉及 Allocation 的 Q/U
+                            allocations = (sharesByTaskList.TryGetValue(t.FinalDraftId, out var sl3)
+                                      ? sl3
+                                      : new List<AllocationTaskShare>())
+                                .Select(x => x.AllocationSequence).Distinct()
+                                .Select(seq => new
+                                {
+                                    seq,
+                                    q = request.LogicalProductionDemands
+                                        .Where(d => d.AllocationSequence == seq).Sum(d => d.NetOutputQty),
+                                    u = unscheduledTasks.Where(u => u.DraftId ==
+                                            request.LogicalProductionDemands
+                                                .FirstOrDefault(d => d.AllocationSequence == seq)?.LogicalDemandKey)
+                                        .Sum(u => u.UnscheduledQty)
+                                }).ToList()
+                        }).ToList(),
+                    demandMismatch = demandRows,
+                    unscheduled = unscheduledTasks.Take(200)
+                        .Select(u => new { u.DraftId, u.UnscheduledQty, u.Reason }).ToList(),
+                    traceNotes = constraints.TraceNotes.Take(500)
+                        .Select(n => new { n.Key, n.ReasonCode, n.Level, n.Message }).ToList(),
+                    // 资源重叠（同资源非零时长任务两两重叠的前 200 对）
+                    overlaps = allScheduledTasks
+                        .Where(t => t.ResourceId.HasValue && t.PlannedEndTime > t.PlannedStartTime)
+                        .GroupBy(t => t.ResourceId!.Value)
+                        .SelectMany(g =>
+                        {
+                            var ordered = g.OrderBy(t => t.PlannedStartTime).ToList();
+                            var hits = new List<object>();
+                            for (var i = 1; i < ordered.Count
+                                            && hits.Count < 200; i++)
+                            {
+                                if (ordered[i].PlannedStartTime < ordered[i - 1].PlannedEndTime)
+                                {
+                                    hits.Add(new
+                                    {
+                                        resource = g.Key,
+                                        a = ordered[i - 1].FinalDraftId,
+                                        aSource = ordered[i - 1].SourceDraftId,
+                                        aOp = ordered[i - 1].OperationCode,
+                                        aStart = ordered[i - 1].PlannedStartTime,
+                                        aEnd = ordered[i - 1].PlannedEndTime,
+                                        b = ordered[i].FinalDraftId,
+                                        bSource = ordered[i].SourceDraftId,
+                                        bOp = ordered[i].OperationCode,
+                                        bStart = ordered[i].PlannedStartTime,
+                                        bEnd = ordered[i].PlannedEndTime
+                                    });
+                                }
+                            }
+                            return hits;
+                        }).Take(200).ToList(),
+                    // 重复任务身份（同一 FinalDraftId 多条）
+                    duplicateTaskIds = allScheduledTasks
+                        .GroupBy(t => t.FinalDraftId)
+                        .Where(g => g.Count() > 1)
+                        .Take(200)
+                        .Select(g => new { id = g.Key, count = g.Count() })
+                        .ToList(),
+                    // 未排原因分布（按 Reason 汇总条数与数量）
+                    unscheduledByReason = unscheduledTasks
+                        .GroupBy(u => u.Reason)
+                        .Select(g => new { reason = g.Key, count = g.Count(), qty = g.Sum(x => x.UnscheduledQty) })
+                        .ToList(),
+                    ledgerCounts = new
+                    {
+                        edge = constraints.SharedSupplyCommittedByEdge.Count,
+                        qty = constraints.SharedSupplyConsumedQty.Count,
+                        source = constraints.SharedSupplyConsumedBySource.Count,
+                        parentSource = constraints.SharedSupplyCommittedByParentSource.Count
+                    },
+                    ledgerSums = new
+                    {
+                        edge = constraints.SharedSupplyCommittedByEdge.Values.Sum(),
+                        qty = constraints.SharedSupplyConsumedQty.Values.Sum(),
+                        source = constraints.SharedSupplyConsumedBySource.Values.Sum(),
+                        parentSource = constraints.SharedSupplyCommittedByParentSource.Values.Sum()
+                    },
+                    snapshotDir = Environment.GetEnvironmentVariable("APS_PHASE5_SNAPSHOT_DIR")
+                };
+
+                var json = System.Text.Json.JsonSerializer.Serialize(dossier,
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                LastFailureDossierForTest = json;
+
+                // **失败必落盘**：判负不入库，进程内数据会丢 —— 默认写系统临时目录，
+                //   `APS_P5_FAILURE_DIR=off` 才关闭；设了目录则写到该目录。
+                // 只对**真实运行**默认落盘：合成夹具（PlanVersionId 很小、无 ScheduleRunId）不写，
+                // 否则全量单测每跑一次就往 TEMP 堆文件；需要时仍可用环境变量强制指定目录。
+                var looksReal = request.ScheduleRunId.HasValue || request.PlanVersionId >= 1000;
+                var configured = Environment.GetEnvironmentVariable(FailureDossierDirVariable);
+                if (looksReal && !string.Equals(configured, "off", StringComparison.OrdinalIgnoreCase))
+                {
+                    var dir = string.IsNullOrWhiteSpace(configured)
+                        ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aps_p5_failures")
+                        : configured!;
+                    System.IO.Directory.CreateDirectory(dir);
+                    var name = $"p5_failure_{request.PlanVersionId}_{DateTime.Now:yyyyMMdd_HHmmss}.json";
+                    var path = System.IO.Path.Combine(dir, name);
+                    System.IO.File.WriteAllText(path, json);
+                    // 同时把路径写进 Trace（随失败态 TraceNotes 一起被上层收集）。
+                    constraints.TraceNotes.Add(new SolveTraceNote
+                    {
+                        Key = string.Empty,
+                        ReasonCode = "PHASE5_FAILURE_DOSSIER",
+                        Message = "P5 判负卷宗已落盘：" + path,
+                        Level = "Error"
+                    });
+                }
+            }
+            catch
+            {
+                // 诊断绝不影响判定。
+            }
+
             return new DomainSolveResult
             {
                 Success = false,
@@ -639,6 +1000,7 @@ internal class PhaseFiveCompression
             new InitialScheduleResult { ScheduledTasks = allScheduledTasks },
             constraints);
         SolverDiagnostics.HotspotEnd(swP5FinalDiagnose, SolverDiagnostics.Hotspot.Phase5FinalDiagnose);
+        SolveProgressReporter.Report("Phase5", "FinalDiagnose", 8, 10);
 
         // ── 2026-11-02｜**确定性指纹**（纯观测）：同一输入多轮跑出不同 `FinalTask` 条数 ─────────
         //   实测：同一份 PV 999329 输入、同一份代码连跑三轮，`FinalTask = 1,084,606 / 1,084,326 /
@@ -725,6 +1087,7 @@ internal class PhaseFiveCompression
         };
 
         SolverDiagnostics.HotspotEnd(swP5ResultAsm, SolverDiagnostics.Hotspot.Phase5ResultAssembly);
+        SolveProgressReporter.Report("Phase5", "Assembly", 10, 10);
         return finalResult;
     }
 
@@ -1438,23 +1801,30 @@ internal class PhaseFiveCompression
     private static void SnapshotPhase5Inputs(
         List<FinalTaskDraft> tasks,
         DomainSolveRequest request,
-        ConstraintContext constraints)
+        ConstraintContext constraints,
+        InitialScheduleResult schedule,
+        RepairResult repair)
         => SnapshotPhase5InputsTo(
-            Environment.GetEnvironmentVariable("APS_PHASE5_SNAPSHOT_DIR"), tasks, request, constraints);
+            Environment.GetEnvironmentVariable("APS_PHASE5_SNAPSHOT_DIR"),
+            tasks, request, constraints, schedule, repair);
 
     /// <summary>仅供测试：显式目录版（避免进程级环境变量在并行测试中互串）。</summary>
     internal static void SnapshotPhase5InputsForTest(
         string? dir,
         List<FinalTaskDraft> tasks,
         DomainSolveRequest request,
-        ConstraintContext constraints)
-        => SnapshotPhase5InputsTo(dir, tasks, request, constraints);
+        ConstraintContext constraints,
+        InitialScheduleResult? schedule = null,
+        RepairResult? repair = null)
+        => SnapshotPhase5InputsTo(dir, tasks, request, constraints, schedule, repair);
 
     private static void SnapshotPhase5InputsTo(
         string? dir,
         List<FinalTaskDraft> tasks,
         DomainSolveRequest request,
-        ConstraintContext constraints)
+        ConstraintContext constraints,
+        InitialScheduleResult? schedule,
+        RepairResult? repair)
     {
         if (string.IsNullOrWhiteSpace(dir))
         {
@@ -1523,6 +1893,43 @@ internal class PhaseFiveCompression
         foreach (var kv in constraints.RawBatchNetByExecutionBatchKey)
             contextSnapshot.RawBatchNetByExecutionBatchKey[kv.Key] = kv.Value;
 
+        // 0号位 v2.32：四本账必须随快照 —— 否则重放侧为空、与连续运行对不上（本用例已实测）。
+        foreach (var kv in constraints.SharedSupplyCommittedByEdge)
+            contextSnapshot.CommittedByEdge.Add(new Phase5LedgerRow
+            { Key1 = kv.Key.Parent, Key2 = kv.Key.Child, Qty = kv.Value });
+        foreach (var kv in constraints.SharedSupplyConsumedQty)
+            contextSnapshot.ConsumedQty.Add(new Phase5LedgerRow { Key1 = kv.Key, Qty = kv.Value });
+        foreach (var kv in constraints.SharedSupplyConsumedBySource)
+            contextSnapshot.ConsumedBySource.Add(new Phase5LedgerRow
+            { Key1 = kv.Key.ChildKey, Key2 = kv.Key.SourceId, Qty = kv.Value });
+        foreach (var kv in constraints.SharedSupplyCommittedByParentSource)
+            contextSnapshot.CommittedByParentSource.Add(new Phase5LedgerRow
+            { Key1 = kv.Key.Parent, Key2 = kv.Key.Child, Key3 = kv.Key.SourceId, Qty = kv.Value });
+
+        // P2 结果侧（P5 直接消费；缺它重放 U 会归零）
+        if (schedule is not null)
+        {
+            contextSnapshot.UnscheduledDemandKeys.AddRange(schedule.UnscheduledDemandKeys);
+            foreach (var kv in schedule.PiLegalQuantityCapped)
+                contextSnapshot.PiLegalQuantityCapped[kv.Key] = kv.Value;
+            foreach (var kv in schedule.PiLegalQuantityBlocked)
+                contextSnapshot.PiLegalQuantityBlocked[kv.Key] = kv.Value;
+            foreach (var kv in schedule.AllocationTaskShare)
+            {
+                contextSnapshot.AllocationTaskShare[kv.Key] = kv.Value
+                    .Select(x => new Phase5ShareRow { DemandKey = x.DemandKey, ShareQty = x.ShareQty })
+                    .ToList();
+            }
+        }
+        if (repair is not null)
+        {
+            foreach (var k in repair.StillUnscheduledKeys)
+            {
+                if (!contextSnapshot.UnscheduledDemandKeys.Contains(k))
+                    contextSnapshot.UnscheduledDemandKeys.Add(k);
+            }
+        }
+
         using (var fs = new System.IO.FileStream(
                    System.IO.Path.Combine(dir, "context.json"),
                    System.IO.FileMode.Create, System.IO.FileAccess.Write,
@@ -1566,6 +1973,30 @@ internal class PhaseFiveCompression
         return snapshot;
     }
 
+    /// <summary>
+    /// **测试/离线重放用**：把快照里的 P2 结果状态（未排键、PI 封顶/拦截）灌回一个空的
+    /// <see cref="InitialScheduleResult"/>。缺这一步，重放侧 U 会归零（真实数据已实测）。
+    /// </summary>
+    internal static void ApplyResultSnapshotForTest(
+        InitialScheduleResult schedule, Phase5ContextSnapshot snapshot)
+    {
+        schedule.UnscheduledDemandKeys.Clear();
+        schedule.UnscheduledDemandKeys.AddRange(snapshot.UnscheduledDemandKeys);
+
+        schedule.PiLegalQuantityCapped.Clear();
+        foreach (var kv in snapshot.PiLegalQuantityCapped)
+            schedule.PiLegalQuantityCapped[kv.Key] = kv.Value;
+
+        schedule.PiLegalQuantityBlocked.Clear();
+        foreach (var kv in snapshot.PiLegalQuantityBlocked)
+            schedule.PiLegalQuantityBlocked[kv.Key] = kv.Value;
+
+        schedule.AllocationTaskShare.Clear();
+        foreach (var kv in snapshot.AllocationTaskShare)
+            schedule.AllocationTaskShare[kv.Key] =
+                kv.Value.Select(x => (x.DemandKey, x.ShareQty)).ToList();
+    }
+
     internal sealed class Phase5ContextSnapshot
     {
         /// <summary>需求键 → 该需求自决方向（`FORWARD`/`BACKWARD`/`MIXED`）。</summary>
@@ -1596,6 +2027,35 @@ internal class PhaseFiveCompression
         /// <para>空表 = 该快照产出时还没有本映射（旧快照）⇒ 回放按旧口径，**不猜**。</para>
         /// </summary>
         public Dictionary<string, decimal> RawBatchNetByExecutionBatchKey { get; set; } = new(StringComparer.Ordinal);
+
+        /// <summary>四本共享供给账（0号位 v2.32：重放必须逐键比对）。</summary>
+        public List<Phase5LedgerRow> CommittedByEdge { get; set; } = new();
+        public List<Phase5LedgerRow> ConsumedQty { get; set; } = new();
+        public List<Phase5LedgerRow> ConsumedBySource { get; set; } = new();
+        public List<Phase5LedgerRow> CommittedByParentSource { get; set; } = new();
+
+        /// <summary>P2 的未排需求键（P5 用它组装 U）。缺它 ⇒ 重放 U=0（本用例已实测）。</summary>
+        public List<string> UnscheduledDemandKeys { get; set; } = new();
+        /// <summary>P2 的 PI 合法量封顶/拦截明细（P5 据此出真实出口码）。</summary>
+        public Dictionary<string, string> PiLegalQuantityCapped { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> PiLegalQuantityBlocked { get; set; } = new(StringComparer.Ordinal);
+        /// <summary>P2 的合批份额血缘（Task → (Demand, Qty)）；P5 用它生成 AllocationShares。</summary>
+        public Dictionary<string, List<Phase5ShareRow>> AllocationTaskShare { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>一条账目行（Key2/Key3 按账各自使用，空串表示不用）。</summary>
+    internal sealed class Phase5ShareRow
+    {
+        public string DemandKey { get; set; } = string.Empty;
+        public decimal ShareQty { get; set; }
+    }
+
+    internal sealed class Phase5LedgerRow
+    {
+        public string Key1 { get; set; } = string.Empty;
+        public string Key2 { get; set; } = string.Empty;
+        public string Key3 { get; set; } = string.Empty;
+        public decimal Qty { get; set; }
     }
 
     /// <summary>`context.json` 里的单个执行批计划项（对应 `ExecutionBatchPlanEntry`，字段一一对应）。</summary>
@@ -1645,6 +2105,20 @@ internal class PhaseFiveCompression
 
             constraints.ExecutionBatchPlans[kv.Key] = entries;
         }
+
+        // 四本账（v2.32）
+        constraints.SharedSupplyCommittedByEdge.Clear();
+        foreach (var row in snapshot.CommittedByEdge)
+            constraints.SharedSupplyCommittedByEdge[(row.Key1, row.Key2)] = row.Qty;
+        constraints.SharedSupplyConsumedQty.Clear();
+        foreach (var row in snapshot.ConsumedQty)
+            constraints.SharedSupplyConsumedQty[row.Key1] = row.Qty;
+        constraints.SharedSupplyConsumedBySource.Clear();
+        foreach (var row in snapshot.ConsumedBySource)
+            constraints.SharedSupplyConsumedBySource[(row.Key1, row.Key2)] = row.Qty;
+        constraints.SharedSupplyCommittedByParentSource.Clear();
+        foreach (var row in snapshot.CommittedByParentSource)
+            constraints.SharedSupplyCommittedByParentSource[(row.Key1, row.Key2, row.Key3)] = row.Qty;
 
         // 2026-11-20：旧快照无此表 ⇒ 保持空表（按旧锚点回放，不猜）。
         foreach (var kv in snapshot.RawBatchNetByExecutionBatchKey)
@@ -1881,7 +2355,14 @@ internal class PhaseFiveCompression
 
         long swCgPrep = SolverDiagnostics.HotspotStart();
         var occupancy = PhaseFourLocalRepair.BuildResourceOccupancy(tasks, constraints);
+        lock (CrossRepairBreakdownGate)
+        {
+            LastCrossRepairBreakdown.Clear();
+        }
+        var swSub = System.Diagnostics.Stopwatch.StartNew();
         var immovable = PhaseFourLocalRepair.IdentifyImmovableTasks(request, tasks);
+        swSub.Stop();
+        AddBreakdown("IdentifyImmovable", swSub.Elapsed.TotalMilliseconds);
         var demandByKey = request.LogicalProductionDemands.ToDictionary(d => d.LogicalDemandKey);
 
         // P1 整改：非 FORWARD 需求（BACKWARD/MIXED 的 JIT 倒排锚点）**整体按不可移动处理** ⇒
@@ -2027,6 +2508,8 @@ internal class PhaseFiveCompression
         // 供给不足**不静默**（0号位 2026-10-26 四份整改单 P0 ③）：旧实现 `continue` 之后整个需求跳过压实，
         //   结果与「本来就无需压实」**完全同形**，下游分不出「缺料压不动」。需求级去重。
         var materialShortReported = new HashSet<string>(StringComparer.Ordinal);
+        // 2026-12-11：主循环分段计时（纯观测），用于定位 13.6 s 的真实构成。
+        double tMat = 0, tPred = 0, tDyn = 0, tCont = 0, tRes = 0, tSlot = 0;
         foreach (var task in order)
         {
             // R11-2：压实主循环检查点（PV190 实测本循环单跑 12 分钟，此前不可中断）
@@ -2052,9 +2535,11 @@ internal class PhaseFiveCompression
             var floor = request.PlanningStart;
 
             // 1) 物料可用时间（多段 Quantity-Time）；总量不足 → 保持原位不动
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var materialFloor = PhaseFourLocalRepair.GetMaterialEarliestTime(
                 demand.AllocationSequence, demand.NetOutputQty, constraints, request.PlanningStart, out var sufficient,
                 TaskDerivedFloorForCompaction(demand.LogicalDemandKey));
+            tMat += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
             if (!sufficient)
             {
                 if (materialShortReported.Add(task.SourceDraftId))
@@ -2085,6 +2570,7 @@ internal class PhaseFiveCompression
             //     ⇒ 正是 run39 的 `TaskDependency 违反时间约束`。
             //   故此类 Task **一律按不可移动处理**（与「非 FORWARD 需求」同一处置口径，见上方 `immovable`），
             //   **不猜路径**、也**不前拉**。取图成功时行为与整改前逐字一致。
+            var tPred0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (constraints.TryGetRoutingGraph(task.MaterialId, task.RouteCode, task.PathId, out var graph) &&
                 graph.Dependencies.TryGetValue(
                     OperationNodeKey.Of(task.StageCode, task.OperationCode), out var preds) &&
@@ -2109,13 +2595,18 @@ internal class PhaseFiveCompression
                 }
             }
 
+            tPred += System.Diagnostics.Stopwatch.GetTimestamp() - tPred0;
+
             // 3) 跨物料子件完成时间（块4：任务喂任务）；子件未排 → 保持原位不动
+            var tDyn0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var dynFloor = PhaseFourLocalRepair.GetDynamicMaterialFloor(
                 task.SourceDraftId, constraints, completionByDemand, out var childUnavailable);
+            tDyn += System.Diagnostics.Stopwatch.GetTimestamp() - tDyn0;
             if (childUnavailable) continue;
             if (dynFloor > floor) floor = dynFloor;
 
             // 4) P0-08：同 PI 自由份额不得早于连续份额完成（用压实后的最新完成时间；索引直达）
+            var tCont0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!demand.IsContinuation && !string.IsNullOrEmpty(demand.ProductionInstructionNo) &&
                 index.ContinuationByPi.TryGetValue(demand.ProductionInstructionNo!, out var contTasks))
             {
@@ -2126,6 +2617,8 @@ internal class PhaseFiveCompression
                 }
             }
 
+            tCont += System.Diagnostics.Stopwatch.GetTimestamp() - tCont0;
+
             // 5) 保序界：同资源不得越过前序 Task 占用末端（floor）/后继 Task 占用起点（ceil）——绝不重排序
             //   2026-10-28：扫描对象改为**连续 `long[]`**（见上方「同资源连续数组」）。判据**逐字未变**：
             //     · 占用起点 **<** 自身  ⇒ 用其结束时间抬 floor（取最大）
@@ -2135,6 +2628,7 @@ internal class PhaseFiveCompression
             //   floor/ceil 均用 `AddTicks` 在原值上平移，**保留原 DateTimeKind**（`new DateTime(ticks)`
             //   会把 Kind 打成 Unspecified，虽不改比较结果，但没必要留这种差异）。
             var orderCeil = DateTime.MaxValue;
+            var tRes0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (legacyResourceScan && index.ByResource.TryGetValue(resourceId, out var legacySameRes))
             {
                 // ── 差分对照：**整改前的原实现**，一字未改（只供 `APS_PHASE5_LEGACY_RESOURCE_SCAN=1` 使用）──
@@ -2186,6 +2680,8 @@ internal class PhaseFiveCompression
                 }
             }
 
+            tRes += System.Diagnostics.Stopwatch.GetTimestamp() - tRes0;
+
             // floor 已不早于当前位置 → 无前拉空间
             if (floor >= task.PlannedStartTime) continue;
 
@@ -2198,8 +2694,10 @@ internal class PhaseFiveCompression
                 windows.RemoveAll(w => w.Start == myOccStart && w.End == task.PlannedEndTime);
             }
 
+            var tSlot0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var slot = PhaseFourLocalRepair.FindForwardSlot(
                 floor, totalDuration, resourceId, constraints, occupancy, request.PlanningEnd);
+            tSlot += System.Diagnostics.Stopwatch.GetTimestamp() - tSlot0;
 
             if (slot == null)
             {
@@ -2257,6 +2755,12 @@ internal class PhaseFiveCompression
             completionByDemand[task.SourceDraftId] = index.BySource[task.SourceDraftId].Max(t => t.PlannedEndTime);
         }
         SolverDiagnostics.HotspotEnd(swCgLoop, SolverDiagnostics.Hotspot.Phase5CompactLoop);
+
+        var cgFreq = (double)System.Diagnostics.Stopwatch.Frequency;
+        SolveProgressReporter.Report("CG", "Split", 0, 0,
+            $"mat={tMat * 1000.0 / cgFreq:F0}ms pred={tPred * 1000.0 / cgFreq:F0}ms"
+            + $" dyn={tDyn * 1000.0 / cgFreq:F0}ms cont={tCont * 1000.0 / cgFreq:F0}ms"
+            + $" res={tRes * 1000.0 / cgFreq:F0}ms slot={tSlot * 1000.0 / cgFreq:F0}ms");
     }
 
     /// <summary>
@@ -3161,6 +3665,32 @@ internal class PhaseFiveCompression
         //   台账在本方法内只读，故索引生命周期 = 本次调用。
         var ledgerIndex = SharedSupplyLedger.SupplyLedgerIndex.Build(constraints);
 
+        // ── 2026-12-10（真实域 40+ 分钟实测）：**一次建索引**，避免逐子件扫全量需求/任务/血缘 ──
+        //   原实现每 child 调 `BuildTimelineForDemand`，其内部要做三次线性扫描：
+        //     `LogicalProductionDemands.FirstOrDefault`（151,720）、全体 `AllocationLineage`、
+        //     `tasks.Where(SourceDraftId == child)`（517,313）⇒ 子件数 × 66 万次。
+        var lpdIndex = new Dictionary<string, LogicalProductionDemand>(StringComparer.Ordinal);
+        foreach (var d in request.LogicalProductionDemands)
+        {
+            if (d?.LogicalDemandKey is string k) lpdIndex[k] = d;
+        }
+
+        var tasksBySource = new Dictionary<string, List<FinalTaskDraft>>(StringComparer.Ordinal);
+        foreach (var t in tasks)
+        {
+            if (t?.SourceDraftId is not string src) continue;
+            if (!tasksBySource.TryGetValue(src, out var list)) tasksBySource[src] = list = new List<FinalTaskDraft>();
+            list.Add(t);
+        }
+
+        var lineageByDemandKey = new Dictionary<string, List<AllocationLineage>>(StringComparer.Ordinal);
+        foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+        {
+            if (row?.DemandKey is not string dk) continue;
+            if (!lineageByDemandKey.TryGetValue(dk, out var list)) lineageByDemandKey[dk] = list = new List<AllocationLineage>();
+            list.Add(row);
+        }
+
         // 0号位 v2.24 §2.2：把「已落份额」按线性 BOM 折算成每条边的**实际必要量**。
         //   公式抽到 `BuildLandedRequiredByEdge` —— 判定与失败报文必须同一份，
         //   否则「报文说的 required」与「实际拿来比的门槛」会分叉（v1.47 §2.2 强调的正是必要量的可核性）。
@@ -3185,7 +3715,16 @@ internal class PhaseFiveCompression
                 .ToList();
             // 0号位 v2.28 §一（甲）：P5 台账启用「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」。
             //   缺真实 LT / WORK 证明不了时不产事件（该函数内部判定），不会伪造可消费时间。
-            var timeline = SharedSupplyLedger.BuildTimelineForDemand(request, tasks, childKey, constraints);
+            var childLpd = lpdIndex.TryGetValue(childKey, out var lpdHit) ? lpdHit : null;
+            var childTasks = tasksBySource.TryGetValue(childKey, out var tasksHit)
+                ? (IReadOnlyList<FinalTaskDraft>)tasksHit
+                : Array.Empty<FinalTaskDraft>();
+            var childLineage = childLpd?.DemandKey is string childDk
+                               && lineageByDemandKey.TryGetValue(childDk, out var lineageHit)
+                ? (IReadOnlyList<AllocationLineage>)lineageHit
+                : Array.Empty<AllocationLineage>();
+            var timeline = SharedSupplyLedger.BuildTimelineForDemandCore(
+                request, childLpd, childTasks, childLineage, constraints);
 
             // ── 0号位 v2.22 §2.1：**逐父 + 逐来源余额**优先 ──
             //   原口径把「按业务顺序累加必要量」当作消费位置，等价于假定已提交量总是**连续前缀**。
@@ -3759,6 +4298,21 @@ internal class PhaseFiveCompression
         //   现在：无 Task 时取 `StageTimingNodeBuilder` 的**可信**预计完成时间
         //   （有阈值 Stage 用阈值时点），不可信/无事实仍跳过（不猜、不假回落）。
         //   `Build` 会追加追溯注记 ⇒ 用 watermark 回滚，避免与后续正式那一次重复。
+        // 2026-12-10：只给**无任务的子件**（LT-only）建时序，避免 15 万需求全量构建（实测 883 秒）。
+        var leadTimeOnlyKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var kv in constraints.CrossMaterialParentToChildren)
+        {
+            foreach (var childKey in kv.Value)
+            {
+                if (!string.IsNullOrEmpty(childKey)
+                    && !string.Equals(childKey, kv.Key, StringComparison.Ordinal)
+                    && !byDemand.ContainsKey(childKey))
+                {
+                    leadTimeOnlyKeys.Add(childKey);
+                }
+            }
+        }
+
         Dictionary<string, DemandCompletionFact>? leadTimeOnly = null;
         var traceWatermarkForLt = constraints.TraceNotes.Count;
         bool TryGetLeadTimeOnlyEnd(string key, out DateTime end)
@@ -3769,7 +4323,12 @@ internal class PhaseFiveCompression
                 List<DemandCompletionFact> facts;
                 try
                 {
-                    facts = StageTimingNodeBuilder.Build(request, constraints, tasks);
+                    var swBuild = System.Diagnostics.Stopwatch.StartNew();
+                    facts = StageTimingNodeBuilder.Build(
+                        request, constraints, tasks,
+                        leadTimeOnlyKeys.Count == 0 ? null : leadTimeOnlyKeys);
+                    swBuild.Stop();
+                    AddBreakdown("StageTimingBuild", swBuild.Elapsed.TotalMilliseconds);
                 }
                 finally
                 {
@@ -3807,7 +4366,10 @@ internal class PhaseFiveCompression
         // ── 0号位 v2.16 §3：越序判定改用**共享供给台账**（必要量阈值达成时点 + 适用 LT）──
         //   与 P2/P4 同一语义；台账给不出时该边仍按 max(子件完工)+lag（保守，且由硬校验兜底）。
         // 0号位 v2.29 §2.4：带出「账口径不可证」的子件 —— 拿不到可证明必要份额时**不做不安全移动**。
+        var swLedgerSub = System.Diagnostics.Stopwatch.StartNew();
         var ledgerReady = ComputeLedgerReadyTimes(request, tasks, constraints, out var refusedChildren);
+        swLedgerSub.Stop();
+        AddBreakdown("ComputeLedgerReady", swLedgerSub.Elapsed.TotalMilliseconds);
 
         var repaired = 0;
         // 拒修按**需求键去重**计数：同一父件可能在多个 pass 重复失败，不能按轮次累加成“多个父件”。
@@ -3815,8 +4377,17 @@ internal class PhaseFiveCompression
         for (var pass = 0; pass < 4; pass++)
         {
             // 每轮重建占用：上一轮已落位的 Task 必须被本轮看见，否则会二次占用同一槽。
+            var swOcc = System.Diagnostics.Stopwatch.StartNew();
             var occupancy = PhaseFourLocalRepair.BuildResourceOccupancy(tasks, constraints);
+            swOcc.Stop();
+            AddBreakdown("BuildOccupancy", swOcc.Elapsed.TotalMilliseconds);
+
+            var swEdges = System.Diagnostics.Stopwatch.StartNew();
             var any = false;
+            var passEdges = 0;
+            var passViolations = 0;
+            var passReplans = 0;
+            var passReplanMs = 0.0;
 
             foreach (var kv in constraints.CrossMaterialParentToChildren)
             {
@@ -3882,9 +4453,16 @@ internal class PhaseFiveCompression
                 var parentStart = DateTime.MaxValue;
                 foreach (var i in parentIdx)
                     if (tasks[i].PlannedStartTime < parentStart) parentStart = tasks[i].PlannedStartTime;
+                passEdges++;
                 if (parentStart >= requiredStart) continue;
+                passViolations++;
 
-                if (TryReplanDemandAfter(tasks, request, constraints, occupancy, immovable, parentIdx, requiredStart))
+                passReplans++;
+                var swReplanOne = System.Diagnostics.Stopwatch.StartNew();
+                var replanOk = TryReplanDemandAfter(tasks, request, constraints, occupancy, immovable, parentIdx, requiredStart);
+                swReplanOne.Stop();
+                passReplanMs += swReplanOne.Elapsed.TotalMilliseconds;
+                if (replanOk)
                 {
                     any = true;
                     repaired++;
@@ -3892,10 +4470,11 @@ internal class PhaseFiveCompression
                     //   旧实现每 pass 只建一次 occupancy，同一 pass 内后续父件看不到前一个的新占用
                     //   ⇒ 两个父件在「旧占用之外的首个空槽」上会**同时**选中同一段。
                     //   重建次数受 `MaxCrossMaterialRepairs` 上限约束，代价有界。
+                    var swRebuild = System.Diagnostics.Stopwatch.StartNew();
                     occupancy = PhaseFourLocalRepair.BuildResourceOccupancy(tasks, constraints);
-                    // 产品时间线同样要看见刚落位的新位置；否则后续父件的两侧 Setup
-                    // 会按**旧邻接**取前产品（v1.31 §5「ProductTimeline 未更新」）。
                     constraints.ProductTimeline = ResourceProductTimeline.FromTasks(tasks);
+                    swRebuild.Stop();
+                    AddBreakdown("RebuildAfterRepair", swRebuild.Elapsed.TotalMilliseconds);
                     if (repaired >= maxRepairs) break;
                 }
                 else
@@ -3904,6 +4483,12 @@ internal class PhaseFiveCompression
                     refusedKeys.Add(parentKey);
                 }
             }
+
+            swEdges.Stop();
+            SolveProgressReporter.Report("XR", $"Pass{pass + 1}", passEdges, passViolations,
+                $"replans={passReplans} replanMs={passReplanMs:F0} edgeLoopMs={swEdges.Elapsed.TotalMilliseconds:F0}");
+            AddBreakdown("TryReplan", passReplanMs);
+            AddBreakdown("EdgeLoopOther", Math.Max(0, swEdges.Elapsed.TotalMilliseconds - passReplanMs));
 
             if (!any || repaired >= maxRepairs) break;
             foreach (var kv in byDemand)
@@ -4021,6 +4606,8 @@ internal class PhaseFiveCompression
             // 不可移动（锁定/外域）：不得整体平移。
             if (immovable.Contains(task.FinalDraftId))
             {
+                LastReplanRefusal = $"IMMOVABLE {task.SourceDraftId}/{task.StageCode}/{task.OperationCode} "
+                                    + $"res={task.ResourceId} [{task.PlannedStartTime:O},{task.PlannedEndTime:O}]";
                 return false;
             }
 
@@ -4053,6 +4640,52 @@ internal class PhaseFiveCompression
 
                 if (!found.HasValue)
                 {
+                    // 诊断：局部占用里该资源已有多少段、floor 之后最大空档有多大（判断是"真没窗"还是"检索漏"）。
+                    var occCount = localOcc.TryGetValue(rid, out var occList) ? occList.Count : 0;
+                    var maxGapMin = 0.0;
+                    var cursor = floor;
+                    if (localOcc.TryGetValue(rid, out var sorted))
+                    {
+                        foreach (var w in sorted.Where(w => w.End > cursor).OrderBy(w => w.Start))
+                        {
+                            if (w.Start > cursor)
+                            {
+                                var gap = (w.Start - cursor).TotalMinutes;
+                                if (gap > maxGapMin) maxGapMin = gap;
+                            }
+                            if (w.End > cursor) cursor = w.End;
+                        }
+                    }
+                    var tailGap = (request.PlanningEnd - cursor).TotalMinutes;
+                    if (tailGap > maxGapMin) maxGapMin = tailGap;
+
+                    // 再与**资源日历**求交：日历内未被占用、且 ≥ duration 的最大连续空档。
+                    var maxCalFreeMin = 0.0;
+                    if (constraints.ResourceCalendars.TryGetValue(rid, out var cal))
+                    {
+                        var occ = localOcc.TryGetValue(rid, out var o2) ? o2 : new List<TimeWindow>();
+                        foreach (var win in cal.Where(w => w.End > floor).OrderBy(w => w.Start))
+                        {
+                            var segStart = win.Start > floor ? win.Start : floor;
+                            foreach (var o in occ.Where(o => o.End > segStart && o.Start < win.End).OrderBy(o => o.Start))
+                            {
+                                if (o.Start > segStart)
+                                {
+                                    var free = (o.Start - segStart).TotalMinutes;
+                                    if (free > maxCalFreeMin) maxCalFreeMin = free;
+                                }
+                                if (o.End > segStart) segStart = o.End;
+                            }
+                            var tail = (win.End - segStart).TotalMinutes;
+                            if (tail > maxCalFreeMin) maxCalFreeMin = tail;
+                        }
+                    }
+
+                    LastReplanRefusal = $"NO_SLOT {task.SourceDraftId}/{task.StageCode}/{task.OperationCode} "
+                                        + $"res={rid} floor={floor:O} durationMin={duration.TotalMinutes:F1} "
+                                        + $"occSegments={occCount} maxGapMin={maxGapMin:F1} "
+                                        + $"maxCalFreeMin={maxCalFreeMin:F1} "
+                                        + $"planningEnd={request.PlanningEnd:O}";
                     return false;   // 日历内没有合法槽 ⇒ 不修
                 }
 
@@ -6028,6 +6661,8 @@ internal class PhaseFiveCompression
         Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
         IReadOnlyList<UnscheduledTaskResult> unscheduledTasks)
     {
+        Phase5ValidateProfiler.Reset();
+
         // 0号位 v1.7（2026-11-19）：执行批 × 工序 → 执行量合计（Phase4 再拆后按占比分摊 Q_raw）。
         //   本方法内 check#5（物料）与 check#8（物理闭合）共用同一份，保证两处构成口径一致。
         var execQtyByBatchOpForClosure = BuildExecQtyByBatchOp(tasks, constraints);
@@ -6165,6 +6800,7 @@ internal class PhaseFiveCompression
 
         foreach (var task in tasks)
         {
+            using var _tShare = Phase5ValidateProfiler.Enter("ShareLeQty");
             if (sharesByTask.TryGetValue(task.FinalDraftId, out var totalTaskShare))
             {
                 if (totalTaskShare > task.Quantity + 0.001m)
@@ -6381,6 +7017,7 @@ internal class PhaseFiveCompression
 
         foreach (var task in tasks)
         {
+            using var _tMat = Phase5ValidateProfiler.Enter("MaterialTiming");
             foreach (var (compositionDemand, compositionQty) in GetTaskDemandComposition(task, demandByKeyForMaterial, mergeLineage, constraints.RawBatchNetByExecutionBatchKey, execQtyByBatchOpForClosure, constraints))
             {
                 if (!constraints.MaterialAvailability.TryGetValue(compositionDemand.AllocationSequence, out var segments)
@@ -6656,6 +7293,7 @@ internal class PhaseFiveCompression
 
         foreach (var task in tasks)
         {
+            using var _tClosure = Phase5ValidateProfiler.Enter("ClosureQty");
             if (task.IsVirtual) continue;   // 虚拟节点（StageTimingNode）非生产载体，不参与数量闭合
 
             foreach (var (compositionDemand, qty) in GetTaskDemandComposition(task, demandByKeyForClosure, mergeLineage, constraints.RawBatchNetByExecutionBatchKey, execQtyByBatchOpForClosure, constraints))

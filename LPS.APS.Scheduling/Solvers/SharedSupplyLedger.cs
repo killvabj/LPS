@@ -816,19 +816,108 @@ internal static class SharedSupplyLedger
         // 0号位 v2.28 §一（甲）：传了 constraints 才启用「必要 Stage 无工序 ⇒ 前段产出 + 适用 LT」。
         ConstraintContext? constraints = null)
     {
+        // 保留原入口（逐键扫描）。批量调用方（如 P5 跨物料校正逐子件）请改用索引版，
+        // 否则「子件数 × 全量任务/需求/血缘」会退化到分钟级（2026-12-10 实测 40+ 分钟）。
         var lpd = request.LogicalProductionDemands
             .FirstOrDefault(d => string.Equals(d.LogicalDemandKey, childDemandKey, StringComparison.Ordinal));
+        var childTasks = (scheduledTasks ?? Enumerable.Empty<FinalTaskDraft>())
+            .Where(t => t is not null && string.Equals(t.SourceDraftId, childDemandKey, StringComparison.Ordinal))
+            .ToList();
+        var lineageRowsAll = new List<AllocationLineage>();
+        if (lpd is not null && !string.IsNullOrEmpty(lpd.DemandKey))
+        {
+            foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+            {
+                if (row is not null
+                    && string.Equals(row.DemandKey, lpd.DemandKey, StringComparison.Ordinal))
+                {
+                    lineageRowsAll.Add(row);
+                }
+            }
+        }
+
+        return BuildTimelineForDemandCore(request, lpd, childTasks, lineageRowsAll, constraints);
+    }
+
+    /// <summary>
+    /// **索引版入口（P2 试批用）**（2026-12-11，0号位 v1.5 A2-②）：
+    /// 需求与血缘索引挂在 `constraints` 上、一次求解建一次；本方法不再全表扫描。
+    /// 返回值与 <see cref="BuildTimelineForDemand"/> **逐字一致**（同键重复取首条；血缘按
+    /// `lpd.DemandKey` 过滤并保持原顺序）。
+    /// </summary>
+    internal static List<SupplyEvent> BuildTimelineForDemandIndexed(
+        DomainSolveRequest request,
+        IEnumerable<FinalTaskDraft>? scheduledTasks,
+        string childDemandKey,
+        ConstraintContext constraints)
+    {
+        EnsureSupplyIndexes(request, constraints);
+
+        var lpd = constraints.SupplyDemandByKey!.TryGetValue(childDemandKey, out var found) ? found : null;
+        var childTasks = (scheduledTasks ?? Enumerable.Empty<FinalTaskDraft>())
+            .Where(t => t is not null && string.Equals(t.SourceDraftId, childDemandKey, StringComparison.Ordinal))
+            .ToList();
+
+        IReadOnlyList<AllocationLineage> lineageRowsAll = Array.Empty<AllocationLineage>();
+        if (lpd is not null
+            && !string.IsNullOrEmpty(lpd.DemandKey)
+            && constraints.SupplyLineageByDemandKey!.TryGetValue(lpd.DemandKey, out var rows))
+        {
+            lineageRowsAll = rows;
+        }
+
+        return BuildTimelineForDemandCore(request, lpd, childTasks, lineageRowsAll, constraints);
+    }
+
+    /// <summary>
+    /// 建一次「需求键 → 需求」「血缘 DemandKey → 血缘行」索引（挂在 constraints 上，单次求解复用）。
+    /// </summary>
+    internal static void EnsureSupplyIndexes(DomainSolveRequest request, ConstraintContext constraints)
+    {
+        if (constraints.SupplyDemandByKey is not null && constraints.SupplyLineageByDemandKey is not null)
+        {
+            return;
+        }
+
+        var byKey = new Dictionary<string, LogicalProductionDemand>(StringComparer.Ordinal);
+        foreach (var demand in request.LogicalProductionDemands)
+        {
+            if (demand is null || string.IsNullOrEmpty(demand.LogicalDemandKey)) continue;
+            byKey.TryAdd(demand.LogicalDemandKey, demand);   // 同键重复 ⇒ 首条（与原 FirstOrDefault 一致）
+        }
+
+        var lineageByDemandKey = new Dictionary<string, List<AllocationLineage>>(StringComparer.Ordinal);
+        foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+        {
+            if (row is null || string.IsNullOrEmpty(row.DemandKey)) continue;
+            if (!lineageByDemandKey.TryGetValue(row.DemandKey, out var list))
+            {
+                list = new List<AllocationLineage>();
+                lineageByDemandKey[row.DemandKey] = list;
+            }
+            list.Add(row);   // 保持原顺序
+        }
+
+        constraints.SupplyLineageByDemandKey = lineageByDemandKey;
+        constraints.SupplyDemandByKey = byKey;
+    }
+
+    /// <summary>
+    /// **索引版**（2026-12-10）：调用方已把 `lpd / 该子件的 Task / 该需求的血缘行` 预先索引好，
+    /// 本方法不再扫全量集合。语义与 <see cref="BuildTimelineForDemand"/> 逐字一致。
+    /// </summary>
+    internal static List<SupplyEvent> BuildTimelineForDemandCore(
+        DomainSolveRequest request,
+        LogicalProductionDemand? lpd,
+        IReadOnlyList<FinalTaskDraft> childTasks,
+        IReadOnlyList<AllocationLineage> lineageRowsAll,
+        ConstraintContext? constraints = null)
+    {
 
         var nonTask = new List<(decimal Quantity, DateTime? AvailableAt, string? SupplyType, string SourceId)>();
         if (lpd is not null && !string.IsNullOrEmpty(lpd.DemandKey))
         {
-            var lineageRows = new List<AllocationLineage>();
-            foreach (var row in request.AllocationLineage ?? Array.Empty<AllocationLineage>())
-            {
-                if (row is null) continue;
-                if (!string.Equals(row.DemandKey, lpd.DemandKey, StringComparison.Ordinal)) continue;
-                lineageRows.Add(row);
-            }
+            var lineageRows = (IReadOnlyList<AllocationLineage>)lineageRowsAll;
 
             // 0号位 v2.24 §2.3（2026-12-08）：同 `AllocationSequence` 多行**不得坍缩**成同一个来源键。
             //   旧写法一律 `LINEAGE:{seq}` ⇒ 两行同 seq 在四账里是同一来源、同一事件，
@@ -852,9 +941,7 @@ internal static class SharedSupplyLedger
             }
         }
 
-        var tasks = (scheduledTasks ?? Enumerable.Empty<FinalTaskDraft>())
-            .Where(t => t is not null && string.Equals(t.SourceDraftId, childDemandKey, StringComparison.Ordinal))
-            .ToList();
+        var tasks = childTasks;
 
         return BuildTimeline(nonTask, tasks, request.PlanningStart, lpd?.RequiredStageCode,
             request, lpd, constraints);

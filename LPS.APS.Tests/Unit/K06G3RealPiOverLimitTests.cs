@@ -19,10 +19,12 @@ namespace LPS.APS.Tests.Unit;
 /// <list type="bullet">
 ///   <item>PI 原量 1000、Remaining 1000；</item>
 ///   <item>Stage 基线 **StageFreeEligibleQty=67**；</item>
-///   <item>需求净量 **805 / 128（A/B 续作）+ 67（C 自由片）**。</item>
+///   <item>需求净量 **805 / 128（同 WO 续作切片）+ 67（C 自由片）**。</item>
 /// </list>
 ///
-/// <para><b>当前正确基线 = 67/0</b>（5号位 F5-Q v2.0，2号位 r14911：
+/// <para><b>2号位 2026-12-10 更正</b>：67/0 已撤回、67 归属待 0/5 定性；且 r14939 后 805/128 实为 <b>805/195</b>（128 被 195 取代）。本组 128 为 12-09 交付样本原值，保持不变、仅作对照。
+///
+/// <para><b>原记录基线 = 67/0</b>（5号位 F5-Q v2.0，2号位 r14911：
 /// 位置 `LocationKey=PiInventory` 视为入库待转，Stage 实占按桶计）⇒ 自由 67
 /// ⇒ C 自由片 67 可新成批，见 <c>更正基线67_0_C自由片67照排</c>。</para>
 ///
@@ -51,7 +53,7 @@ public sealed class K06G3RealPiOverLimitTests
             (result.SolveTraceNotes ?? Array.Empty<SolveTraceNote>()).Select(n => n.Key + ":" + n.ReasonCode + ":" + n.Message)));
 
         // F5-Q v2.0 基线 67/0 ⇒ 自由 67：
-        // ① A/B 连续片（805、128）是已存在工单的续作，不占新 PI 自由量 ⇒ 照常排下；
+        // ① 同 WO 续作切片（805、128）是已存在工单的续作，不占新 PI 自由量 ⇒ 照常排下；
         // ② C 桶自由片（67）从自由 67 里新取 ⇒ 应新成批并逐工序排下，不得未排。
         var s1 = result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S1").ToList();
         var s2 = result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S2").ToList();
@@ -79,7 +81,7 @@ public sealed class K06G3RealPiOverLimitTests
             (result.SolveTraceNotes ?? Array.Empty<SolveTraceNote>()).Select(n => n.Key + ":" + n.ReasonCode + ":" + n.Message)));
 
         // 旧 clamp 67/67 ⇒ 自由 0：
-        // ① A/B 续作照排；② C 自由片整条被 PI 合法量门禁拦，不得产 Task。
+        // ① 同 WO 续作切片（S1/S2）照排；② C 自由片整条被 PI 合法量门禁拦，不得产 Task。
         var s1 = result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S1").ToList();
         var s2 = result.FinalTasks.Where(t => t.SourceDraftId == "999725_2321/WO:17288733112043#S2").ToList();
         Assert.NotEmpty(s1);

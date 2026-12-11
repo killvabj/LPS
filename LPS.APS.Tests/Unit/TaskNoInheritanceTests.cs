@@ -65,6 +65,53 @@ public class TaskNoInheritanceTests
         taskNo.Length.Should().BeLessThanOrEqualTo(50);   // 列宽 NVARCHAR(50)
     }
 
+    // ── 2026-12-10（PM v1.4 §0.2 第 5 条 I2 六类之二）：B→A 同号、不跨工单借用 ──────────
+    [Fact(DisplayName = "I2 B→A：首轮 B 生成的新号，次轮作为合法旧号被原样继承（不换号）")]
+    public void ResolveTaskNo_先B后A_沿用同一个号()
+    {
+        // 首轮：真无合法旧号 ⇒ B，生成一个新号绑定原 WO。
+        var first = PeggingOrchestrator.ResolveTaskNo(
+            328, Draft("OP1"), "WO777",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            new Dictionary<string, string>(StringComparer.Ordinal));
+
+        first.Should().StartWith("PEGG-328-");
+
+        // 次轮：该号已在该 WO 的正式版本里落过 TaskDispatch ⇒ 反查成旧号 ⇒ A 继承。
+        //   ⚠ 批内缓存用**新的空字典**，确保命中的是「旧号」而不是「本轮同批复用」。
+        var second = PeggingOrchestrator.ResolveTaskNo(
+            328, Draft("OP1"), "WO777",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["WO777"] = first },
+            new Dictionary<string, string>(StringComparer.Ordinal));
+
+        second.Should().Be(first, "B 之后具备合法可继承身份即按 A 连续，每天不得重新生成批次号");
+    }
+
+    [Fact(DisplayName = "I4 一个工单不得借用另一个工单的 TaskNo")]
+    public void ResolveTaskNo_不跨工单借用()
+    {
+        var old = new Dictionary<string, string>(StringComparer.Ordinal) { ["WO-A"] = "PEGG-100-OLDTASK1" };
+
+        var forB = PeggingOrchestrator.ResolveTaskNo(
+            328, Draft("OP1"), "WO-B", old, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        forB.Should().NotBe("PEGG-100-OLDTASK1", "一个 TaskNo 只能绑一个 MES 工单（T-003）");
+        forB.Should().StartWith("PEGG-328-");
+    }
+
+    [Fact(DisplayName = "I4 旧号为空白/PLANNED 类无证来源 ⇒ 按 B 新号，不伪造继承")]
+    public void ResolveTaskNo_旧号空值不伪造()
+    {
+        // 反查表里若出现空号（历史脏行），不得把它当"已继承"写进结果。
+        var old = new Dictionary<string, string>(StringComparer.Ordinal) { ["WO-X"] = string.Empty };
+
+        var taskNo = PeggingOrchestrator.ResolveTaskNo(
+            328, Draft("OP1"), "WO-X", old, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        taskNo.Should().NotBeNullOrWhiteSpace();
+        taskNo.Should().StartWith("PEGG-328-", "空号不是合法旧身份 ⇒ 落 B 分支生成新号");
+    }
+
     [Fact]
     public void ResolveTaskNo_自由份额_新TaskNo()
     {

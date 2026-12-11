@@ -19,7 +19,7 @@ public class SupplyFactTraceService
     }
 
     /// <summary>
-    /// 聚合查询所有供应事实
+    /// 聚合查询所有供应事实（旧裸列表形状，保留兼容；新调用请走 <see cref="QueryPageAsync"/>）。
     /// </summary>
     public async Task<List<SupplyFactTraceDto>> QueryAllAsync(
         string? sourceType = null,
@@ -42,5 +42,36 @@ public class SupplyFactTraceService
         return await _repository.QueryAllAsync(
             sourceType, materialCode, materialId, factoryCode,
             supplyType, sourceDocumentNo, activeOnly, skip, take, ct, allowedFactories);
+    }
+
+    /// <summary>
+    /// 页形状读面（12-10 4号位两件）：`items`＝skip/take 作用在**合并后全量**（分页语义甲案·SQL 下推）；
+    /// `total`＝**当前筛选＋授权范围内**总行数（与 items 同一 WHERE 单源；0=真值不省略；
+    /// take 被夹不影响 total——R3 两确认照办）。
+    /// </summary>
+    public async Task<SupplyFactTracePageDto> QueryPageAsync(
+        string? sourceType = null,
+        string? materialCode = null,
+        int? materialId = null,
+        string? factoryCode = null,
+        string? supplyType = null,
+        string? sourceDocumentNo = null,
+        bool activeOnly = true,
+        int skip = 0,
+        int take = 100,
+        CancellationToken ct = default,
+        IReadOnlySet<string>? allowedFactories = null,
+        string? documentType = null)
+    {
+        if (take <= 0) take = 100;
+        if (take > 500) take = 500;
+        var effSkip = Math.Max(0, skip);
+
+        var (items, total) = await _repository.QueryPageAsync(
+            sourceType, materialCode, materialId, factoryCode,
+            supplyType, sourceDocumentNo, activeOnly, effSkip, take, ct, allowedFactories,
+            documentType);
+
+        return new SupplyFactTracePageDto { Items = items, Total = total, Skip = effSkip, Take = take };
     }
 }

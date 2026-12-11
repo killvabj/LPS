@@ -604,17 +604,28 @@ OPTION (RECOMPILE)";   // P07 v1.7（12-02）：**去掉 SQL 侧外层 ORDER BY�
 //   同批次单命令执行（CREATE/INSERT/SELECT/DROP 一批），池化连接下会话安全（键名同 #tc 纪律：不跨调用）。
 var detailSql = @"
 SET NOCOUNT ON;
-CREATE TABLE #k(K nvarchar(400) NOT NULL, MC nvarchar(100) NULL, CS nvarchar(50) NULL, DF nvarchar(50) NULL, WH nvarchar(50) NULL);
+-- 12-11 函三 Q1＋函六 Q1：#k 追加 RID/OT（四计数原料，与单来源下钻同一 distinct 式）与
+--   SF/ST（跨厂边源/目标厂——LEFT JOIN 边表同逐笔 TraceFromJoins 的键路）；聚合仍全部从 #k 轻扫。
+CREATE TABLE #k(K nvarchar(400) NOT NULL, MC nvarchar(100) NULL, CS nvarchar(50) NULL, DF nvarchar(50) NULL, WH nvarchar(50) NULL,
+                RID bigint NOT NULL, OT nvarchar(50) NULL, SF nvarchar(50) NULL, ST nvarchar(50) NULL);
 INSERT #k
-SELECT DISTINCT " + TraceSourceKeyExpr + @", p.MaterialCode, ISNULL(p.CommitmentStatus, N'UNKNOWN'), ISNULL(p.DemandFactoryCode, N''), ISNULL(p.SupplyWarehouseCode, N'')
+SELECT DISTINCT " + TraceSourceKeyExpr + @", p.MaterialCode, ISNULL(p.CommitmentStatus, N'UNKNOWN'), ISNULL(p.DemandFactoryCode, N''), ISNULL(p.SupplyWarehouseCode, N''),
+       p.RootOrderId, p.OrderType, r.FromFactoryCode, r.ToFactoryCode
 FROM PeggingSupplyAllocation p
+LEFT JOIN APS_BOM_CROSS_FACTORY_EDGE_RAW r ON r.Id = p.CrossFactoryEdgeId
 WHERE p.PlanVersionId = @PlanVersionId
   AND ((@HasDocs = 1 AND p.SupplyDocumentNo IN @Docs) OR (@HasMats = 1 AND p.MaterialCode IN @Mats));
-SELECT mc.K AS SupplySourceKey, mc.Codes, cc.Sts, fc.Fs, wc.Ws
+SELECT mc.K AS SupplySourceKey, mc.Codes, cc.Sts, fc.Fs, wc.Ws,
+       ct.DCnt, ct.SCnt, ct.PCnt, dg.Dirs
 FROM (SELECT K, STRING_AGG(MC, N',') AS Codes FROM (SELECT DISTINCT K, MC FROM #k) a GROUP BY K) mc
 LEFT JOIN (SELECT K, STRING_AGG(CS, N',') AS Sts FROM (SELECT DISTINCT K, CS FROM #k) b GROUP BY K) cc ON cc.K = mc.K
 LEFT JOIN (SELECT K, STRING_AGG(DF, N',') AS Fs FROM (SELECT DISTINCT K, DF FROM #k WHERE DF <> N'') c GROUP BY K) fc ON fc.K = mc.K
-LEFT JOIN (SELECT K, STRING_AGG(WH, N',') AS Ws FROM (SELECT DISTINCT K, WH FROM #k WHERE WH <> N'') d GROUP BY K) wc ON wc.K = mc.K;
+LEFT JOIN (SELECT K, STRING_AGG(WH, N',') AS Ws FROM (SELECT DISTINCT K, WH FROM #k WHERE WH <> N'') d GROUP BY K) wc ON wc.K = mc.K
+LEFT JOIN (SELECT K, COUNT(DISTINCT RID) AS DCnt,
+                  COUNT(DISTINCT CASE WHEN OT = N'SALES_ORDER' THEN RID END) AS SCnt,
+                  COUNT(DISTINCT CASE WHEN OT = N'PRODUCTION_INSTRUCTION' THEN RID END) AS PCnt
+           FROM #k GROUP BY K) ct ON ct.K = mc.K
+LEFT JOIN (SELECT K, STRING_AGG(PAIR, N',') AS Dirs FROM (SELECT DISTINCT K, (SF + N'>' + ST) AS PAIR FROM #k WHERE SF IS NOT NULL AND ST IS NOT NULL) e GROUP BY K) dg ON dg.K = mc.K;
 DROP TABLE #k;";
                 var detailRows = (await _connectionManager.QueryAsync<SupplySetRow>(detailSql,
                     new
@@ -647,6 +658,29 @@ DROP TABLE #k;";
                                 .OrderBy(x => x, StringComparer.Ordinal));
                             g.SupplyWarehouseCode = g.SupplyWarehouseCodes.Count == 1 ? g.SupplyWarehouseCodes[0] : null;
                         }
+                        // 函三 Q1（12-11）：列表四计数出值（与单来源下钻同一 distinct 式——同键必同数）；
+                        //   MaterialCount 亦以 distinct MC 真数覆盖（R5-b 期间列表曾 null，前端短路判据即此）。
+                        g.DemandCount = set.DCnt ?? 0;
+                        g.SalesOrderCount = set.SCnt ?? 0;
+                        g.PiOrderCount = set.PCnt ?? 0;
+                        if (g.MaterialCodes.Count > 0)
+                            g.MaterialCount = g.MaterialCodes.Count;
+                        // 函六 Q1（12-11）：跨厂方向数组（"SF>ST" 去重对；无跨厂边=空数组——键恒在）
+                        if (!string.IsNullOrEmpty(set.Dirs))
+                            foreach (var pair in set.Dirs.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                            {
+                                var ab = pair.Split('>');
+                                if (ab.Length == 2 && !string.IsNullOrWhiteSpace(ab[0]) && !string.IsNullOrWhiteSpace(ab[1]))
+                                    g.CrossFactoryDirections.Add(new PeggingCrossDirectionDto
+                                    {
+                                        SourceFactoryCode = ab[0].Trim(),
+                                        TargetFactoryCode = ab[1].Trim()
+                                    });
+                            }
+                        g.CrossFactoryDirections = g.CrossFactoryDirections
+                            .DistinctBy(x => x.SourceFactoryCode + '>' + x.TargetFactoryCode)
+                            .OrderBy(x => x.SourceFactoryCode, StringComparer.Ordinal)
+                            .ThenBy(x => x.TargetFactoryCode, StringComparer.Ordinal).ToList();
                     }
                 }
             }
@@ -813,21 +847,76 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             Skip = skip, Take = take
         }, CommandType.Text, DatabaseId.APS, commandTimeout: 60)).ToList();
 
+        var items = rows.Select(r => new PeggingDemandLedgerDto
+        {
+            RootOrderId = r.RootOrderId, RootOrderNo = r.RootOrderNo, OrderType = r.OrderType,
+            MaterialCode = r.MaterialCode, MaterialName = r.MaterialName, Uom = r.Uom,
+            RootInstructionNo = r.RootInstructionNo,
+            DemandDueDate = r.DemandDueDate, PromisedDate = r.PromisedDate,
+            DemandFactoryCode = r.DemandFactoryCode,
+            DemandQty = r.DemandQty, AllocatedQtySum = r.AllocatedQtySum, GapQty = r.GapQty,
+            AllocationCount = r.AllocationCount
+        }).ToList();
+
+        await FillDemandNeedByAsync(items, planVersionId, ct);   // 12-11 函二 Q1：A34 NeedBy 页内批投影（失败=键省略，不阻断）
+
         return new PeggingDemandLedgerResultDto
         {
             PlanVersionId = planVersionId,
             Total = rows.Count > 0 ? rows[0].TotalDemands : 0,
-            Items = rows.Select(r => new PeggingDemandLedgerDto
-            {
-                RootOrderId = r.RootOrderId, RootOrderNo = r.RootOrderNo, OrderType = r.OrderType,
-                MaterialCode = r.MaterialCode, MaterialName = r.MaterialName, Uom = r.Uom,
-                RootInstructionNo = r.RootInstructionNo,
-                DemandDueDate = r.DemandDueDate, PromisedDate = r.PromisedDate,
-                DemandFactoryCode = r.DemandFactoryCode,
-                DemandQty = r.DemandQty, AllocatedQtySum = r.AllocatedQtySum, GapQty = r.GapQty,
-                AllocationCount = r.AllocationCount
-            }).ToList()
+            Items = items
         };
+    }
+
+    /// <summary>12-11 函二 Q1：需求行需用日批投影——权威源 A34 `BindingRefs[].NeedBy` 节点最早值，
+    /// 节点键 <c>ORDER_{RootOrderId}_{MaterialCode}_{需求厂Id}</c>（12-04 联合裁决甲口径；按行需求厂取，不跨厂混取——
+    /// 需求厂码经 Factory 字典换 Id，同 P02 lateById/P08 FillLateStates 一族）。
+    /// 无计时行（RAW 原料层等）⇒ NeedBy=null；A34 解析失败静默降级（未提供≠无需求）。</summary>
+    private async Task FillDemandNeedByAsync(List<PeggingDemandLedgerDto> rows, int planVersionId, CancellationToken ct)
+    {
+        if (rows.Count == 0) return;
+        try
+        {
+            var fac = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var f in await _connectionManager.QueryPooledAsync<TraceFactoryCodeRow>(
+                "SELECT Code, Id FROM Factory", new { }, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
+                if (!string.IsNullOrWhiteSpace(f.Code)) fac[f.Code!] = f.Id;
+
+            var keyByRow = new Dictionary<PeggingDemandLedgerDto, string>(rows.Count);
+            foreach (var r in rows)
+            {
+                if (r.RootOrderId is null || r.MaterialCode is null || r.DemandFactoryCode is null
+                    || !fac.TryGetValue(r.DemandFactoryCode, out var fid)) continue;
+                keyByRow[r] = $"ORDER_{r.RootOrderId}_{r.MaterialCode}_{fid}";
+            }
+            if (keyByRow.Count == 0) return;
+
+            var keys = keyByRow.Values.Distinct(StringComparer.Ordinal).ToList();
+            var a34 = (await _connectionManager.QueryPooledAsync<A34NeedByRow>(
+                @"SELECT DemandKey, EvidenceJson FROM APS_DemandStageTimingResult
+                  WHERE PlanVersionId = @Pv AND DemandKey IN @Keys",
+                new { Pv = planVersionId, Keys = keys }, CommandType.Text, DatabaseId.APS, commandTimeout: 15)).ToList();
+
+            var needByByKey = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            foreach (var row in a34)
+            {
+                if (row.DemandKey is null) continue;
+                var (refs, invalid) = A34BindingRefMapper.ParseEvidence(row.EvidenceJson);
+                if (invalid || refs.Count == 0) continue;
+                DateTime? min = null;
+                foreach (var b in refs)
+                    if (DateTime.TryParse(b.NeedBy, null, System.Globalization.DateTimeStyles.RoundtripKind, out var nb))
+                        if (min is null || nb < min) min = nb;
+                if (min is not null) needByByKey[row.DemandKey] = min.Value;
+            }
+            foreach (var r in rows)
+                if (keyByRow.TryGetValue(r, out var k) && needByByKey.TryGetValue(k, out var nbv))
+                    r.NeedBy = nbv;
+        }
+        catch (Exception)
+        {
+            // 降级=NeedBy 全 null（未提供）——不拿客户交期/ETA 顶替，不阻断列表
+        }
     }
 
     /// <summary>P07-R18（12-01）：**物料候选**（编码＋品名＋单位；模糊、limit≤200）——供 P07 F1 可输入下拉。
@@ -959,6 +1048,11 @@ ORDER BY MaterialCode";
         public string? Sts { get; set; }
         public string? Fs { get; set; }
         public string? Ws { get; set; }
+        // 12-11 函三 Q1／函六 Q1
+        public int? DCnt { get; set; }
+        public int? SCnt { get; set; }
+        public int? PCnt { get; set; }
+        public string? Dirs { get; set; }
     }
 
     // ── P07-R4（11-30 4号位件）：**未闭合结果读面**（`APS_UnresolvedCrossFactorySupplyResult`，只读） ──

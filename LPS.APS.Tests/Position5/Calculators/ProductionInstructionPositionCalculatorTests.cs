@@ -58,21 +58,14 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
+        // v1.6 §0.1：三级"完工累计 80/50/20"不再产位置段——无计划规模、无报工工单行 ⇒
+        //   整量受控保留 UNLOCATED@100（数量不隐身、来源不冒充）。旧"差分 30/30/20+缺口20"退场。
         Assert.True(result.IsSuccess);
         Assert.Equal(100m, result.Positions.Sum(p => p.Quantity));
-        Assert.Equal(4, result.Positions.Count);
-
-        var s10Position = result.Positions.First(p => p.StageCode == "S10");
-        Assert.Equal(30m, s10Position.Quantity);
-
-        var s20Position = result.Positions.First(p => p.StageCode == "S20");
-        Assert.Equal(30m, s20Position.Quantity);
-
-        var s30Position = result.Positions.First(p => p.StageCode == "S30");
-        Assert.Equal(20m, s30Position.Quantity);
-
-        var unlocatedPosition = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(20m, unlocatedPosition.Quantity);
+        var single = Assert.Single(result.Positions);
+        Assert.Equal(PositionType.UNLOCATED, single.PositionType);
+        Assert.Equal(100m, single.Quantity);
+        Assert.True(result.Issues.Any(i => i.IssueType == "UNLOCATED_GAP"));
     }
 
     [Fact]
@@ -106,12 +99,16 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
+        // v1.6 §0.1：反向累计（下游>上游）留 DOWNSTREAM_GT_UPSTREAM 诊断，但两侧都不再产位置——
+        //   整量 UNLOCATED@100 受控保留（旧"保守纠偏 S20=60"以动态量为规模依据，已随范式退场）。
         Assert.True(result.IsSuccess);
         Assert.True(result.Issues.Any(i => i.IssueType == "DOWNSTREAM_GT_UPSTREAM"));
 
         var s20Position = result.Positions.FirstOrDefault(p => p.StageCode == "S20");
-        Assert.NotNull(s20Position);
-        Assert.Equal(60m, s20Position.Quantity);
+        Assert.Null(s20Position);
+        var unloc = Assert.Single(result.Positions);
+        Assert.Equal(PositionType.UNLOCATED, unloc.PositionType);
+        Assert.Equal(100m, unloc.Quantity);
     }
 
     [Fact]
@@ -145,14 +142,15 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
+        // v1.6 §0.1：缺中段"下游最小"纠偏以动态完工量为规模——退场。无计划规模 ⇒ UNLOCATED@100 保留；
+        //   Stage 行仍作进度参考可回读（Issues 诊断保持）。
         Assert.True(result.IsSuccess);
         Assert.Equal(100m, result.Positions.Sum(p => p.Quantity));
 
-        var s10Position = result.Positions.First(p => p.StageCode == "S10");
-        Assert.Equal(50m, s10Position.Quantity);
-
-        var s30Position = result.Positions.First(p => p.StageCode == "S30");
-        Assert.Equal(30m, s30Position.Quantity);
+        Assert.DoesNotContain(result.Positions, p => p.StageCode == "S10");
+        Assert.DoesNotContain(result.Positions, p => p.StageCode == "S30");
+        var unloc = Assert.Single(result.Positions);
+        Assert.Equal(PositionType.UNLOCATED, unloc.PositionType);
     }
 
     [Fact]
@@ -197,15 +195,17 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
+        // v1.6 §0.1：Stage 差分片（旧 80−20−30=30@S10 等）退场——XC 20 是真实仓存照记；
+        //   其余 80 无计划/报工规模事实 ⇒ UNLOCATED 受控保留。旧"Stage 重叠扣减后 30"不再生成。
         Assert.True(result.IsSuccess);
         Assert.Equal(100m, result.Positions.Sum(p => p.Quantity));
 
-        var s10Position = result.Positions.FirstOrDefault(p => p.PositionType == PositionType.STAGE_WAITING && p.StageCode == "S10");
-        Assert.NotNull(s10Position);
-        Assert.Equal(30m, s10Position.Quantity);
+        Assert.DoesNotContain(result.Positions, p => p.PositionType == PositionType.STAGE_WAITING);
 
         var xcPosition = result.Positions.First(p => p.PositionType == PositionType.XC);
         Assert.Equal(20m, xcPosition.Quantity);
+        var unloc = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
+        Assert.Equal(80m, unloc.Quantity);
     }
 
     [Fact]
@@ -245,14 +245,15 @@ public class ProductionInstructionPositionCalculatorTests
 
         Assert.True(result.IsSuccess);
 
-        // S10 全部 STAGE_WAITING 切片合计应 = (40+30) - 20 = 50，即 XC 只从该 Stage 总量扣一次。
-        // 旧实现会对每个切片各扣 20 → 40-20=20、30-20=10 合计 30（过度扣减 20）。
+        // v1.6 §0.1：MES 进度派生片（40）退场，池只剩库存派生 30——池化只扣一次的规则本身保留
+        //   （R03-A② 教训仍有效），只是同池行数变化：S10 合计 = 30 − 20 = 10；XC 20 照记；余 70 UNLOCATED。
         var s10Total = result.Positions
             .Where(p => p.PositionType == PositionType.STAGE_WAITING && p.StageCode == "S10")
             .Sum(p => p.Quantity);
-        Assert.Equal(50m, s10Total); // 同 Stage 多切片时 XC 应池化只扣一次
+        Assert.Equal(10m, s10Total);
 
-        // 不得误触发 XC_EXCEEDS_STAGE（单切片 30 或 40 都 > 0，总量 70 远大于 XC 20）
+        Assert.Equal(100m, result.Positions.Sum(p => p.Quantity));
+        // 不得误触发 XC_EXCEEDS_STAGE（池虽缩小，A2 在纯残差/库存池下已跳过，不虚报）
         Assert.False(result.Issues.Any(i => i.IssueType == "XC_EXCEEDS_STAGE"));
     }
 
@@ -761,17 +762,12 @@ public class ProductionInstructionPositionCalculatorTests
         var transitPosition = result.Positions.First(p => p.PositionType == PositionType.INTERPLANT_TRANSIT);
         Assert.Equal(25m, transitPosition.Quantity);
 
-        // F05规则：Transit与Stage互斥去重，Transit应从Stage扣除
-        // Stage原始60 - Transit 25 = 35
-        var stagePosition = result.Positions.First(p => p.PositionType == PositionType.STAGE_WAITING);
-        Assert.Equal(35m, stagePosition.Quantity); // Transit should be deducted from Stage (60 - 25 = 35)
+        // v1.6 §0.1：Stage 累计 60 退出位置供给——"60−25=35"的池化扣减对象已不存在；
+        //   Transit 25 真实照记，其余 75 UNLOCATED 受控保留（互斥规则本身不变，只是无 Stage 片可扣）。
+        Assert.DoesNotContain(result.Positions, p => p.PositionType == PositionType.STAGE_WAITING);
 
-        // 剩余40应该进入UNLOCATED（Stage 60被Transit 25扣除后=35，100-35-25=40）
-        var unlocatedPosition = result.Positions.FirstOrDefault(p => p.PositionType == PositionType.UNLOCATED);
-        if (unlocatedPosition != null)
-        {
-            Assert.Equal(40m, unlocatedPosition.Quantity);
-        }
+        var unlocatedPosition = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
+        Assert.Equal(75m, unlocatedPosition.Quantity);
     }
 
     [Fact]
@@ -801,8 +797,9 @@ public class ProductionInstructionPositionCalculatorTests
         Assert.True(result.IsSuccess);
         Assert.Equal(100m, result.Positions.Sum(p => p.Quantity));
 
+        // v1.6 §0.1：累计 85 不再供位置 ⇒ 全量 100 UNLOCATED 受控保留（旧 15 缺口口径失去规模依据）
         var unlocatedPosition = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(15m, unlocatedPosition.Quantity);
+        Assert.Equal(100m, unlocatedPosition.Quantity);
         Assert.True(unlocatedPosition.IsUnlocated);
 
         Assert.True(result.Issues.Any(i => i.IssueType == "UNLOCATED_GAP"));
@@ -1225,13 +1222,13 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // 差分消重后的互斥位置合计 = 550（S10 250 + S20 300）
+        // v1.6 §0.1：TECH-03 §八"差分互斥合计550"的规模来源=完工累计——整体退出。
+        //   无计划/仓/在途事实 ⇒ 600 全部 UNLOCATED 受控保留（旧 550+50 口径废止）。
         var located = result.Positions.Where(p => p.PositionType != PositionType.UNLOCATED).ToList();
-        Assert.Equal(550m, located.Sum(p => p.Quantity));
+        Assert.Equal(0m, located.Sum(p => p.Quantity));
 
-        // 缺口 50 归 UNLOCATED，最终总量闭合到 600
         var unlocated = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(50m, unlocated.Quantity);
+        Assert.Equal(600m, unlocated.Quantity);
         Assert.Equal(600m, result.Positions.Sum(p => p.Quantity));
         Assert.True(result.IsSuccess);
     }
@@ -1265,14 +1262,13 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // 差分消重：互斥位置合计 500（不是 SUM 1000），且 ≤ ERP 总量 600
+        // v1.6 §0.1："同批货两视角差分消重得 500"以完工累计为规模——累计退出后无位置可消：
+        //   两 Stage 行仅 STAGE_RAW 留读，600 整量 UNLOCATED 保留。"原始值不扩大 PI 总量"红线不变且恒真。
         var located = result.Positions.Where(p => p.PositionType != PositionType.UNLOCATED).ToList();
-        Assert.Equal(500m, located.Sum(p => p.Quantity));
-        Assert.True(located.Sum(p => p.Quantity) <= 600m);
+        Assert.Equal(0m, located.Sum(p => p.Quantity));
 
-        // 总量仍闭合到入参 600（缺口 100 归 UNLOCATED），Stage 原始值不扩大 PI 总量
         var unlocated = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(100m, unlocated.Quantity);
+        Assert.Equal(600m, unlocated.Quantity);
         Assert.Equal(600m, result.Positions.Sum(p => p.Quantity));
         Assert.True(result.IsSuccess);
     }
@@ -1317,21 +1313,16 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // 不扩大 PI 至 650、也不静默改小：整体降级为单条 UNLOCATED，数量 = PI 剩余 600
-        Assert.Equal(1, result.Positions.Count);
-        var downgraded = result.Positions.Single();
-        Assert.Equal(PositionType.UNLOCATED, downgraded.PositionType);
-        Assert.Equal(600m, downgraded.Quantity);
-        Assert.Equal("OVERFLOW_DOWNGRADE", downgraded.SourceKey);
-        Assert.False(result.Positions.Any(p => p.PositionType == PositionType.STAGE_WAITING));
-        Assert.False(result.Positions.Any(p => p.PositionType == PositionType.XC));
+        // v1.6 §0.1：虚超源头（完工累计 600 成位）已退出——不再有 600+50=650 的膨胀，
+        //   §9.7 整体降级路径在本场景无从触发。XC 50 真实照记，余 550 UNLOCATED 受控保留。
+        var xc = Assert.Single(result.Positions, p => p.PositionType == PositionType.XC);
+        Assert.Equal(50m, xc.Quantity);
+        Assert.DoesNotContain(result.Positions, p => p.PositionType == PositionType.STAGE_WAITING);
+        var unloc = Assert.Single(result.Positions, p => p.PositionType == PositionType.UNLOCATED);
+        Assert.Equal(550m, unloc.Quantity);
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "QUANTITY_OVERFLOW");
 
-        // 错误不静默：QUANTITY_OVERFLOW 登记，超出量 50
-        var overflow = result.Issues.FirstOrDefault(i => i.IssueType == "QUANTITY_OVERFLOW");
-        Assert.NotNull(overflow);
-        Assert.Equal(50m, overflow.AffectedQuantity);
-
-        // 总量闭合（Σ=入参 600）⇒ Domain 继续（§18.1「单PI事实冲突」可降级）
+        // 总量闭合（Σ=入参 600）⇒ Domain 继续
         Assert.Equal(600m, result.Positions.Sum(p => p.Quantity));
         Assert.True(result.IsSuccess);
     }
@@ -2037,13 +2028,17 @@ public class ProductionInstructionPositionCalculatorTests
         Assert.Equal(816m, xc.Quantity);
         Assert.Equal("BJ_SURF", xc.StageCode);
 
-        // 完工视图被差分后：254（1070−816）+ 残差142，均@BJ_MACH
-        var stageTotal = result.Positions.Where(p => p.PositionType != PositionType.XC).Sum(p => p.Quantity);
-        Assert.Equal(396m, stageTotal);
-        Assert.All(result.Positions.Where(p => p.PositionType != PositionType.XC),
-            p => Assert.Equal("BJ_MACH", p.StageCode));
+        // v1.6 §0.1：@BJ_MACH 合计 396 数值不变，但**构成变了**——不再是"完工视图 254+残差 142"差分产物，
+        //   而是唯一残差片 = min(planned 1212, R 1212 − 已定位 XC 816)＝缺口封顶结构性互斥（11-27 虚超病根消失）。
+        var machSlices = result.Positions.Where(p => p.PositionType != PositionType.XC).ToList();
+        Assert.Equal(396m, machSlices.Sum(p => p.Quantity));
+        Assert.All(machSlices, p =>
+        {
+            Assert.Equal("BJ_MACH", p.StageCode);
+            Assert.Equal("FIRST_STAGE_RESIDUAL", p.SourceKey);
+        });
 
-        Assert.Contains(result.Issues, i => i.IssueType == "XC_CROSS_STAGE_DEDUCTED" && i.AffectedQuantity == 816m);
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_CROSS_STAGE_DEDUCTED");   // A2 已跳过
         Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_EXCEEDS_STAGE");
         Assert.DoesNotContain(result.Issues, i => i.IssueType == "QUANTITY_OVERFLOW");
     }
@@ -2051,15 +2046,19 @@ public class ProductionInstructionPositionCalculatorTests
     [Fact]
     public async Task XcCrossStage_UnknownOrder_KeepsLegacyOverflowDowngrade()
     {
-        // XC所在Stage不在StagePath（顺序未知）⇒ 不猜、不跨扣：维持原 XC_EXCEEDS_STAGE + §9.7 整体降级出口
+        // v1.6 §0.1：顺序未知的"保守降级"分支服务的是完工视图池的跨扣判断——池退场后无从触发。
+        //   XC 816 照记；残差 396=min(1212, 1212−816) 由缺口封顶保证闭合（与 StagePath 是否在无关）；
+        //   不再产 XC_EXCEEDS_STAGE/OVERFLOW_DOWNGRADE——整批误降级正是 11-18 实案要治的病，现在结构上不存在。
         var result = (await _calculator.CalculateProductionInstructionPositionsAsync(
             new[] { Xcs17106349Shape(withStagePath: false) }, new FrozenFactParameters(), CancellationToken.None)).First();
 
-        Assert.Contains(result.Issues, i => i.IssueType == "XC_EXCEEDS_STAGE");
-        var single = Assert.Single(result.Positions.Where(p => p.PositionType == PositionType.UNLOCATED));
-        Assert.Equal("OVERFLOW_DOWNGRADE", single.SourceKey);
-        Assert.Equal(1212m, result.Positions.Sum(p => p.Quantity));
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_EXCEEDS_STAGE");
         Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_CROSS_STAGE_DEDUCTED");
+        Assert.DoesNotContain(result.Positions, p => p.SourceKey == "OVERFLOW_DOWNGRADE");
+        var xc = Assert.Single(result.Positions, p => p.PositionType == PositionType.XC);
+        Assert.Equal(816m, xc.Quantity);
+        Assert.Equal(1212m, result.Positions.Sum(p => p.Quantity));
+        Assert.True(result.IsSuccess);
     }
 
     [Fact]
@@ -2099,7 +2098,9 @@ public class ProductionInstructionPositionCalculatorTests
         Assert.DoesNotContain(result.Positions, p => p.StageCode == "SB");
         var xc = Assert.Single(result.Positions, p => p.PositionType == PositionType.XC);
         Assert.Equal(800m, xc.Quantity);
-        Assert.Contains(result.Issues, i => i.IssueType == "XC_CROSS_STAGE_DEDUCTED" && i.AffectedQuantity == 800m);
+        // v1.6 §0.1：SA=300 数值同旧，来源改为首Stage残差按缺口封顶（min 1100, 1100−800）——
+        //   "最近上游先扣 500+300" 的跨Stage差分链随完工视图池退场，不再产 XC_CROSS_STAGE_DEDUCTED。
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_CROSS_STAGE_DEDUCTED");
         Assert.DoesNotContain(result.Issues, i => i.IssueType == "XC_EXCEEDS_STAGE");
         Assert.Equal(1100m, result.Positions.Sum(p => p.Quantity));
     }
@@ -2155,6 +2156,8 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = 6,
             FactoryCode = "TJ",
             ErpRemainingQty = erpRemaining,
+            // v1.6 §0.2-5/§11.2.5：C13 真实 D=466（Run999539 台账收讫量）——装载须显式，缺失不得默认0
+            ErpReceivedQty = 466m,
             StagePath = new[]
             {
                 new StagePathFact { StageCode = "TJ_MACH", StageSequence = 1, IsStartStage = true }
@@ -2240,6 +2243,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = input.FactoryId,
             FactoryCode = input.FactoryCode,
             ErpRemainingQty = input.ErpRemainingQty,
+            ErpReceivedQty = 0m,   // v1.6 §0.2-5：本例设定"NC 完工但未收讫"——D=0 须显式声明而非缺行
             StagePath = input.StagePath,
             StageProgress = input.StageProgress,
             OperationProgress = new[]
@@ -2284,6 +2288,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = input.FactoryId,
             FactoryCode = input.FactoryCode,
             ErpRemainingQty = input.ErpRemainingQty,
+            ErpReceivedQty = 466m,   // 同 C13 主形：D 显式；本例验证"分支不套公式"而非"D 未知"
             StagePath = input.StagePath,
             StageProgress = input.StageProgress,
             OperationProgress = input.OperationProgress,
@@ -2304,17 +2309,20 @@ public class ProductionInstructionPositionCalculatorTests
         var result = (await _calculator.CalculateProductionInstructionPositionsAsync(
             new[] { input2 }, new FrozenFactParameters(), CancellationToken.None)).First();
 
-        Assert.Equal(2, result.NextOperationContexts.Count);
-        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 81m);
-        var residualCtx = result.NextOperationContexts.Single(c => c.StartOperationCode == null);
-        Assert.Equal(3m, residualCtx.SliceQty);          // 残差量保留、起点不猜
+        // v1.6 §0.2：NC→{清洗A,清洗B} 为**非必经分支**——不套串行公式、不按"81/3"拆，
+        //   整片 84 Stage级保留 + NEXT_OPERATION_AMBIGUOUS（旧"前沿 81+残差 3"是 rem 差分产物，退场）。
+        var next = Assert.Single(result.NextOperationContexts);
+        Assert.Null(next.StartOperationCode);
+        Assert.Equal(84m, next.SliceQty);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", next.IssueCode);
         Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS");
 
+        // Existing 同判（v1.3 §11.3.1 与 Next 同轨）：阻断片 = 已证 scopeE 整量，不再 81/3 拆
         var ctx = Assert.Single(result.ExistingExecutionContexts);
-        Assert.Contains(ctx.Slices, s => s.StartOperationCode == "J101" && s.SliceQty == 81m);
-        var residualSlice = ctx.Slices.Single(s => s.StartOperationCode == null);
-        Assert.Equal(3m, residualSlice.SliceQty);
-        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", residualSlice.IssueCode);
+        var blocked = Assert.Single(ctx.Slices);
+        Assert.Null(blocked.StartOperationCode);
+        Assert.Equal(84m, blocked.SliceQty);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", blocked.IssueCode);
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -2324,9 +2332,11 @@ public class ProductionInstructionPositionCalculatorTests
     [Fact]
     public async Task CumulativeSlice_StageComplete_ShouldNotFrontierSplit()
     {
-        // 单阶段、Received=0 语义：Stage Good=466（累计切片=已完工未收讫）+ 残差=84（未完工）
-        // 修前：累计切片 466 被前沿差分拆成 {NC:81, 精修:385} → NC 被多排；
-        // 修后：累计切片整段 StartOperationCode=null（Stage 已完成）；残差切片 {NC:81, 精修:3}。
+        // 单阶段、D=0 显式（v1.6 §0.2-5）。
+        // 旧形：Stage 行 466 成"累计切片"（无起点）+ 残差片 {NC:81, 精修:3}——三片来自两条通道。
+        // v1.6 §0.1：累计段退出——位置单片=残差规模 550；三片改由**同一 PlanB 引擎**给：
+        //   e_NC=469、e_精修=466 ⇒ s_NC=81、s_精修=3、尾片=末节点有效完成 466（NO_SUCCESSOR，
+        //   "节点已过≠Stage完工"§3.3-5）——NC 被多排的老病灶依旧为无（DoesNotContain 保留）。
         var input = new ProductionInstructionPositionInput
         {
             ProductionInstructionNo = "PI-C13-P1",
@@ -2335,6 +2345,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = 6,
             FactoryCode = "TJ",
             ErpRemainingQty = 550m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2-5：本例语义即"未收讫"，显式声明
             StagePath = new[]
             {
                 new StagePathFact { StageCode = "TJ_MACH", StageSequence = 1, IsStartStage = true }
@@ -2373,9 +2384,10 @@ public class ProductionInstructionPositionCalculatorTests
         Assert.True(result.IsSuccess);
         Assert.Equal(550m, result.Positions.Sum(p => p.Quantity));
 
-        // 三片：累计 466（无起点）+ 残差 NC 81 + 残差 精修 3
+        // 三片：尾片 466（末节点已过，无起点）+ NC 81 + 精修 3（v1.6：全部出自 PlanB 单轨）
         Assert.Equal(3, result.NextOperationContexts.Count);
-        Assert.Single(result.NextOperationContexts, c => c.StartOperationCode == null && c.SliceQty == 466m);
+        Assert.Single(result.NextOperationContexts, c => c.StartOperationCode == null && c.SliceQty == 466m
+            && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR");
         Assert.Single(result.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 81m);
         Assert.Single(result.NextOperationContexts, c => c.StartOperationCode == "精修" && c.SliceQty == 3m);
 
@@ -2397,6 +2409,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = 6,
             FactoryCode = "TJ",
             ErpRemainingQty = 550m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2-2：D 须显式——缺行=D 未知会整片保留（AMBIGUOUS），本例要测的是"末道真空"不是缺证
             StagePath = new[] { new StagePathFact { StageCode = "TJ_MACH", StageSequence = 1, IsStartStage = true } },
             StageProgress = new[]
             {

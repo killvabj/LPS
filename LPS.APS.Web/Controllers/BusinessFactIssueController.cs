@@ -59,7 +59,7 @@ public class BusinessFactIssueController : ControllerBase
     /// </summary>
     /// <summary>
     /// 11-11（4号位《业务事实问题表工厂视角改版》件 §二）：新增两个可选参数——
-    /// `issueType`（问题类型等值，10 码封闭值域，空串=不过滤）；
+    /// `issueType`（问题类型等值，11 码封闭值域——12-11 方案B新增 ORDER_BOM_INCOMPLETE，SQL 等值透传无枚举拦截，空串=不过滤）；
     /// `keyword`（模糊：BOM 源打 Detail/BOMNO/Parent+ChildMaterialCode 四列，MSC 源无单据号列只打 Detail/MaterialCode；
     ///  CI 排序规则大小写不敏感；**各自源内先过滤**，不跨源取数）。
     /// 同时修复：`factoryCode` 此前被接受但从未下推（列表与计数都丢参）⇒ 现在两路都生效；

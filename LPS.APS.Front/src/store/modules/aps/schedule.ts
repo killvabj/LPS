@@ -70,6 +70,15 @@
  *     （否则「按订单号搜出来」会被本地复核清空＝假故障）。
  *   - ⇒ 页面改问本 store：「这批行是不是**当前关键词**取回来的？」不是 ⇒ 一行都不渲染
  *     （与其它筛选同一口径：旧筛选的行不留在当前筛选下）。
+ *
+ * 2026-12-04：新增 `serverOrderFilterIgnored`（**服务端订单号筛选没生效**）
+ *   （依据 5号位-2026-12-04-复4号位-P04H2复验通过收讫_运行侧r号答复…md §二「生产 8081」行：
+ *    部署环境当前构建**不识别 `orderNo` 这个参数** ⇒ 前端照样把参数发过去、后端照样返回
+ *    **整版任务**（实测带不带该参数同为 402227 行）⇒ 用户以为「按订单号定位了」，
+ *    看到的却是全量＝**假定位**，页面必须说破，而不是让用户自己猜。
+ *   - 判据见 `isServerOrderFilterIgnored`（精确、不会误报；判不出就不提示）。
+ *   - ⚠️ 只判**订单号**一条，不判部门：部门侧有「未配置」伪分组 + `productionDepartmentId` 缺键
+ *     ⇒ 客户端判部门筛选是否生效会**误报**，宁可不提示。
  */
 
 import { defineStore } from 'pinia'
@@ -97,6 +106,32 @@ import { pickDefaultVersion } from './order'
  * 再往下调没有意义：游标翻页每页也要 3s，页太小反而让泳道更空、追加更频繁。
  */
 export const GANTT_PAGE_LIMIT = 4000
+
+/**
+ * 判「服务端订单号筛选**没生效**」（2026-12-04）
+ *
+ * ⚠️ 为什么要自己判：部署环境（`http://10.116.2.75:8081`）当前构建**早于 `orderNo` 参数引入**
+ *   （5号位 2026-12-04 回执：构建号读不到，但由「带不带该参数返回同为 402227 行」反证该构建
+ *   **不识别 `orderNo`**）⇒ 页面照样把参数发过去、后端照样返回**整版任务**
+ *   ⇒ 用户以为「按订单号定位了」，看到的却是全量＝**假定位**，必须说破。
+ *
+ * ✅ 判据**精确、不会误报**：服务端谓词与前端任务行的 `orderNo` 是**同一个**字符串
+ *   （后端谓词 `EXISTS(og.PlanVersionId=@Id AND og.Id=t.OrderId AND og.OrderNo LIKE '%kw%')`；
+ *    任务行的 `orderNo` 也是 `t.OrderId → [Order].OrderNo` 富化来的）
+ *   ⇒ 筛选真生效时**每一行**的 orderNo 都含该词 ⇒ **只要有一行不含 ⇒ 筛选没生效**。
+ * - 判不出（没有行 / 行上没有 orderNo 键）⇒ 一律**当作没这回事**、不提示
+ *   （宁可不提示，不误报）。
+ */
+export function isServerOrderFilterIgnored(
+  orderNo: string | undefined,
+  data: GanttDataDto | null
+): boolean {
+  const kw = (orderNo ?? '').trim().toLowerCase()
+  if (!kw) return false
+  const rows = (data?.tasks ?? []).map((t) => (t.orderNo ?? '').trim()).filter((no) => no !== '')
+  if (!rows.length) return false
+  return rows.some((no) => !no.toLowerCase().includes(kw))
+}
 
 /** 甘特加载窗口（UTC ISO 字符串，与页面时间轴同一口径） */
 export interface GanttWindow {
@@ -133,6 +168,15 @@ export interface ResourceLoadRequest {
   from: string
   to: string
   resourceIds?: number[]
+  /**
+   * 设备分页起点（**仅发现路径生效**＝不传 `resourceIds` 时）
+   *
+   * 2026-12-09（5号位 方案甲 r14862～r14864）：设备排序恒为 `ResourceId` 升序
+   *   ⇒ 分页推进不跳不漏。
+   */
+  resourceOffset?: number
+  /** 设备分页步长（缺省/≤0 ＝ 200，上限 200） */
+  resourceLimit?: number
 }
 
 /**
@@ -225,6 +269,15 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
   const taskListLoadedKeyword = ref('')
 
   /**
+   * 服务端订单号筛选**没生效**（2026-12-04；true ＝ 页面要出提示）
+   *
+   * 触发场景：部署环境（8081）当前构建**不识别 `orderNo`** ⇒ 前端发了参数、后端返回整版任务。
+   * ⇒ 页面必须说破「订单号定位没有生效」，否则用户看到的是一张**假定位**的图。
+   * 判据见模块内 `isServerOrderFilterIgnored`（精确、不会误报）。
+   */
+  const serverOrderFilterIgnored = ref(false)
+
+  /**
    * **全量**版本列表（异常与原因解释页的版本下拉用；2026-11-17）。
    *
    * ⚠️ 与 `versions`（甘特页用，take=30）**分开存**，两个原因：
@@ -283,7 +336,14 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
   }
 
   function resourceLoadKey(id: number, req: ResourceLoadRequest): string {
-    return `${id}|${req.from}|${req.to}|${(req.resourceIds ?? []).join(',')}`
+    return [
+      id,
+      req.from,
+      req.to,
+      (req.resourceIds ?? []).join(','),
+      req.resourceOffset ?? 0,
+      req.resourceLimit ?? 0
+    ].join('|')
   }
 
   function taskListKey(id: number, req: TaskListRequest): string {
@@ -568,6 +628,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
       ganttData.value = data
       ganttWindow.value = win ?? null
       loadedKey = key
+      // 服务端订单号筛选到底生效没有（部署环境旧构建不识别 orderNo ⇒ 假定位）
+      serverOrderFilterIgnored.value = isServerOrderFilterIgnored(win?.orderNo, data)
       // 读到数据 ⇒ 这一版可读 ⇒ 撤掉可见性门提示（版本状态可能已变，如 BUILDING → ACTIVE）
       if (id === currentVersionId.value) versionBlocked.value = null
     } catch (err) {
@@ -783,6 +845,8 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
         from: request.from,
         to: request.to,
         resourceIds: request.resourceIds,
+        resourceOffset: request.resourceOffset,
+        resourceLimit: request.resourceLimit,
         signal: ctrl.signal
       })
       if (ctrl.signal.aborted || pendingResourceLoadKey !== key) return
@@ -975,6 +1039,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     loadedTaskListKey = null
     taskListLoadedKeyword.value = ''
     taskListError.value = null
+    serverOrderFilterIgnored.value = false
   }
 
   return {
@@ -1002,6 +1067,7 @@ export const useScheduleStore = defineStore('aps.schedule', () => {
     taskListLoading,
     taskListError,
     taskListLoadedKeyword,
+    serverOrderFilterIgnored,
     effectiveBucketWidth,
     bucketGroups,
     unscheduledBucketRows,

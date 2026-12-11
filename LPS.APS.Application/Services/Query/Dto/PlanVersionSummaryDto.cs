@@ -25,7 +25,10 @@ public class PlanVersionSummaryDto
     public int? TotalTasks { get; set; }
     public int? SourceScheduleRunId { get; set; }
     public DateTime? ActivatedAt { get; set; }
-    /// <summary>失败原因（G9 schema-gap：PlanVersion 表无 ErrorMessage 列，须 2号位 DDL 变更后填充；当前恒为 null，见 v1.1 规格 §五 G9）</summary>
+    /// <summary>失败原因——**12-11 P10-R3 裁 B：版本层不提供**（键保留恒 null=缺键）。
+    /// 分工：Run 层=`runs.errorMessage`；域级失败/阻断事实=`domain-status.reason/reasonCode`（G8）。
+    /// 理由：一 Run 多域多 PV，PV 级重复列=同一事实多本账＋需未授权 DDL；**禁把 Run errorMessage 复制到版本行冒充版本原因**。
+    /// 若 0/2 后续裁 A（补列），本键填充、既有键零变更。</summary>
     public string? ErrorMessage { get; set; }
     public DateTime CreatedAt { get; set; }
 

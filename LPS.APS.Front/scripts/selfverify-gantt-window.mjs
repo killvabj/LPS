@@ -9,6 +9,13 @@
  *   逐条改坏 ⇒ 对应 GT 必须转红 ⇒ 再还原。探针假绿比没探针更坏。
  *
  * GROUP=gantt 是纯静态组，不登录，无 dev 登录频控问题。
+ *
+ * 2026-12-08：视图页签撤数字（用户指令「把页签上的数值都去掉吧。只显示页签的名称即可」）
+ *   ⇒ 原 GT101 的第三条变异（「Tab 徽标改回窗口总数」，锚点 `>{{ taskListTotal }}</span`）
+ *     **随徽标一起作废**（锚点已不存在 ⇒ 会报 MISSING-MUTATION-ANCHOR）⇒ 换成 GT144 的两条：
+ *     ① 把 `.view-tab-count` 徽标加回「资源负荷」页签；
+ *     ② 把计数表达式（`{{ mesTotalText }}`）塞回「MES 衔接」页签（不带 class）。
+ *     两条分别锁 GT144 的两个子判据（无徽标类名 / 页签区不渲染计数表达式）。
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -51,6 +58,7 @@ const cases = [
   if (currentVersionId.value !== null) {
     void scheduleStore.loadCurrent(currentGanttWindow())
     void scheduleStore.loadBuckets(currentBucketWindow())
+    loadLoadRate()
   }
 })
 `,
@@ -262,7 +270,7 @@ const cases = [
     id: 'GT50',
     file: STORE,
     from: 'if (row.bucketStart == null) continue',
-    to: "if (row.bucketStart == null || row.bucketStart >= bucketsWindow.value!.from) continue"
+    to: 'if (row.bucketStart == null || row.bucketStart >= bucketsWindow.value!.from) continue'
   },
   {
     // 改用 domainKey 分组 ⇒ 版本域恒相同，所有资源并成一组，应转红
@@ -279,42 +287,45 @@ const cases = [
     to: '(buckets.value?.items ?? []).filter((r) => r.bucketStart != null)'
   },
 
-  /* ===== GT51–GT57：第 2 步 负荷带图层落地（2026-10-30）===== */
+  /* ===== GT51–GT57：第 2 步 负荷带图层 → **2026-12-04 整块撤除（甲方案）** =====
+   * 判据已反转：GT51/GT52/GT56/GT57 由「图层存在」改为「图层已不存在」
+   *   ⇒ 反向破坏的方式也反转：**把负荷带写回去**才能打红。
+   */
   {
-    // 不注册图层 ⇒ 负荷带画不出来，应转红
+    // 把 load-band prop 写回组件 ⇒ 应转红
     id: 'GT51',
     file: DHX,
-    from: 'loadBandLayerId = ganttApi.addTaskLayer((task: DhxGanttTask) => renderLoadBand(task)) as',
-    to: 'loadBandLayerId = null as'
+    from: '    showActual?: boolean\n',
+    to: '    showActual?: boolean\n    loadBands?: unknown[]\n'
   },
   {
-    // 图层不只画泳道行 ⇒ 任务行上也画，语义错，应转红
-    //（锚点带函数头：同一句 `task.type !== 'project'` 在泳道占用图层里也有一处）
+    // 把负荷带渲染器写回组件 ⇒ 应转红
     id: 'GT51',
     file: DHX,
-    from: "const renderLoadBand = (task: DhxGanttTask) => {\n  if (task.type !== 'project') return null",
-    to: 'const renderLoadBand = (task: DhxGanttTask) => {\n  if (false) return null'
+    from: 'const cloneTask = (task: any): DhxGanttTask =>',
+    to: 'const renderLoadBand = (task: DhxGanttTask) => null\nconst cloneTask = (task: any): DhxGanttTask =>'
   },
   {
-    // 去掉图层 CSS 类名 ⇒ 画出来没样式，应转红
+    // 把负荷带图层句柄写回组件 ⇒ 应转红
     id: 'GT51',
     file: DHX,
-    from: "cell.className = 'dhx-load-band-cell'",
-    to: "cell.className = 'dhx-load-band-cell-x'"
+    from: 'const forceClearDragState = () => {',
+    to: 'let loadBandLayerId = null\nconst forceClearDragState = () => {'
   },
   {
-    // 页面不接线 ⇒ 图层拿不到数据，应转红
+    // 把 :load-bands 接线写回页面 ⇒ 应转红
     id: 'GT52',
     file: GANTT,
-    from: ':load-bands="loadBands"',
-    to: ':load-bands="[]"'
+    from: '        :qty-unit="sharedQtyUnit"',
+    to: '        :load-bands="loadBands"\n        :qty-unit="sharedQtyUnit"'
   },
   {
-    // 负荷带不取自桶分组 ⇒ 画的是别的东西，应转红
+    // 页面不再取桶 ⇒ 「未排期 N」提示与空窗兜底失去数据源 ⇒ 应转红（取数必须保留）
     id: 'GT52',
     file: GANTT,
-    from: 'for (const group of scheduleStore.bucketGroups) {',
-    to: 'for (const group of []) {'
+    from: 'void scheduleStore.loadBuckets(currentBucketWindow())',
+    to: 'void Promise.resolve()',
+    all: true
   },
   {
     // 不判 -1 ⇒ 桶侧未分配行落不到未分配泳道，应转红
@@ -325,16 +336,17 @@ const cases = [
   },
   {
     // 不建未分配泳道 ⇒ 那批任务无处可去，应转红
+    // ⚠️ 2026-12-04：锚点跟着源码走（旧名 `hasUnassignedTasks` 早就不在代码里 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT53',
     file: GANTT,
-    from: 'if (hasUnassignedTasks.value) {',
+    from: 'if (hasTrueUnassigned) {',
     to: 'if (false) {'
   },
   {
     // 窗口边界改回 toISOString ⇒ 折成 UTC，数据窗比可见轴早 8 小时，应转红
     id: 'GT54',
     file: GANTT,
-    from: 'function wallClock(d: dayjs.Dayjs): string {\n  return d.format(\'YYYY-MM-DDTHH:mm:ss\')\n}',
+    from: "function wallClock(d: dayjs.Dayjs): string {\n  return d.format('YYYY-MM-DDTHH:mm:ss')\n}",
     to: 'function wallClock(d: dayjs.Dayjs): string {\n  return d.toISOString()\n}'
   },
   {
@@ -345,25 +357,48 @@ const cases = [
     to: '<ElTooltip v-if="false" placement="bottom" :show-after="100">'
   },
   {
-    // 桶宽改用请求值而非后端实际生效值 ⇒ 降级后画错，应转红
+    // 把桶→图形的换算写回页面 ⇒ 应转红
     id: 'GT56',
     file: GANTT,
-    from: 'const unit = scheduleStore.effectiveBucketWidth',
-    to: 'const unit = scheduleStore.bucketUnit'
+    from: 'function bucketUnitForSpan(spanDays: number): GanttBucketUnit {',
+    to: 'function addBucketUnit(startIso: string, unit: GanttBucketUnit): string {\n  return startIso\n}\nfunction bucketUnitForSpan(spanDays: number): GanttBucketUnit {'
   },
   {
-    // 按窗口 from 裁首桶 ⇒ 丢掉窗头跨窗任务的负荷，应转红
+    // 页面又去读生效桶宽（桶→图形那套回来了）⇒ 应转红
     id: 'GT56',
     file: GANTT,
-    from: '      if (!row.bucketStart) continue',
-    to: '      if (!row.bucketStart || row.bucketStart >= dateRange.value.from) continue'
+    from: 'function bucketUnitForSpan(spanDays: number): GanttBucketUnit {',
+    to: 'function bucketUnitForSpan(spanDays: number): GanttBucketUnit {\n  void scheduleStore.effectiveBucketWidth'
   },
   {
-    // 去掉「仅按资源视图」门控 ⇒ 在无法归组的维度上硬画，应转红
+    // 把维度门控写回页面 ⇒ 应转红
     id: 'GT57',
     file: GANTT,
-    from: "const loadBandVisible = computed(() => groupBy.value === 'resource')",
-    to: "const loadBandVisible = computed(() => true)"
+    from: 'function bucketUnitForSpan(spanDays: number): GanttBucketUnit {',
+    to: "const loadBandVisible = computed(() => groupBy.value === 'resource')\nfunction bucketUnitForSpan(spanDays: number): GanttBucketUnit {"
+  },
+
+  /* ===== GT142：负荷信息以行悬停文案给出（2026-12-04 甲方案）===== */
+  {
+    // 去掉悬停卡里的「工时」行 ⇒ 负荷信息随负荷带撤除后彻底消失 ⇒ 应转红
+    id: 'GT142',
+    file: GANTT,
+    from: '        ...(laneHours > 0 ? [`工时：${laneHours} h`] : [])',
+    to: ''
+  },
+  {
+    // 工时不再要求「计划起止齐备」⇒ 缺一端的任务被算成假 1 h ⇒ 应转红
+    id: 'GT142',
+    file: GANTT,
+    from: '        t.plannedStartTime && t.plannedEndTime\n',
+    to: '        true\n'
+  },
+  {
+    // 改用桶体的 loadHours（整条工时记进起点桶 ⇒ 桶级虚高）⇒ 应转红
+    id: 'GT142',
+    file: GANTT,
+    from: '          ? sum + hoursBetween(t.plannedStartTime, t.plannedEndTime)',
+    to: '          ? sum + (t.loadHours ?? 0)'
   },
 
   /* ===== GT100：KPI 行不显示任务数/版本总数（2026-11-04 二改）===== */
@@ -412,40 +447,59 @@ const cases = [
   },
   {
     // 把工具栏「剩余 N 条」加回来（与域计数之和恒等 ⇒ 纯重复）⇒ 应转红
+    // ⚠️ 2026-12-08：锚点跟着源码走 —— 原锚点（`<span v-if="keyword.trim()" class="search-hint"> 命中 …`）
+    //   已不存在（那一段现在按 `hasLocalFilter || serverLocatorOn` 渲染、且文案带「已加载 N 条」）
+    //   ⇒ 旧锚点会报 MISSING-MUTATION-ANCHOR（= 这一条其实没验过，坑 #17）。
     id: 'GT101',
     file: GANTT,
-    from: `<span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>`,
-    to: `<span v-if="keyword.trim()" class="search-hint"> 命中 {{ filteredTasks.length }} 条 </span>
-        <span v-if="keyword.trim()" class="search-hint"> 剩余 {{ filteredTasks.length }} 条 </span>`
+    from: `          命中 {{ filteredTasks.length }} 条 / 已加载 {{ loadedTaskCount }} 条
+          <template v-if="serverOrderNo"> · 已按订单号「{{ serverOrderNo }}」定位</template>
+        </span>`,
+    to: `          命中 {{ filteredTasks.length }} 条 / 已加载 {{ loadedTaskCount }} 条
+          <template v-if="serverOrderNo"> · 已按订单号「{{ serverOrderNo }}」定位</template>
+        </span>
+        <span class="search-hint"> 剩余 {{ filteredTasks.length }} 条 </span>`
   },
   {
-    // Tab 徽标改回窗口总数（而不是当前生效条数）⇒ 应转红
-    id: 'GT101',
+    // 页签上把数字徽标加回来 ⇒ GT144（页签只留名称）应转红
+    id: 'GT144',
     file: GANTT,
-    from: '>{{ taskListTotal }}</span',
-    to: '>{{ ganttData?.totalTasks ?? 0 }}</span'
+    from: `          资源负荷
+        </button>`,
+    to: `          资源负荷
+          <span class="view-tab-count">{{ loadRateHeatmap.rows.length }}</span>
+        </button>`
+  },
+  {
+    // 页签上把计数表达式塞回来（不带 class）⇒ GT144（页签区不渲染计数）应转红
+    id: 'GT144',
+    file: GANTT,
+    from: `          MES 衔接
+        </button>`,
+    to: `          MES 衔接
+          <span>{{ mesTotalText }}</span>
+        </button>`
   },
 
   /* ===== GT102：切版本清掉上一版的资源筛选（11-04 用户反馈：TZP 在甘特上没有任务） ===== */
   {
     // 切版本时不清资源多选 ⇒ resourceIds 直接发给后端 ⇒ 新版本没这些资源 ⇒ 后端回 0 条
+    // ⚠️ 2026-12-04：锚点跟着源码走（旧锚点含已删行 ⇒ 变异是空操作 ⇒ 自证假绿）
     id: 'GT102',
     file: GANTT,
-    from: `  selectedResourceIds.value = []
-  void scheduleStore.loadCurrent(currentGanttWindow())`,
-    to: `  void scheduleStore.loadCurrent(currentGanttWindow())`
+    from: '  selectedResourceIds.value = []',
+    to: '  selectedResourceIds.value = [1]'
   },
   {
     // 切版本不重取数据 ⇒ 沿用上一版窗口的数据
+    // ⚠️ 2026-12-04：锚点用「切版本 watch 独有」的两行（serverOrderNo 清空紧接 loadCurrent），
+    //   否则会命中 ganttWindow watch 里同名的 loadCurrent ⇒ 变异打在别的 watch 上（空操作）。
     id: 'GT102',
     file: GANTT,
-    from: `  void scheduleStore.loadCurrent(currentGanttWindow())
-  void scheduleStore.loadBuckets(currentBucketWindow())
-})
-`,
-    to: `  void scheduleStore.loadBuckets(currentBucketWindow())
-})
-`
+    from: `  serverOrderNo.value = ''
+  void scheduleStore.loadCurrent(currentGanttWindow())`,
+    to: `  serverOrderNo.value = ''
+  void Promise.resolve()`
   },
 
   /* ===== GT103：窗口空时提示任务真实区间 + 一键跳转 ===== */
@@ -505,7 +559,7 @@ const cases = [
     file: GANTT,
     from: '  let tasks = ganttData.value?.tasks ?? []',
     to: '  let tasks = (ganttData.value?.tasks ?? []).filter((t) => domainFilter.value.includes(t.domainKey))'
-  },
+  }
 
   /* ===== E19（10-29 改判据）不在本脚本 =====
    * E19 位于 `verifyExplanationFreeze`（GROUP=e-freeze，每个用例都要起新进程登录一次），
@@ -552,7 +606,9 @@ for (const c of cases) {
   }
   const others = out
     .split('\n')
-    .filter((l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果'))
+    .filter(
+      (l) => l.includes('❌') && !mine.includes(l) && !l.includes('失败：') && !l.includes('结果')
+    )
     .map((l) => l.trim().slice(0, 40))
   console.log(
     `${c.id}: ${red ? 'RED ✅' : 'STILL-GREEN ❌'} | 其它红项=${others.length ? others.join(' / ') : '无'}`

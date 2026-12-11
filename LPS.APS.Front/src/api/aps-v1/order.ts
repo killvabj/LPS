@@ -65,6 +65,14 @@
  *     ⇒ 前端把它当**版本态**（照 message 原文说明、**不重试**），不当网络错误（见 store `versionBlocked`）。
  *   - ⚠️ 本批**只盖上面四个端点**：`/{id}` 详情、`/{id}/tree`、`/pool`、`bom-structure`、`stage-plan`
  *     **未加门**（后端 §五明说未覆盖）⇒ 那几个端点的错误语义不变。
+ *
+ * 2026-12-05：**BOM 结构树补定位键/关联键/需求厂/三注记**（依据 5号位 2026-12-05
+ *   《致4号位-P02P03三层展示接口合同_定位关联键与数量语义与空态 v1.0》§二；后端已入库 **r14753/r14754**，
+ *   dev 实测有值：订单 14701238／PV 999692 ⇒ 节点带 `nodeKey`/`mergedDemandKey`/`demandFactoryBasis`）：
+ *   - 节点六键：`nodeKey`（结构行定位键）／`mergedDemandKey`（合并需求关联键）／`demandFactoryCode`
+ *     ＋`demandFactoryId`／`demandFactoryBasis`／`demandFactoryEdgeRaw`。
+ *   - 结果三注记：`nodeKeyBasis`／`mergedDemandKeyBasis`／`supplyLedgerBasis`（**原样展示，不得改称**）。
+ *   - ⚠️ **键面变了、形状没变** ⇒ 本方法**零改动**（DTO 侧补字段即可）。
  */
 
 import { apsHttp } from './http'
@@ -287,6 +295,9 @@ export const orderApi = {
    * ⚠️ `planVersionId` 必填；`skipNodes`/`takeNodes` 只切 `nodes[]`（`nodesTotal` 是全子树计数，不随页变）。
    * ⚠️ 200 体内有**多个分态**（`OK`/`NO_LINK`/`NO_BOM`/`AMBIGUOUS`/`QUERY_ERROR` ＋ `scopeDenied`），
    *   都是**业务分态不是错误** ⇒ 前端分开说，禁合并成一句「无 BOM」。
+   *
+   * 2026-12-05：节点另带**定位键/关联键/需求厂六键**、结果另带**三注记**
+   *   （依据 5号位 2026-12-05 三层展示接口合同 §二，后端 r14753/r14754）⇒ **端点与形状零改动**。
    */
   async getBomStructure(
     orderId: number,

@@ -2,6 +2,110 @@
 /**
  * APS V1 4号位 — 订单/需求计划（页面 2）
  *
+ * 2026-12-09（**深链「去订单列表」带的 `?orderNo=` 被丢弃**· 用户报「地址栏有订单号，列表却不是这个订单」）：
+ *   - **现象**：从「异常与原因解释」页点「去订单列表」过来，地址栏是 `?orderNo=P14959627`，
+ *     列表却是该版本的全量（近期订单窗口 74884 条），**那一单根本没被筛出来**。
+ *   - **根因**：本页**只读 `route.query.planVersionId`**，从不读 `route.query.orderNo`
+ *     ⇒ 解释页那三条链接（`src/store/modules/aps/explanation.ts` 三处「去订单列表」）的参数被整段丢弃。
+ *   - **处置**：挂载时（**无快照那一支**）读 `route.query.orderNo` ⇒ **落成可见的订单号筛选**
+ *     （订单号框有值、「已选条件」出标签）⇒ 不再是「地址栏有、页面不认」。
+ *     口径同 P11 供给追溯页的 `applyUrlFilter()`（本页此前没有这一层）。
+ *   - ⚠️ **深链一律不套默认交期窗口**（按「交货日期不限」查）：那一单的交期可能落在窗口外
+ *     （P14959627 交期 2025-09-13）⇒ 套了窗口就是 0 条 ⇒ 又是「看不到那一单」。
+ *   - 后端零改动；解释页那三条链接补 `planVersionId`（同一版里的那一单 ⇒ 链接自洽）。
+ *
+ * 2026-12-09（**用户报「我没搜这个订单号，列表却只剩这一单」· 实看复现 ⇒ 修「看不见的暗条件」**）：
+ *   - **现象**：订单列表只剩 1 条（用户没在搜它），筛选框却是空的、「已选条件」也是空的
+ *     ⇒ 页面看着没筛，后台却还按某个订单号筛着。
+ *   - **根因**：本页**组件重新挂载**时（切去别的页再回来、或路由 query 变化触发
+ *     `<component :key="route.fullPath">` 重建）⇒ 页面上的**筛选输入框是本地 ref，已重置为空**；
+ *     而 `aps.order` 的 `query` 是**应用级**的（切页不重置）⇒ 里面还留着上一轮的
+ *     `orderNo` / `productionInstructionNo` ⇒ 变成**看不见的暗条件**。
+ *     实看复现（`scripts/check-p02-stale-filter.mjs`）：搜 P14959627 → 切到甘特再回本页
+ *     ⇒ 请求里仍带 `orderNo=P14959627`，而订单号框是空的。
+ *   - **处置**：**没有「上一个 P02 筛选位置」快照时，挂载先把 store 里残留的筛选清掉**
+ *     （`orderStore.clearFilter()`）再落默认交期区间 ⇒ 页面可见状态与后台查询永远一致。
+ *     从 P03 回来的那条路径**照旧**按快照还原（筛选框与条件一起回来，本来就一致）。
+ *   - 后端零改动。
+ *
+ * 2026-12-08（**依据 5号位 2026-12-08《执行批数量列三问答毕…》Q1/Q2/Q3**，后端零改动）：
+ *   - **Q1 产生条件**（后端代码判据原文 `!demand.IsContinuation && !demand.NoSplitMerge`）：
+ *     只有**本轮新排、允许拆合**的需求会拿到执行批身份；**跨版本已在执行的连续份额**
+ *     （上版滚存、开工中）按裁决**不拆不合** ⇒ **恒无双键**
+ *     ⇒ 那些行**没有「整批」这个概念，不是漏数**。
+ *   - ⇒ 本页「生产任务」表的「执行批数量」列：**空值行补悬停**（原先只有列头一句，
+ *     读到「未提供」的人无从判断是漏数还是按设计没有）；
+ *     **列头 title 换成共用文案**（P05 清单与本页同源，见 `src/constants/apsExecutionBatch.ts`）。
+ *   - **Q2 键语义补两个精确点**：① 该值＝**整批需求净产出量**（≠本行这一道工序的数量；
+ *     行量含良率放大，良率<100% 时本行**大于**批净量）；② 归组粒度＝**批键 × Stage**
+ *     ⇒ **不跨订单、不跨 Stage**（同批同 Stage 的多道工序行共享同键同量）。
+ *     ⇒ 页脚说明同步更正。
+ *   - **Q3 默认排序**：**不改**（计划开始升序是冻结契约）⇒ 本页无排序项，**零改动**。
+ *
+ * 2026-12-07（**后端补键 ⇒「晚到」回补显示**，依据 5号位 2026-12-07《复4号位-R1晚到已补键走甲口径
+ *   supplyLateCount 与 Undetermined 双键_R2树节点仓码仓名已投影同字典_Q2Q3Q4收讫…》§一 R1，
+ *   落码 r14807/r14808；dev 实测 PV 999725：O20427252 ⇒ late=0/undet=2、P16548960 ⇒ 0/0、
+ *   无承接行的单**两键都不出**）：
+ *   - **「供给问题概要」格回补「晚到」行**：读 `supplyLateCount`（晚到行数）＋
+ *     **`supplyLateUndeterminedCount`（待定行数）**，口径＝甲（承接行 `ETA` vs A34 需用日）。
+ *   - ⚠️ **两键并读（后端明令）**：`late=0` 且 `undet>0` 时**只显「晚到 0」＝把不可判定说成准时**
+ *     ⇒ 待定数必须一起显（「晚到 0（待定 2）」）。
+ *   - ⚠️ **两键都不出＝该订单无承接行**（≠ 0）⇒ 显「晚到 未提供」（不拿 0 顶替）。
+ *   - ⚠️ **本条推翻了同日早些时候「晚到整行撤除」的处置**：那时的前提是「后端没这个键」，
+ *     现在键已落且有值 ⇒ 按真值显示。
+ *
+ * 2026-12-07（**用户指令「这两列呢」＋「为啥晚到未提供，是否需要显示出来」＋「来源仓库没提供为啥」**）：
+ *   - **「生产任务」表的「关键路径」「锁定」两列整块撤除**（用户圈了这两列问「这两列呢」）：
+ *     dev 实测（8 个 ACTIVE 版本、5000+ 任务抽样，含按 id 倒序）`isCriticalPath=true` 与
+ *     `isLocked=true` **全库 0 条**（两键恒在，是 `false` 不是缺键）；
+ *     `isLocked` 写侧**硬编码 `false`**（`PeggingOrchestrator.cs:3344/3593`）⇒ 人工保护/锁定能力
+ *     整体后移 V1.1 ⇒ 该列永远「未启用」；关键路径求解器是真的（1号位 `CriticalPathCalculator`）
+ *     但当前库里没有真值 ⇒ 该列永远「否」⇒ **决策价值为零** ⇒ 撤列
+ *     （同甘特 P05 清单「不渲染该列」的既有裁决；甘特 P06 任务详情仍保留关键路径三态，信息不丢）。
+ *     相应地撤掉页脚说明里那两行（原文讲的是这两列的意思）。
+ *   - **「供给问题概要」里写死的「晚到 未提供（需用日无源）」整行撤除**：
+ *     后端订单列表行级摘要**没有晚到这个键**（`OrderListItemDto` 只有 supplyGapCount/supplyGapQty，
+ *     后端自注「晚到无源 ⇒ 不出键」，`OrderQueryRepository.cs:316-317`）⇒ 前端每行摆一条
+ *     **永远算不出来**的数（同「最早 NeedBy」整列撤除的先例）⇒ 撤掉；后端补键后再按真值显示。
+ *     ⚠️ 后端不出的**前提在新版本已不成立**（实测 PV 999725：承诺状态全 COMMITTED、采购在途行有
+ *     ETA/已知可用时间）⇒ 已就此出函请后端复核并补键（2026-12-07 回执 §一）。
+ *     ⇒ **已被本文件头上一条取代**：后端 12-07 已补两键 ⇒ 晚到按真值回补显示。
+ *   - **「供应承接」表的「来源仓库」改为优先用承接行自带的仓码/仓名**：
+ *     ⚠️ 原口径（D1，2026-11-20）的前提「PSA `supplyWarehouseCode` 全 0 填充」**已过期** ——
+ *     后端后来把仓码/仓名写进了承接行并投影到 `OrderPeggingDto`（r14589/r14590/r14592），
+ *     dev 实测新版本承接行 35/35 行都有真实仓码与仓名（库存类 33 行、在途 2 行）。
+ *     而前端自己拼的兜底（供给事实行）**只覆盖「采购在途」一类来源**（库存/在制/跨厂 0 行）
+ *     ⇒ 库存类供给**永远**显「未提供」⇒ 不能当主路径。
+ *     ⇒ 现在的顺序：① 承接行自带的仓 → ② 供给事实行（兜底，老版本 PV 承接行没带仓码时）→ ③ 未提供。
+ *
+ * 2026-12-07（**用户指令：订单详情抽屉「供应承接」表四处改**）：
+ *   - **标题**「Pegging 供应承接」→「**供应承接**」（Pegging＝后端表名 `PeggingSupplyAllocation`，
+ *     不是工厂用户说的话）。
+ *   - **「ETA」列撤除**：它**不是**「人工到货时间」——人工到货时间是 `ProcurementManualEtaOverride.ManualEta`
+ *     （人工覆盖值；2号位算 Effective ETA ＝ 人工 ?? ERP ?? 放行日＋默认LT）；
+ *     PSA 上的 `ETA` ＝**原预计到达时间**（ERP 口径）。
+ *     ⚠️ 死列：5号位 2026-12-02 核实 `PeggingSupplyAllocation.ETA` 全表 **0/4,058,382**；
+ *     2026-12-07 dev 实测本单 9 行、P07 样本 100 行皆空 ⇒ 渲染出来永远是一格「—」。
+ *   - **「供应方式」列撤除**：PSA `SupplyMode` 实测**全 null**；且**值域对不上**
+ *     （PSA 实体＝STAGE_HANDOFF／INTER_FACTORY_ORDER／PURCHASE_IN_TRANSIT，
+ *      前端 `SUPPLY_MODE_LABELS` 备的是 MAKE／PURCHASE／OUTSOURCE）⇒ 将来后端给值会显英文码。
+ *     工厂用户要判断的「从哪来、够不够」已由「来源类型／来源工厂／来源仓库／承接数量」覆盖。
+ *   - **「履约承诺」列改显中文**（`commitmentStatusLabel`：COMMITTED→已承诺／CONFIRMED→已确认／
+ *     ESTIMATED→估算／NOT_COMMITTED→未承诺／缺键→未提供）。
+ *     ⚠️ **缺键 ≠ 未承诺**（后端护栏语义表）⇒ 缺省用「未提供」，不许解释成「未承诺」。
+ *   - **「可用时间」列保留**：它**有真值**（`KnownAvailableTime`，本次分配可用时间；
+ *     P07 供给追溯样本 100 行里 4 行有值，仅 PIPELINE 在途子集有）⇒ 不是死列，删了会丢信息。
+ *
+ * 2026-12-07（**用户指令：订单详情抽屉里「生产任务」表两处改**）：
+ *   - **「工序」列尾部那段「Seq N」撤除**（原 `Seq {{ row.operationSeq }}`）：
+ *     工厂用户看的是「哪道工序」；工序序数对本单判断没有作用 ⇒ 不占位、不显示。
+ *     ⚠️ DTO 键 `operationSeq` **仍在**（甘特页仍在用），本处只是不显示。
+ *   - **「开始」「结束」两列补年份**：原用 `formatUtcMonthDayHM`（`MM-DD HH:mm`，无年份）
+ *     ⇒ 改 `formatUtcDateTime`（`YYYY-MM-DD HH:mm`）。
+ *     ⚠️ 原口径的坑：跨年排产时「12-28 → 01-05」看不出是**跨年**。
+ *     ⇒ 相应地从 import 里去掉不再使用的 `formatUtcMonthDayHM`（本页其余两处用的是
+ *     `formatUtcMonthDay`／`formatUtcDate`，**不受影响**）。
+ *
  * 2026-12-03：**计划版本可见性门**（依据 5号位 2026-12-03《P02 只读池化入口已上线，请复验四发并发…
  *   预期 13.6 降至 4.2～4.5…》§五，PV 可见性门 r14678）：
  *   - 后端对**非 ACTIVE/ARCHIVED** 的计划版本，P02 四端点（列表 / summary / delivery-kpi / facets）
@@ -458,14 +562,14 @@ import {
   triggerBusinessEntry,
   businessEntryErrorText
 } from '@/api/aps-v1'
+import { formatUtcDate, formatUtcDateTime, formatUtcMonthDay } from '@/utils/datetime'
 import {
-  formatUtcDate,
-  formatUtcDateTime,
-  formatUtcMonthDay,
-  formatUtcMonthDayHM
-} from '@/utils/datetime'
+  EXECUTION_BATCH_QTY_COLUMN_HINT,
+  EXECUTION_BATCH_QTY_MISSING_TITLE
+} from '@/constants/apsExecutionBatch'
 import type { BusinessEntrySubmission, DeliveryKpiRowDto, OrderListItemDto } from '@/api/aps-v1'
 import {
+  commitmentStatusLabel,
   customerSegmentLabel,
   ORDER_TYPE_LABELS,
   orderTypeLabel,
@@ -1817,10 +1921,19 @@ function taskMaterialText(row: OrderTaskDto): string {
 }
 
 /**
- * 供给侧仓库解析（2026-11-20；D1）。
+ * 供给侧仓库解析（2026-11-20；D1；2026-12-07 修正）。
  *
- * ⚠️ PSA 的 `supplyWarehouseCode` 全 0 填充（5号位 11-20 复函 D1 实测 99,564/99,564 为空）
- *   ⇒ 承接表的「来源仓库」列**不再显示那一列**，改由供给事实行解析；查不到显「未提供」。
+ * ⚠️ **D1 的前提已过期**：2026-11-20 复函实测 PSA `supplyWarehouseCode` 全 0 填充（99,564/99,564 为空），
+ *   当时才改走**供给事实行**（采购在途档案）解析。
+ *   但后端随后把仓码/仓名**写进了承接行并投影到 `OrderPeggingDto`**
+ *   （5号位 2026-12-01 短知会 §二，r14589/r14590/r14592；仓名取 `ext_MES_ProcessCode_View` 字典），
+ *   且 dev 实测新版本（PV 999725）**承接行 35/35 行都有真实仓码与仓名**
+ *   （库存类供给 33 行、采购在途 2 行，全部有值）。
+ *   ⇒ 现在**优先用承接行自带的仓码/仓名**；供给事实行只作**兜底**（老版本承接行没带仓码时）。
+ *
+ * ⚠️ 供给事实行只覆盖「采购在途」一类来源（dev 实测 2026-12-04：`sourceType` 只有 `SUPPLY_PIPELINE`，
+ *   `SUPPLY_INVENTORY` / `SUPPLY_WIP` / `SUPPLY_INTER_FACTORY` 都是 0 行）⇒ 库存类供给**永远查不到**，
+ *   所以它不能当主路径用（这正是 D1 口径在库存类行上永远显示「未提供」的原因）。
  */
 const { resolve: resolveWarehouses, warehouseText, warehouseHint } = useSupplyWarehouse()
 watch(
@@ -1834,6 +1947,45 @@ watch(
   { immediate: true }
 )
 
+/** 承接行自带的仓码/仓名（后端写侧已有值时优先；两个都没有 ⇒ 空串） */
+function pegWarehouseSelf(row: {
+  supplyWarehouseCode?: string | null
+  supplyWarehouseName?: string | null
+}): { code: string; name: string } {
+  const code = (row.supplyWarehouseCode ?? '').trim()
+  const name = (row.supplyWarehouseName ?? '').trim()
+  return { code, name }
+}
+
+/**
+ * 承接表「来源仓库」的显示文字
+ *
+ * 优先级：① 承接行自带的仓名/仓码（后端已写）→ ② 供给事实行解析（兜底）→ ③ 「未提供」。
+ */
+function pegWarehouseText(row: {
+  materialCode?: string | null
+  supplyDocumentNo?: string | null
+  supplyWarehouseCode?: string | null
+  supplyWarehouseName?: string | null
+}): string {
+  const self = pegWarehouseSelf(row)
+  if (self.name) return self.code ? `${self.name}（${self.code}）` : self.name
+  if (self.code) return self.code
+  return warehouseText({ poNo: row.supplyDocumentNo, materialCode: row.materialCode })
+}
+
+/** 承接表「来源仓库」的悬停说明（说清这格的仓是从哪儿来的） */
+function pegWarehouseTip(row: {
+  materialCode?: string | null
+  supplyDocumentNo?: string | null
+  supplyWarehouseCode?: string | null
+  supplyWarehouseName?: string | null
+}): string {
+  const self = pegWarehouseSelf(row)
+  if (self.name || self.code) return '来源：本单承接行记录的来源仓库（仓名取仓库字典）。'
+  return warehouseHint({ poNo: row.supplyDocumentNo, materialCode: row.materialCode })
+}
+
 // ===== P02 行展开 → P03 独立详情（同一端点、同一组件、同一正式 PV）=====
 /**
  * 地址栏参数 → 数字（非法/缺省 ⇒ null，不当 0） */
@@ -1841,6 +1993,16 @@ function numParam(v: unknown): number | null {
   const raw = Array.isArray(v) ? v[0] : v
   const n = Number(raw)
   return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/**
+ * URL 文本参数（取第一个；空串当没有）
+ *
+ * ⚠️ 2026-12-09：解释页「去订单列表」带的 `?orderNo=` 此前被整段丢弃 ⇒ 本页开始认它。
+ */
+function textParam(v: unknown): string {
+  const raw = Array.isArray(v) ? v[0] : v
+  return typeof raw === 'string' ? raw.trim() : ''
 }
 
 /**
@@ -1980,16 +2142,40 @@ onMounted(async () => {
   if (snap) {
     // 从 P03 回来 ⇒ 回到离开时的筛选与页码（切版本已清空筛选，这里再落回来）
     await applyP02Snapshot(snap, pvFromUrl)
-  } else if (pvFromUrl) {
-    if (pvFromUrl !== planVersionId.value) {
+  } else {
+    // ⚠️ 2026-12-09（用户报「没搜订单号，列表却只剩那一单」· 实看复现）：
+    //   **没有快照 ⇒ 页面上的筛选框全是空的**（组件被重新挂载过，本地 ref 已重置），
+    //   而 `aps.order` 的 `query` 是**应用级**的（切页不重置）⇒ 里面可能还留着上一轮的
+    //   `orderNo` / `productionInstructionNo` 等条件 ⇒ 那些条件变成**看不见的暗条件**
+    //   （页面看着没筛，后台还按它筛；用户点「全部」把交期清掉后就只剩那一单）。
+    // ⇒ 没有快照时**必须先把 store 里残留的筛选清掉**，再落默认交期区间。
+    orderStore.clearFilter()
+    // ⚠️ 切版本会**清空筛选**（store 语义）⇒ 必须先切版本、再落筛选。
+    if (pvFromUrl && pvFromUrl !== planVersionId.value) {
       await orderStore.setPlanVersion(pvFromUrl)
     }
-    await applyRange(activeRange.value)
-  } else {
-    // 默认交期区间随版本一起落上（否则第一屏是 2016 年的历史订单）；
-    // 区间先落进 store，再统一刷列表 + KPI，避免连打两次列表。
-    setRangeFilter(activeRange.value)
-    await orderStore.refresh(true)
+    // ⚠️ 2026-12-09（**深链**「去订单列表」带 `?orderNo=`：解释页那三条链接）：
+    //   地址栏带了订单号 ⇒ **落成可见的订单号筛选**（订单号框有值、「已选条件」出标签）
+    //   ⇒ 不再是「地址栏有、页面不认」。
+    // ⚠️ **深链不套默认交期窗口**（按「交货日期不限」查）：那一单的交期可能落在窗口外
+    //   （P14959627 交期 2025-09-13）⇒ 套了窗口就是 0 条 ⇒ 又是「看不到那一单」。
+    const orderNoFromUrl = textParam(route.query.orderNo)
+    if (orderNoFromUrl) {
+      setRangeFilter('all')
+      // 文本框被改了值 ⇒ 抑制一次防抖 watch（否则它会再打一次请求、还把页码重置成 1）
+      if (orderNoInput.value !== orderNoFromUrl) {
+        suppressTextWatch.value = true
+        orderNoInput.value = orderNoFromUrl
+      }
+      await orderStore.applyFilter({ orderNo: orderNoFromUrl })
+    } else if (pvFromUrl) {
+      await applyRange(activeRange.value)
+    } else {
+      // 默认交期区间随版本一起落上（否则第一屏是 2016 年的历史订单）；
+      // 区间先落进 store，再统一刷列表 + KPI，避免连打两次列表。
+      setRangeFilter(activeRange.value)
+      await orderStore.refresh(true)
+    }
   }
 })
 
@@ -2665,19 +2851,37 @@ onActivated(() => {
               <span v-else class="muted">—</span>
             </span>
 
-            <!-- 供给问题概要：后端行级摘要（缺口行数 / 缺口量）；缺键＝未提供（不拿 0 顶替）。
-                 晚到数后端恒不出键（订单需用日无来源，不可计算）⇒ 固定显「未提供（需用日无源）」。 -->
+            <!-- 供给问题概要：后端行级摘要（缺口行数 / 缺口量 / 晚到行数 + 判不出行数）；
+                 缺键＝未提供（不拿 0 顶替）。
+                 ⚠️ 2026-12-07（**后端补键后回补**：依据 5号位 2026-12-07《复4号位-R1晚到已补键走甲口径
+                   supplyLateCount 与 Undetermined 双键…》§一 R1，落码 r14807/r14808）：
+                   · 晚到＝**两键并读**：`supplyLateCount`（晚到行数）＋ `supplyLateUndeterminedCount`（判不出行数）。
+                   · ⚠️ **`late=0` 且 `undet>0` 时只显「晚到 0」＝把不可判定说成准时**（后端明令的错误渲染）
+                     ⇒ 判不出的行数必须跟着显出来。
+                   · ⚠️ **两键都不出＝该订单无承接行**（≠ 0）⇒ 显「晚到 未提供」。
+                   · 判不出口径＝（有 ETA 无需用日）∪（有需用日无 ETA）的行数；
+                     两侧皆缺的行不入分母、不算判不出（后端 §一）。
+                 ⚠️ 2026-12-08（用户「量和待定啥意思」⇒ **改大白话措辞**，用户拍板「带行 + 判不出」）：
+                   · 「缺口 N（量 M）」→「缺口 N 行（差 M）」——括号里那个数＝**差多少量**
+                     （后端未随键给单位 ⇒ 前端**不补单位**，与「数量(单位)」列不混用）。
+                   · 「晚到 N（待定 M）」→「晚到 N 行（判不出 M 行）」——「待定」是内部词，
+                     工厂用户看不懂 ⇒ 改成「判不出」（到货时间或要用的时间缺一侧、说不准会不会晚）。
+                   · ⚠️ **只改措辞、不改并读形态**：两键仍必须一起显（后端明令）。 -->
             <div v-else-if="col.key === 'supplyIssue'">
               <div v-if="row.supplyGapCount != null">
-                缺口 {{ row.supplyGapCount }}
+                缺口 {{ row.supplyGapCount }} 行
                 <span v-if="row.supplyGapQty != null" class="muted">
-                  （量 {{ row.supplyGapQty }}）
+                  （差 {{ row.supplyGapQty }}）
                 </span>
               </div>
               <div v-else class="muted">缺口 未提供</div>
-              <div class="muted cell-sub" title="订单需用日无来源，晚到行数无法计算">
-                晚到 未提供（需用日无源）
+              <div v-if="row.supplyLateCount != null">
+                晚到 {{ row.supplyLateCount }} 行
+                <span v-if="row.supplyLateUndeterminedCount != null" class="muted">
+                  （判不出 {{ row.supplyLateUndeterminedCount }} 行）
+                </span>
               </div>
+              <div v-else class="muted">晚到 未提供</div>
             </div>
 
             <!-- 工艺阶段/未排概要：后端行级摘要（工艺阶段数 / 已排阶段数 / 未排阶段数）；
@@ -2842,9 +3046,11 @@ onActivated(() => {
           </ElDescriptions>
         </div>
 
-        <!-- ===== Pegging 供应承接 ===== -->
+        <!-- ===== 供应承接 ===== -->
+        <!-- ⚠️ 2026-12-07（用户指令）：标题由「Pegging 供应承接」改为「供应承接」
+             —— Pegging 是后端表名（`PeggingSupplyAllocation`），不是工厂用户说的话。 -->
         <div class="detail-section">
-          <h4 class="section-title">Pegging 供应承接</h4>
+          <h4 class="section-title">供应承接</h4>
           <ElTable :data="detailPegging" size="small" border>
             <ElTableColumn prop="allocationSequence" label="序号" width="60" align="right" />
             <!-- 2026-12-02：物料列提到「来源类型」前面（用户指令第 6 条：先看是哪件料，再看它从哪来） -->
@@ -2854,24 +3060,14 @@ onActivated(() => {
             </ElTableColumn>
             <ElTableColumn prop="allocatedQty" label="承接数量" width="90" align="right" />
             <ElTableColumn prop="supplyFactoryCode" label="来源工厂" width="90" />
-            <!-- 来源仓库（2026-11-20；D1）：PSA 的 supplyWarehouseCode 全 0 填充
-                 ⇒ 改走**供给事实行**（采购在途档案的存储地点），查不到显「未提供」 -->
+            <!-- 来源仓库（2026-11-20 起走供给事实行；2026-12-07 改为**优先用承接行自带的仓码/仓名**）：
+                 后端已把仓码/仓名写进承接行并投影到本 DTO（r14589/r14590/r14592），
+                 而供给事实行只覆盖「采购在途」一类来源 ⇒ 库存类供给永远查不到 ⇒ 不能当主路径。
+                 承接行没有仓码时（老版本 PV）才回落到供给事实行；都查不到显「未提供」。 -->
             <ElTableColumn label="来源仓库" min-width="150" show-overflow-tooltip>
               <template #default="{ row }">
-                <ElTooltip
-                  :content="
-                    warehouseHint({
-                      poNo: row.supplyDocumentNo,
-                      materialCode: row.materialCode
-                    })
-                  "
-                  placement="top"
-                >
-                  <span>
-                    {{
-                      warehouseText({ poNo: row.supplyDocumentNo, materialCode: row.materialCode })
-                    }}
-                  </span>
+                <ElTooltip :content="pegWarehouseTip(row)" placement="top">
+                  <span>{{ pegWarehouseText(row) }}</span>
                 </ElTooltip>
               </template>
             </ElTableColumn>
@@ -2886,18 +3082,35 @@ onActivated(() => {
                 <span v-else class="muted">—</span>
               </template>
             </ElTableColumn>
-            <ElTableColumn label="ETA" width="130">
-              <template #default="{ row }">
-                {{ formatUtcDateTime(row.eta) }}
-              </template>
-            </ElTableColumn>
+            <!-- ⚠️ 2026-12-07（用户指令）：**「ETA」列撤除**
+                 · 它**不是**「人工到货时间」：人工到货时间是另一条线
+                   （`ProcurementManualEtaOverride.ManualEta`＝人工覆盖值，2号位算
+                   Effective ETA ＝ 人工 ?? ERP ?? 放行日＋默认LT）；
+                   PSA 上的 `ETA` ＝**原预计到达时间**（ERP 口径）。
+                 · 死列：5号位 2026-12-02 核实 `PeggingSupplyAllocation.ETA` **全表 0/4,058,382**；
+                   2026-12-07 dev 实测本单 9 行 ETA 全空、P07 供给追溯样本 100 行也全空
+                   ⇒ 渲染出来永远是一格「—」⇒ 整列撤除（不是「缺值」，是没数据）。
+                 · ⚠️ 后端键 `eta` 仍在 DTO 里（P07 追溯页同键），本处只是不显示。 -->
             <ElTableColumn label="可用时间" width="130">
               <template #default="{ row }">
                 {{ formatUtcDateTime(row.knownAvailableTime) }}
               </template>
             </ElTableColumn>
-            <ElTableColumn prop="commitmentStatus" label="履约承诺" width="90" />
-            <ElTableColumn prop="supplyMode" label="供应方式" width="90" />
+            <!-- 履约承诺（2026-12-07 用户指令）：改显中文，别把后端码 COMMITTED 直接甩给用户
+                 · 词典 `COMMITMENT_STATUS_LABELS`（已承诺／已确认／估算／未承诺／未提供）。
+                 · ⚠️ **缺键 ≠ 未承诺**（后端护栏语义表）：缺键显「未提供」，
+                   **不得**解释成「未承诺」⇒ 用 `commitmentStatusLabel(v, '未提供')` 的缺省。 -->
+            <ElTableColumn label="履约承诺" width="90">
+              <template #default="{ row }">
+                {{ commitmentStatusLabel(row.commitmentStatus) }}
+              </template>
+            </ElTableColumn>
+            <!-- ⚠️ 2026-12-07（用户指令）：**「供应方式」列撤除**
+                 · 死列：PSA `SupplyMode` 实测全 null（本单 9 行、P07 样本 100 行皆空）。
+                 · 且**值域对不上**：PSA 实体上是 STAGE_HANDOFF／INTER_FACTORY_ORDER／
+                   PURCHASE_IN_TRANSIT，而前端 `SUPPLY_MODE_LABELS` 备的是 MAKE／PURCHASE／OUTSOURCE
+                   ⇒ 将来后端真给值，这里会显英文码 ⇒ 撤掉更干净。
+                 · 工厂用户要判断的「这批料从哪来、够不够」，已由「来源类型／来源工厂／来源仓库／承接数量」覆盖。 -->
             <template #empty>
               <ElEmpty description="该订单暂无 Pegging 承接记录" :image-size="60" />
             </template>
@@ -2909,12 +3122,13 @@ onActivated(() => {
           <h4 class="section-title">生产任务</h4>
           <ElTable :data="detailTasks" size="small" border>
             <ElTableColumn prop="taskNo" label="任务号" width="110" show-overflow-tooltip />
-            <!-- 工序：名在前、码在后（2026-12-02 补 `operationName`；回执 §二） -->
+            <!-- 工序：名在前、码在后（2026-12-02 补 `operationName`；回执 §二）
+                 ⚠️ 2026-12-07（用户指令）：原尾部还有一段「Seq N」（工序序数）⇒ 撤除
+                    —— 工厂用户看的是「哪道工序」，序数对本单判断没有作用 -->
             <ElTableColumn label="工序" width="180" show-overflow-tooltip>
               <template #default="{ row }">
                 <span>{{ taskOperationName(row) }}</span>
                 <span class="muted">（{{ row.operationCode ?? '工序码未提供' }}）</span>
-                <span class="muted">Seq {{ row.operationSeq }}</span>
               </template>
             </ElTableColumn>
             <!-- 阶段（2026-12-02 补 `stageCode`/`stageName`；回执 §二） -->
@@ -2946,25 +3160,39 @@ onActivated(() => {
               </template>
             </ElTableColumn>
             <!-- 执行批数量（2026-12-02 补 `stageExecutionBatchQty`；回执 §二）
-                 ⚠️ 这是**整批**的数量，与上面「净产出 / 计划加工」（本行这一道工序的数量）是两个数 -->
+                 ⚠️ 这是**整批**的数量，与上面「净产出 / 计划加工」（本行这一道工序的数量）是两个数
+                 2026-12-08（同日，据 5号位 12-08 执行批数量三问答毕 Q1/Q2）：
+                   列头 title 换成共用文案（整批需求净产出量 ＋ 归组粒度＝批键×Stage）；
+                   空值行补**同一句**悬停（连续份额按设计不拆不合 ⇒ 没有「整批」概念，不是漏数）。 -->
             <ElTableColumn
               label="执行批数量"
               width="100"
               align="right"
-              title="整批的数量（同一执行批的多道工序共享同一个任务号与同一个整批数量）"
+              :title="EXECUTION_BATCH_QTY_COLUMN_HINT"
             >
               <template #default="{ row }">
-                <span>{{ row.stageExecutionBatchQty ?? '未提供' }}</span>
+                <span
+                  v-if="row.stageExecutionBatchQty != null"
+                  :title="EXECUTION_BATCH_QTY_COLUMN_HINT"
+                >
+                  {{ row.stageExecutionBatchQty }}
+                </span>
+                <span v-else class="muted" :title="EXECUTION_BATCH_QTY_MISSING_TITLE">
+                  未提供
+                </span>
               </template>
             </ElTableColumn>
+            <!-- 开始/结束：⚠️ 2026-12-07（用户指令）：原用 `formatUtcMonthDayHM`（MM-DD HH:mm，无年份）
+                 ⇒ 改为 `formatUtcDateTime`（YYYY-MM-DD HH:mm，带年份）—— 跨年排产时「12-28 → 01-05」
+                 看不出是跨年 -->
             <ElTableColumn label="开始" width="125">
               <template #default="{ row }">
-                {{ formatUtcMonthDayHM(row.plannedStartTime) }}
+                {{ formatUtcDateTime(row.plannedStartTime) }}
               </template>
             </ElTableColumn>
             <ElTableColumn label="结束" width="125">
               <template #default="{ row }">
-                {{ formatUtcMonthDayHM(row.plannedEndTime) }}
+                {{ formatUtcDateTime(row.plannedEndTime) }}
               </template>
             </ElTableColumn>
             <ElTableColumn label="状态" width="90">
@@ -2972,28 +3200,23 @@ onActivated(() => {
                 <ElTag size="small">{{ TASK_STATUS_LABELS[row.status] ?? row.status }}</ElTag>
               </template>
             </ElTableColumn>
-            <!-- 关键路径：⚠️ 是 `false` 不是空值（回执 §3.2）——语义「已判定、不在关键链」⇒ 显「否」 -->
-            <ElTableColumn label="关键路径" width="80" align="center">
-              <template #default="{ row }">
-                <ElTag v-if="row.isCriticalPath" size="small" type="danger">关键</ElTag>
-                <span v-else class="muted">否</span>
-              </template>
-            </ElTableColumn>
-            <!-- 锁定：⚠️ 写侧恒 `false`（能力在 V1.1，回执 §3.3）⇒ 显「未启用」，免被读成「已判定未锁」 -->
-            <ElTableColumn label="锁定" width="80" align="center">
-              <template #default="{ row }">
-                <ElTag v-if="row.isLocked" size="small" type="warning">锁</ElTag>
-                <span v-else class="muted">未启用</span>
-              </template>
-            </ElTableColumn>
+            <!-- ⚠️ 2026-12-07（用户指令「这两列呢」）：**「关键路径」「锁定」两列整块撤除**。
+                 · 实测（dev，8 个 ACTIVE 版本、5000+ 任务抽样，含按 id 倒序）：
+                   `isCriticalPath=true` 与 `isLocked=true` **全库 0 条**；两键恒在（不是缺键，是 `false`）。
+                 · `isLocked` 写侧**硬编码 `false`**（`PeggingOrchestrator.cs:3344/3593`）⇒ 人工保护/锁定
+                   能力整体后移 V1.1 ⇒ 这一列永远「未启用」。
+                 · 关键路径的求解器是真的（1号位 `CriticalPathCalculator` 从项目终点 Task 回溯绑定链），
+                   但当前库里没有算出来的真值 ⇒ 这一列永远「否」。
+                 · 决策价值为零 ⇒ 撤列（同甘特 P05 清单「不渲染该列」的既有裁决）；
+                   甘特页 P06 任务详情仍保留关键路径三态，信息不丢。 -->
             <template #empty>
               <ElEmpty description="该订单暂无生产任务" :image-size="60" />
             </template>
           </ElTable>
           <p class="u05-hint">
             净产出与计划加工是两个不同口径：计划加工含良率损耗，净产出为最终交付数量。<br />
-            「执行批数量」是整批的数量；「关键路径」显「否」＝已判定、不在关键链。<br />
-            「锁定」显「未启用」＝该能力（人工保护/锁定）本版尚未启用。
+            「执行批数量」是该执行批整批的需求净产出量（不是本行这道工序的数量），按批键与阶段归组，
+            不跨订单也不跨阶段。
           </p>
         </div>
       </template>

@@ -1,0 +1,333 @@
+using LPS.APS.BusinessRules.Calculators;
+using LPS.APS.Core.Dto;
+using LPS.APS.Core.Enum;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace LPS.APS.Tests.Position5.Calculators;
+
+/// <summary>
+/// v1.2 §4 B01~B07：方案B（最大重叠）＋必经上游反推固定输入验收（5号位侧，实际 Calculator→Next）。
+/// B01/B02=§3.4 例A/例B（六工序链，H=下游CN_SURF XC）；B03~B07=§4 表（三工序链 NC→研磨→精修，
+/// 对应表内"400/0/500"等三列）。等级 SYNTHETIC（数字取函内例表，非真实切面）。
+/// B08~B13 后续批（B08 需 D 载体=12-11 回0函§三缺口；B09~B13 与既有 F04/U/W 夹具去重后补）。
+/// </summary>
+[Collection("Position5")]
+public class V12BPlanBTests
+{
+    private sealed class StepSink : ILogger<ProductionInstructionPositionCalculator>
+    {
+        public readonly List<string> Lines = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel lv) => true;
+        public void Log<TState>(LogLevel lv, EventId ev, TState st, Exception? ex, Func<TState, Exception?, string> fmt)
+        { var s = fmt(st, ex); if (s.Contains("[P7STEP]")) Lines.Add(s); }
+    }
+    private static (ProductionInstructionPositionCalculator calc, StepSink sink) NewCalc()
+    { var s = new StepSink(); return (new ProductionInstructionPositionCalculator(s), s); }
+    private static void Dump(string pi, List<string> lines)
+    {
+        var dir = Environment.GetEnvironmentVariable("APS_STEP_DUMP_DIR");
+        if (string.IsNullOrEmpty(dir)) return;
+        Directory.CreateDirectory(dir);
+        var sb = new System.Text.StringBuilder("pi\tstep\tsrc\tbefore\toperand\tafter\texcluded\treason\tissue\n");
+        foreach (var l in lines) sb.AppendLine(l.Substring(l.IndexOf("[P7STEP]", StringComparison.Ordinal) + 8).Trim());
+        File.AppendAllText(Path.Combine(dir, "07_position_steps_fixtures.tsv"), sb.ToString());
+    }
+
+    private static readonly (string Code, string Name)[] Chain6 =
+    {
+        ("J101", "NC"), ("J102", "研磨"), ("J103", "挤丝"), ("J104", "清洗"), ("J105", "外观检查"), ("J106", "出库")
+    };
+    private static readonly (string Code, string Name)[] Chain3 =
+    {
+        ("J101", "NC"), ("J102", "研磨"), ("J103", "精修")
+    };
+
+    private static ProductionInstructionPositionInput Inp(
+        decimal n, decimal erpR, decimal?[] g, decimal downstreamXc, int chainLen = 6, string piTag = "PI-B", decimal? receivedD = 0m)   // v1.6 §0.2-5：D 显式——B 族默认"未收讫=0"；未知用例显式传 null（见 B18）
+    {
+        var chain = chainLen == 6 ? Chain6 : Chain3;
+        var rc = chainLen == 6 ? "NC,研磨,挤丝,清洗,外观检查,出库" : "NC,研磨,精修";
+        var ops = new List<OperationProgressFact>();
+        for (int i = 0; i < chain.Length; i++)
+        {
+            if (g[i] == null) continue;                       // 无行（≠0）
+            var gg = g[i]!.Value;
+            ops.Add(new OperationProgressFact
+            {
+                OperationCode = chain[i].Code, OperationName = chain[i].Name,
+                StageCode = "CN_MACH", RouteCode = rc,
+                MESWorkOrderNo = "WO-B", PlannedQty = n, GoodQty = gg, RemainingQty = n - gg,
+                OperationSequence = i + 1, ResolvedPathId = 1,
+            });
+        }
+        var xcs = new List<XcFact>();
+        if (downstreamXc > 0)
+            xcs.Add(new XcFact
+            {
+                ProductionInstructionNo = piTag, XcWarehouseCode = "XC-SURF", FactoryCode = "CN",
+                MaterialCode = "WIP-FT-B", Quantity = downstreamXc, RelatedStageCode = "CN_SURF",
+            });
+        return new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = piTag, MaterialId = 8001, MaterialCode = "WIP-FT-B",
+            FactoryId = 1, FactoryCode = "CN", ErpRemainingQty = erpR, ErpReceivedQty = receivedD,
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+            },
+            // Mach 动态列不入 StageProgress（v1.2 §3.2/409三查）；Stage 行给规模供残差
+            StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = n, GoodCompletedQty = 0m, RemainingQty = n, SnapshotId = null } },
+            OperationProgress = ops,
+            XcFacts = xcs,
+            TransitFacts = Array.Empty<InterplantTransitFact>(),
+            PiInventories = Array.Empty<PiInventoryFact>(),
+            RoutingOperations = chain.Select(c => new RoutingOperationFact
+            { OperationCode = c.Code, OperationName = c.Name, StageCode = "CN_MACH", RouteCode = rc, PathId = 1 }).ToList(),
+            RoutingDependencies = Enumerable.Range(0, chain.Length - 1)
+                .Select(i => new RoutingDependencyFact { FromOperationCode = chain[i].Code, ToOperationCode = chain[i + 1].Code, RouteCode = rc, PathId = 1 }).ToList(),
+            WorkOrders = new[] { new WorkOrderSnapshotFact { ProductionInstructionNo = piTag, MESWorkOrderNo = "WO-B", MaterialCode = "WIP-FT-B", PlannedQty = n, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc) } },
+        };
+    }
+
+    private static async Task<(ProductionInstructionPositionResult res, List<string> lines)> Run2(ProductionInstructionPositionInput i)
+    {
+        var (calc, sink) = NewCalc();
+        var r = (await calc.CalculateProductionInstructionPositionsAsync(new[] { i }, new FrozenFactParameters(), CancellationToken.None)).First();
+        return (r, sink.Lines);
+    }
+    private static async Task<ProductionInstructionPositionResult> Run(ProductionInstructionPositionInput i, string dumpPi = "")
+    {
+        var (r, lines) = await Run2(i);
+        if (dumpPi != "") Dump(dumpPi, lines);
+        return r;
+    }
+
+    private static void AssertSlices(ProductionInstructionPositionResult r, params (string Op, decimal Qty)[] expected)
+    {
+        foreach (var (op, qty) in expected)
+            Assert.True(r.NextOperationContexts.Any(c => c.StartOperationCode == op && c.SliceQty == qty),
+                $"缺 ({op},{qty})；实际 [" + string.Join(" ; ", r.NextOperationContexts.Select(c => $"{c.StartOperationCode ?? "NULL"}@{c.SliceQty}|{c.IssueCode}")) + "]");
+        Assert.Equal(expected.Sum(x => x.Qty),
+            r.NextOperationContexts.Where(c => !string.IsNullOrEmpty(c.StartOperationCode)).Sum(c => c.SliceQty));
+    }
+
+    private static void AssertTail(ProductionInstructionPositionResult r, decimal qty)
+    {
+        var tail = Assert.Single(r.NextOperationContexts.Where(c =>
+            string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR"));
+        Assert.Equal(qty, tail.SliceQty);
+    }
+
+    // B01 例A：g=500/无/300/无/200/无，X=100 → s=500/200/0/100/0/100
+    [Fact]
+    public async Task B01_ExampleA_LedgerSlices()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 500, null, 300, null, 200, null }, 100m, 6, "B01"), "B01");
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));
+        AssertSlices(r, ("NC", 500m), ("研磨", 200m), ("清洗", 100m), ("出库", 100m));
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "挤丝" || c.StartOperationCode == "外观检查");
+    }
+
+    // B02 例B：g=100/无/300/无/409/无，X=100 → NC 591 + 出库 309；409/309 不推 Stage
+    [Fact]
+    public async Task B02_ExampleB_BackInfer309_NotAdvancingStage()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 100m, 6, "B02"), "B02");
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));
+        AssertSlices(r, ("NC", 591m), ("出库", 309m));
+        Assert.Contains(r.Positions, p => p.PositionType == PositionType.XC && p.Quantity == 100m && p.StageCode == "CN_SURF");
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.StartStageCode == "CN_SURF");
+    }
+
+    // B03：g=600/600/100 → 起点 400/0/500（相邻相等零差跳过不停链）＋末节点100
+    [Fact]
+    public async Task B03_EqualAdjacent_ZeroDiffSkips_NotStoppingChain()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 600, 600, 100 }, 0m, 3, "B03"), "B03");
+        AssertSlices(r, ("NC", 400m), ("精修", 500m));   // 研磨零差不产片；500 归第3列
+        AssertTail(r, 100m);
+    }
+
+    // B04：g=600/400/100 → 起点 400/200/300 ＋末节点100
+    [Fact]
+    public async Task B04_StrictLadder_ThreeOriginsPlusTail()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 600, 400, 100 }, 0m, 3, "B04"), "B04");
+        AssertSlices(r, ("NC", 400m), ("研磨", 200m), ("精修", 300m));
+        AssertTail(r, 100m);
+    }
+
+    // B05：g=600/无/100 → 有效 600/100/100 → 起点 400/500/0（缺行不吃整包）
+    [Fact]
+    public async Task B05_MissingMiddleRow_BackInferNotWholePool()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 600, null, 100 }, 0m, 3, "B05"), "B05");
+        AssertSlices(r, ("NC", 400m), ("研磨", 500m));
+        AssertTail(r, 100m);
+    }
+
+    // B06：g=600/400/409（下游>上游=合法容错输入）→ 起点 400/191/0 ＋末节点409，不停止不判冲突
+    [Fact]
+    public async Task B06_DownstreamExceedsUpstream_ToleratedNotStopped()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 600, 400, 409 }, 0m, 3, "B06"), "B06");
+        AssertSlices(r, ("NC", 400m), ("研磨", 191m));
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.IssueCode == "NEXT_OPERATION_AMBIGUOUS");
+        AssertTail(r, 409m);   // 末节点有效完成≠Stage完工（null 起点承载）
+    }
+
+    // B07：全部无报工行＋X=100 → M=900 全量归链首起点；非"未开工证明"（FSP不产、仍由2查WO/锁/源）
+    [Fact]
+    public async Task B07_NoReports_AllToFirstOp_NotProvingNotStarted()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { null, null, null }, 100m, 3, "B07"), "B07");
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));
+        AssertSlices(r, ("NC", 900m));
+    }
+
+    // B08 例C/已净化对照——需 D（收讫）输入载体，当前契约无（12-11 回0函§三反例）；待 0 裁后启用。
+    [Fact]
+    public async Task B08_PurifiedEquivalence_DCarrierConsumed()
+    {
+        // v1.3 §11.1 例C：N1000 D100 R900 X100 → H=D∪X=200、M=R−X=800；挤丝 raw300→b=100
+        var r = await Run(Inp(1000m, 900m, new decimal?[] { null, null, 300, null, null, null }, 100m, 6, "B08", 100m), "B08");
+        Assert.Equal(900m, r.Positions.Sum(p => p.Quantity));
+        AssertSlices(r, ("NC", 700m), ("清洗", 100m));   // 只扣一次；若二次扣D则 b=0、NC=800——本断言即反证
+    }
+
+    // B09a 同码多报工行=范围不清 ⇒ PlanB 不相容回退旧路（不猜、不合并），闭合保持
+    [Fact]
+    public async Task B09a_DuplicateOperationCodeRows_FallbackNotMerge()
+    {
+        var i = Inp(1000m, 1000m, new decimal?[] { 600, 400, 100 }, 0m, 3);
+        var dup = i.OperationProgress.Concat(new[]
+        {
+            new OperationProgressFact { OperationCode = "J102", OperationName = "研磨", StageCode = "CN_MACH",
+                RouteCode = "NC,研磨,精修", MESWorkOrderNo = "WO-C", PlannedQty = 1000m, GoodQty = 300m, RemainingQty = 700m, ResolvedPathId = 1 }
+        }).ToList();
+        var i2 = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = i.ProductionInstructionNo, MaterialId = i.MaterialId, MaterialCode = i.MaterialCode,
+            FactoryId = i.FactoryId, FactoryCode = i.FactoryCode, ErpRemainingQty = i.ErpRemainingQty,
+            StagePath = i.StagePath, StageProgress = i.StageProgress, OperationProgress = dup,
+            XcFacts = i.XcFacts, TransitFacts = i.TransitFacts, PiInventories = i.PiInventories,
+            RoutingOperations = i.RoutingOperations, RoutingDependencies = i.RoutingDependencies,
+            WorkOrders = i.WorkOrders,
+        };
+        var r = await Run(i2);
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));   // 闭合不受影响
+        Assert.NotEmpty(r.NextOperationContexts);                // 回退旧 rem 路径，无崩溃无伪零
+    }
+
+    // B10a 并行分支（NC→研磨A/研磨B 双后继）⇒ 不套串行式：起点 Stage 级 null，不猜
+    [Fact]
+    public async Task B10a_ParallelBranches_NoSerialFormula()
+    {
+        var chain = new[] { ("J101", "NC"), ("J102", "研磨A"), ("J103", "研磨B") };
+        var i = Inp(1000m, 1000m, new decimal?[] { 600, 200, 100 }, 0m, 3);
+        var routes = chain.Select(c => new RoutingOperationFact { OperationCode = c.Item1, OperationName = c.Item2, StageCode = "CN_MACH", RouteCode = "X", PathId = 1 }).ToList();
+        var deps = new[] { new RoutingDependencyFact { FromOperationCode = "J101", ToOperationCode = "J102", RouteCode = "X", PathId = 1 },
+                           new RoutingDependencyFact { FromOperationCode = "J101", ToOperationCode = "J103", RouteCode = "X", PathId = 1 } };
+        var i2 = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = i.ProductionInstructionNo, MaterialId = i.MaterialId, MaterialCode = i.MaterialCode,
+            FactoryId = i.FactoryId, FactoryCode = i.FactoryCode, ErpRemainingQty = i.ErpRemainingQty,
+            StagePath = i.StagePath, StageProgress = i.StageProgress,
+            OperationProgress = new[]
+            {
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", MESWorkOrderNo = "WO-B", PlannedQty = 1000m, GoodQty = 600m, RemainingQty = 400m, ResolvedPathId = 1 },
+                new OperationProgressFact { OperationCode = "J102", OperationName = "研磨A", StageCode = "CN_MACH", MESWorkOrderNo = "WO-B", PlannedQty = 600m, GoodQty = 200m, RemainingQty = 400m, ResolvedPathId = 1 },
+                new OperationProgressFact { OperationCode = "J103", OperationName = "研磨B", StageCode = "CN_MACH", MESWorkOrderNo = "WO-B", PlannedQty = 600m, GoodQty = 100m, RemainingQty = 500m, ResolvedPathId = 1 },
+            },
+            XcFacts = i.XcFacts, TransitFacts = i.TransitFacts, PiInventories = i.PiInventories,
+            RoutingOperations = routes, RoutingDependencies = deps, WorkOrders = i.WorkOrders,
+        };
+        var r = await Run(i2);
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "研磨A" || c.StartOperationCode == "研磨B");
+        Assert.Contains(r.NextOperationContexts, c => string.IsNullOrEmpty(c.StartOperationCode));
+    }
+
+
+    // B14（v1.6 §0.3.C 重定义）：去重键=**完全同元组 (单据,仓,量)**——
+    //   ①重复投影（三元组全同）折叠只计一次；②同单据不同合法余额行（异仓/异量，60/40 式）并存相加，不得吞。
+    [Fact]
+    public async Task B14_HDedupSameSourceDocument_NotDoubled()
+    {
+        // ①全同元组重复：H 不因重复行翻倍（与 B02 逐值同）
+        var i = Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 100m, 6, "B14a");
+        var dup = i.XcFacts.Select(x => new XcFact { ProductionInstructionNo = x.ProductionInstructionNo,
+            XcWarehouseCode = x.XcWarehouseCode, FactoryCode = x.FactoryCode, MaterialCode = x.MaterialCode,
+            Quantity = x.Quantity, RelatedStageCode = x.RelatedStageCode, SourceDocument = "DOC-DUP" }).ToList();
+        dup.Add(new XcFact { ProductionInstructionNo = i.ProductionInstructionNo, XcWarehouseCode = "XC-SURF",
+            FactoryCode = "CN", MaterialCode = "WIP-FT-B", Quantity = 100m, RelatedStageCode = "CN_SURF", SourceDocument = "DOC-DUP" });
+        var r1 = await Run(WithXc(i, dup), "B14a");
+        AssertSlices(r1, ("NC", 591m), ("出库", 309m));
+
+        // ②同单据、异仓（真实分支行）：两行都是事实 ⇒ X=200，H=200——旧单据级 MAX 会吞 100，v1.6 禁止
+        var i2 = Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 100m, 6, "B14b");
+        var split = i2.XcFacts.Select(x => new XcFact { ProductionInstructionNo = x.ProductionInstructionNo,
+            XcWarehouseCode = x.XcWarehouseCode, FactoryCode = x.FactoryCode, MaterialCode = x.MaterialCode,
+            Quantity = x.Quantity, RelatedStageCode = x.RelatedStageCode, SourceDocument = "DOC-DUP" }).ToList();
+        split.Add(new XcFact { ProductionInstructionNo = i2.ProductionInstructionNo, XcWarehouseCode = "XC-SURF-2",
+            FactoryCode = "CN", MaterialCode = "WIP-FT-B", Quantity = 100m, RelatedStageCode = "CN_SURF", SourceDocument = "DOC-DUP" });
+        var r2 = await Run(WithXc(i2, split), "B14b");
+        // 双行并存 ⇒ X=200：M=1000−已定位XC200=800；H=200 → b=(0,·,100,·,209,·)、e=209 →
+        //   s_NC=800−209=591、s_出库=209（旧 MAX 去重会把 200 吞成 100→出库 309，v1.6 §0.3.C 禁止）
+        AssertSlices(r2, ("NC", 591m), ("出库", 209m));
+    }
+    private static ProductionInstructionPositionInput WithXc(ProductionInstructionPositionInput i, List<XcFact> xcs) =>
+        new()
+        {
+            ProductionInstructionNo = i.ProductionInstructionNo, MaterialId = i.MaterialId, MaterialCode = i.MaterialCode,
+            FactoryId = i.FactoryId, FactoryCode = i.FactoryCode, ErpRemainingQty = i.ErpRemainingQty, ErpReceivedQty = i.ErpReceivedQty,
+            StagePath = i.StagePath, StageProgress = i.StageProgress, OperationProgress = i.OperationProgress,
+            XcFacts = xcs, TransitFacts = i.TransitFacts, PiInventories = i.PiInventories,
+            RoutingOperations = i.RoutingOperations, RoutingDependencies = i.RoutingDependencies, WorkOrders = i.WorkOrders,
+        };
+
+    // B15 阻断轨：D 载体在（=0 为有事实）仍不相容（g 越界 M）⇒ 不回退 rem，整份额 Stage级 null＋AMBIGUOUS
+    [Fact]
+    public async Task B15_IncompatWithD_BlockedNotFallback()
+    {
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 1200, null, null }, 0m, 3, "B15", 0m));
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));
+        var s = Assert.Single(r.NextOperationContexts);
+        Assert.True(string.IsNullOrEmpty(s.StartOperationCode));
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", s.IssueCode);
+        Assert.Contains(r.Issues, q => q.IssueType == "NEXT_OPERATION_AMBIGUOUS" && q.Description.Contains("E0_GT_M"));
+    }
+
+    // B16 Existing 与 Next 同轨（v1.3 §11.3.1）：D 在时 B08 输入下两边逐片同量
+    [Fact]
+    public async Task B16_ExistingSharesSameEngineAsNext()
+    {
+        var r = await Run(Inp(1000m, 900m, new decimal?[] { null, null, 300, null, null, null }, 100m, 6, "B16", 100m));
+        var nextSum = r.NextOperationContexts.Where(c => !string.IsNullOrEmpty(c.StartOperationCode)).Sum(c => c.SliceQty);
+        var ctx = Assert.Single(r.ExistingExecutionContexts);
+        var exSum = ctx.Slices.Where(s => !string.IsNullOrEmpty(s.StartOperationCode)).Sum(s => s.SliceQty);
+        Assert.Equal(nextSum, exSum);                      // 同范围同净化 ⇒ 加工份额合计一致
+        Assert.Equal(800m, exSum);                          // NC700+清洗100（M=R−X=800）
+        Assert.DoesNotContain(ctx.Slices, s => s.SliceQty == 900m);   // 不再出现旧口径把 XC 吞进 Existing 的形态
+    }
+
+    // B18（v1.6 §0.2-2/§0.2-5）：D 未知（NULL=源缺失≠0）且路由在 ⇒ 不套公式、不回退 rem——整片受控保留
+    [Fact]
+    public async Task B18_ReceivedUnknown_HoldsSlice_NoFallback()
+    {
+        // 与 B01 同输入但 receivedD=null：旧实现会静默按 D=0 走 H=X 或直接 rem 差分——v1.6 一律禁止
+        var r = await Run(Inp(1000m, 1000m, new decimal?[] { 500, null, 300, null, 200, null }, 100m, 6, "B18", receivedD: null), "B18");
+        Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));   // XC 100 成位 + 残差 900 闭合
+        var s = Assert.Single(r.NextOperationContexts);
+        Assert.True(string.IsNullOrEmpty(s.StartOperationCode));
+        Assert.Equal(900m, s.SliceQty);                     // 残差份额整片保留（量不隐身；XC 片另有位置）
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", s.IssueCode);
+        Assert.Contains(r.Issues, q => q.IssueType == "NEXT_OPERATION_AMBIGUOUS" && q.Description.Contains("D 未知"));
+    }
+
+
+}

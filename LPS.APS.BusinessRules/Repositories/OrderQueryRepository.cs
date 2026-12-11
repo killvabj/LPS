@@ -339,7 +339,9 @@ SELECT
             //   （A34 `BindingRefs[].NeedBy` 按节点键 ORDER_{RootOrderId}_{物料}_{厂Id} 取最早值；12-04 联合裁决节点键，
             //   2号位 12-05 r14755 投影起新批有值）。ETA=到位源值、**不用 KnownAvailableTime**（后者含 Offset 重算，语义另立，
             //   0号位 若改判对照列，只换本谓词、键不变）。
-            //   分母：有 ETA 或有用需日的行；两侧皆缺（库存行无到货语义）⇒ 不入分母、不算待定。
+            //   分母（12-11 函一 Q2 裁甲，替换 12-07"两侧皆缺不入分母"旧口径）：**待定=未被判定的全部承接行**
+            //   （含两侧皆缺——纯库存单不再"晚到0/待定0"伪装全部准时；O20613066 案：16 行全缺⇒待定=16）。
+            //   认账：旧分母规则让 12-07 合同自己的"只显晚到0=错误渲染"守卫在库存支被绕过——合同缺陷，非实现缺陷。
             //   真库预跑（PV 999725）：2 单 0.19~0.23s；200 单页 **0.21~0.25s**、late=0、undet=44——judged≈0 系
             //   账本边界（A34 无 RAW 层行，12-07《首读回记录》§三.1 交集 0.23%），**非本谓词缺陷**；前端须 late+undet 并读。
             var lateById = psaBatchPresent
@@ -347,7 +349,10 @@ SELECT
                     @"SELECT p.RootOrderId AS OrderId,
                              SUM(CASE WHEN p.ETA IS NOT NULL THEN 1 ELSE 0 END) AS EtaN,
                              SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END) AS LateN,
-                             SUM(CASE WHEN (p.ETA IS NOT NULL AND a.NeedBy IS NULL) OR (p.ETA IS NULL AND a.NeedBy IS NOT NULL) THEN 1 ELSE 0 END) AS UndetN
+                             -- 12-11 裁甲：待定=全部承接行−判晚−判准（两侧皆缺/单侧缺皆计入；晚+准+待定=行数恒等）
+                             COUNT(*)
+                               - SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END)
+                               - SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA <= a.NeedBy THEN 1 ELSE 0 END) AS UndetN
                       FROM PeggingSupplyAllocation p
                       LEFT JOIN Factory f ON f.Code = p.DemandFactoryCode
                       OUTER APPLY (
@@ -403,15 +408,19 @@ SELECT
                 // 日期口径与 delayHours 同判据家族（Q1/DelayedOnDate 族）。AT_RISK 无源不出（OrderScheduleSummary 空表）。
                 // OR3：执行部门集合（无 Task=空列表——事实为空，不是未提供）。
                 item.ExecDepartmentCodes = deptById.TryGetValue(item.Id, out var deptCodes) ? deptCodes : new List<string>();
-                // P02 R1 摘要三组（R3 两态：事实为零⇒0；无该类数据⇒省略键=未提供）
-                LPS.APS.BusinessRules.Repositories.OrderQueryRepository.OrderSupplyGapRow? gapRow = null;
-                gapById?.TryGetValue(item.Id, out gapRow);
-                item.SupplyGapCount = psaBatchPresent ? (gapRow?.GapCount ?? 0) : (int?)null;
-                item.SupplyGapQty = psaBatchPresent ? (gapRow?.GapQty ?? 0m) : (decimal?)null;
-                // 晚到（12-07 R1 甲口径）：**该订单有承接行才出键**（无行=无供给可判⇒省略，≠0）；
-                // 有行则 late/undet 必出一侧非零或双零（双零=全部两侧皆缺，如纯库存）。
+                // P02 R1 摘要三组（R3 两态：事实为零⇒0；无该类数据⇒省略键=未提供）。
+                // 12-11 函一 Q1 裁甲：**订单级**统一门控——lateById 按承接行 GROUP BY ⇒ 含键⇔该订单有承接行；
+                //   零承接行订单**缺口/晚到两行一并省略键**（旧实现用页级 psaBatchPresent 门控，把"本单无承接记录"
+                //   误记为"缺口 0"——与 12-07 合同「无承接行⇒两键都不出」相违，同格口径打架根因，认账修）。
                 LPS.APS.BusinessRules.Repositories.OrderQueryRepository.OrderLateRow? lateRow = null;
                 lateById?.TryGetValue(item.Id, out lateRow);
+                bool hasPsaRows = lateRow is not null;
+                LPS.APS.BusinessRules.Repositories.OrderQueryRepository.OrderSupplyGapRow? gapRow = null;
+                gapById?.TryGetValue(item.Id, out gapRow);
+                item.SupplyGapCount = hasPsaRows ? (gapRow?.GapCount ?? 0) : (int?)null;
+                item.SupplyGapQty = hasPsaRows ? (gapRow?.GapQty ?? 0m) : (decimal?)null;
+                // 晚到（12-07 R1 甲口径＋12-11 Q2 甲分母）：有承接行才出键；
+                //   待定=未被判定行（含两侧皆缺）⇒ 纯库存单显「晚到 0（判不出 16）」而非伪装全部准时。
                 item.SupplyLateCount = lateRow?.LateN;
                 item.SupplyLateUndeterminedCount = lateRow?.UndetN;
                 schedStagesById.TryGetValue(item.Id, out var schedSet);

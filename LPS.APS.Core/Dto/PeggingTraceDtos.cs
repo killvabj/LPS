@@ -143,8 +143,8 @@ public sealed class PeggingSupplyGroupDto
     public string? SupplyFactoryCode { get; init; }
     public string? SupplyDocumentNo { get; init; }
     /// <summary>覆盖物料数（来源级）。**R5-b（12-03）：列表不计算 ⇒ null**（真值走来源下钻）；
-    /// 非 null 时＝`COUNT(DISTINCT MaterialCode)` 原值。禁把 null 当 0。</summary>
-    public int? MaterialCount { get; init; }
+    /// 非 null 时＝`COUNT(DISTINCT MaterialCode)` 原值。禁把 null 当 0。**12-11 起列表出值**（第二段 distinct MC 计数回填）。</summary>
+    public int? MaterialCount { get; set; }
     /// <summary>覆盖物料码集合（来源级；实测单来源最多 35 种）</summary>
     public List<string> MaterialCodes { get; init; } = new();
     /// <summary>单物料来源的品名（`MaterialCount=1` 时有值；多物料来源=null，页面显示数量）</summary>
@@ -166,12 +166,20 @@ public sealed class PeggingSupplyGroupDto
     public List<string> DemandFactoryCodes { get; set; } = new();
     public int AllocationCount { get; init; }
     public decimal AllocatedQtySum { get; init; }
-    /// <summary>需求条数＝被承接的根订单数（distinct RootOrderId）。**R5-b：列表=null**（下钻才有值）。</summary>
-    public int? DemandCount { get; init; }
-    /// <summary>受影响顶层客户订单数（`OrderType=SALES_ORDER` 的 distinct 根订单）。**R5-b：列表=null**。</summary>
-    public int? SalesOrderCount { get; init; }
-    /// <summary>受影响顶层生产指示数（`OrderType=PRODUCTION_INSTRUCTION` 的 distinct 根订单）。**R5-b：列表=null**。</summary>
-    public int? PiOrderCount { get; init; }
+    /// <summary>需求条数＝被承接的根订单数（distinct RootOrderId）。
+    /// **12-11 函三 Q1 升级：列表页也出值**（本页 ≤500 来源第二段 `#k` 批算，与单来源下钻同式同数——
+    /// 全表 distinct 慢的老问题由"只算本页键"绕开）；缺算⇒null（未提供≠0）。</summary>
+    public int? DemandCount { get; set; }
+    /// <summary>受影响顶层客户订单数（`OrderType=SALES_ORDER` 的 distinct 根订单）。12-11 起列表出值。</summary>
+    public int? SalesOrderCount { get; set; }
+    /// <summary>受影响顶层生产指示数（`OrderType=PRODUCTION_INSTRUCTION` 的 distinct 根订单）。12-11 起列表出值。</summary>
+    public int? PiOrderCount { get; set; }
+    /// <summary>12-11 函六 Q1：**该来源的跨厂方向集合**（`APS_BOM_CROSS_FACTORY_EDGE_RAW` 经逐笔
+    /// `CrossFactoryEdgeId` 反查的 源厂→目标厂 去重对；无跨厂边=空数组）。
+    /// 口径（函六 Q3 答）：边表=**BOM 制造链跨厂交接**（EdgeRelationType ∈ {PARENT_CHILD, STAGE_INTERNAL}，
+    /// 值域内无 SH 物流语义）——源厂=上游工序段所在厂、目标厂=下游段所在厂；**不是厂间出荷(SH)的物流方向**，
+    /// 前端类型注释「跨厂 SH」请随之更正。</summary>
+    public List<PeggingCrossDirectionDto> CrossFactoryDirections { get; set; } = new();
     /// <summary>最早可用时间（`MIN(KnownAvailableTime)`；仅 PIPELINE 子集有值）</summary>
     public DateTime? EarliestAvailableTime { get; init; }
     /// <summary>承诺性集合（来源内出现过的承诺性原值）</summary>
@@ -217,6 +225,19 @@ public sealed class PeggingDemandLedgerDto
     public int AllocationCount { get; init; }
     /// <summary>**口径是否完整**：服务端按全 PV（同筛选条件）聚合 ⇒ true；页面据此可放心显示缺口真值。</summary>
     public bool CoverageComplete { get; init; } = true;
+    /// <summary>12-11 函二 Q1：**需用日**＝A34 `EvidenceJson.BindingRefs[].NeedBy` 按节点键
+    /// `ORDER_{RootOrderId}_{MaterialCode}_{需求厂Id}` 取**最早值**（MIN，与 P02 晚到键/P08 逐笔三列同一权威源同判据，
+    /// 12-04 联合裁决甲口径）——**按本行需求厂取，不跨厂混取**；无计时行/无 NeedBy ⇒ null=未提供。
+    /// ⚠ 覆盖面（预跑在回执）：A34 只计 FG/WIP/ASSY 制造节点，**RAW 原料行恒 null**——这是账本边界非缺码；
+    /// 客户交期 `demandDueDate` ≠ 本列，禁顶替。</summary>
+    public DateTime? NeedBy { get; set; }
+}
+
+/// <summary>12-11 函六 Q1：跨厂方向对（制造链交接：源厂→目标厂）。</summary>
+public sealed class PeggingCrossDirectionDto
+{
+    public string SourceFactoryCode { get; init; } = string.Empty;
+    public string TargetFactoryCode { get; init; } = string.Empty;
 }
 
 /// <summary>P07-R21-③ 列表包装（分页按需求计，`total`＝需求数）。</summary>

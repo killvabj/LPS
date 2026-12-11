@@ -349,6 +349,63 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void PeggingSupplies_1211_PageCountsDirectionsNeedBy()
+    {
+        // 12-11 函三Q1/函六Q1/函二Q1：列表四计数可回填；跨厂方向数组；需求行 NeedBy。
+        var g = typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto);
+        Assert.True(Prop(g, "DemandCount")!.CanWrite);
+        Assert.Equal(typeof(List<LPS.APS.Core.Dto.PeggingCrossDirectionDto>), Prop(g, "CrossFactoryDirections")!.PropertyType);
+        var d = Prop(typeof(LPS.APS.Core.Dto.PeggingCrossDirectionDto), "SourceFactoryCode")!;
+        Assert.Equal(typeof(string), d.PropertyType);
+        Assert.Equal(typeof(DateTime?), Prop(typeof(LPS.APS.Core.Dto.PeggingDemandLedgerDto), "NeedBy")!.PropertyType);
+    }
+
+    [Fact]
+    public void TaskListItem_1211_MesCategoryKey()
+    {
+        // 12-11 P05-R1：分类位键沿用 P11 同名（mesRequirementCategory）；四枚举在契约注释。
+        var d = typeof(LPS.APS.Core.Dto.TaskListItemDto);
+        Assert.Equal(typeof(string), Prop(d, "MesRequirementCategory")!.PropertyType);
+        Assert.NotNull(Prop(d, "SetupSource"));
+    }
+
+    [Fact]
+    public void P10Versions_1211_ByRunShapeAndActivePlanCutoff()
+    {
+        // 12-11 P10：by-run 复用 PlanVersionSummaryDto（cutoff/sourceRunId/activatedAt/base 键全在）；
+        // active-plan 补 dataCutoffTime；errorMessage 键保留（R3=B 恒缺键语义）。
+        var v = typeof(LPS.APS.Application.Services.Query.Dto.PlanVersionSummaryDto);
+        Assert.NotNull(Prop(v, "DataCutoffTime"));
+        Assert.NotNull(Prop(v, "SourceScheduleRunId"));
+        Assert.NotNull(Prop(v, "ErrorMessage"));
+        var a = typeof(LPS.APS.Core.Dto.OverviewActivePlanDto);
+        Assert.Equal(typeof(DateTime?), Prop(a, "DataCutoffTime")!.PropertyType);
+    }
+
+    [Fact]
+    public void SupplyFactTracePageDto_1210_TotalAndPaging()
+    {
+        // 12-10（4号位两件）：页形状键（items/total/skip/take）；total=int（0=真值非可省略键）。
+        var p = typeof(LPS.APS.Core.Dto.SupplyFactTracePageDto);
+        Assert.Equal(typeof(List<LPS.APS.Core.Dto.SupplyFactTraceDto>), Prop(p, "Items")!.PropertyType);
+        Assert.Equal(typeof(int), Prop(p, "Total")!.PropertyType);
+        Assert.Equal(typeof(int), Prop(p, "Skip")!.PropertyType);
+        Assert.Equal(typeof(int), Prop(p, "Take")!.PropertyType);
+    }
+
+    [Fact]
+    public void SupplyFactTraceDto_1210_WarehouseNameAndDocCategory()
+    {
+        // 12-10 采购协同 Q3-①/Q4：仓名可 setter 富化；DocumentType 键既有（本次起 pipeline 腿出五值）。
+        var d = typeof(LPS.APS.Core.Dto.SupplyFactTraceDto);
+        var wn = Prop(d, "WarehouseName")!;
+        Assert.Equal(typeof(string), wn.PropertyType);
+        Assert.True(wn.CanWrite);
+        Assert.NotNull(Prop(d, "DocumentType"));
+        Assert.NotNull(Prop(d, "SourceDocumentLineNo"));
+    }
+
+    [Fact]
     public void MesStatusDto_1209_BatchUomBlockAndWoList()
     {
         // 12-09 P11 R1/R4/R5：批行 +uom/blockCode/blockReason；批详情 +workOrders（H 判据=既有键全保留）。

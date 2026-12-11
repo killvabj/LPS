@@ -199,11 +199,12 @@ const cases = [
     to: 'false'
   },
   {
-    // CSV 不再导出阶段 ⇒ 应转红
+    // 把导出列常量加回来（导出已于 2026-12-04 撤除 ⇒ 不得复活）⇒ 应转红
+    //   ⚠️ 原锚点（CSV 取值里的 `t.stageCode`）随导出代码一起撤了 ⇒ 重锚到脚本区
     id: 'GT119',
     file: GANTT,
-    from: "t.stageCode ?? '',",
-    to: "'',"
+    from: '/* ===== 多维度切换（U01',
+    to: "const EXPORT_COLUMNS = ['阶段'] as const\n\n/* ===== 多维度切换（U01"
   },
   {
     // 把内部句柄「路径」当列展示 ⇒ 应转红

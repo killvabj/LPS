@@ -47,9 +47,6 @@ public sealed class K06G6Phase5ReplayFromContextTests
         var initial = new PhaseTwoInitialScheduler().Schedule(request, constraints, CancellationToken.None);
         var diagnostics = new PhaseThreeDiagnostics().Diagnose(request, initial, constraints);
         var repair = new PhaseFourLocalRepair().Repair(request, initial, diagnostics, constraints, CancellationToken.None);
-        var continuous = new PhaseFiveCompression().Compress(request, initial, repair, diagnostics, constraints);
-        Assert.True(continuous.Success, continuous.ErrorMessage);
-
         var p5Entry = initial.ScheduledTasks.Concat(repair.RepairedTasks).ToList();
         Assert.NotEmpty(p5Entry);
 
@@ -57,8 +54,13 @@ public sealed class K06G6Phase5ReplayFromContextTests
         Directory.CreateDirectory(dir);
         try
         {
-            PhaseFiveCompression.SnapshotPhase5InputsForTest(dir, p5Entry, request, constraints);
+            // 0号位 v2.32：**P5 入口先存后跑** —— 快照在任何 P5 调用之前取，
+            // 不依赖「P5 不会修改被取对象」这一假设。
+            PhaseFiveCompression.SnapshotPhase5InputsForTest(dir, p5Entry, request, constraints, initial, repair);
             Assert.True(File.Exists(Path.Combine(dir, "context.json")), "context.json 未生成");
+
+            var continuous = new PhaseFiveCompression().Compress(request, initial, repair, diagnostics, constraints);
+            Assert.True(continuous.Success, continuous.ErrorMessage);
 
             var requestB = JsonSerializer.Deserialize<DomainSolveRequest>(
                 File.ReadAllBytes(Path.Combine(dir, "request.json")), Options)!;
@@ -70,6 +72,8 @@ public sealed class K06G6Phase5ReplayFromContextTests
 
             var scheduleB = new InitialScheduleResult();
             scheduleB.ScheduledTasks.AddRange(tasksB);
+            PhaseFiveCompression.ApplyResultSnapshotForTest(
+                scheduleB, PhaseFiveCompression.LoadContextSnapshot(dir));
 
             var replay = new PhaseFiveCompression()
                 .Compress(requestB, scheduleB, new RepairResult(), new DiagnosticsResult(), contextB);
@@ -78,13 +82,53 @@ public sealed class K06G6Phase5ReplayFromContextTests
             _output.WriteLine($"重放: Tasks={replay.FinalTasks.Count} U={replay.UnscheduledTasks.Sum(u => u.UnscheduledQty):G29}");
 
             Assert.True(replay.Success, replay.ErrorMessage);
+
+            // 0号位 v2.32：不能只比 Task 签名/份额总量/任务数 —— 逐键 U、四账、资源占用、份额都逐值比。
             Assert.Equal(Signature(continuous), Signature(replay));
+            Assert.Equal(UnscheduledSignature(continuous), UnscheduledSignature(replay));
+            Assert.Equal(LedgerSignature(constraints), LedgerSignature(contextB));
+            Assert.Equal(OccupancySignature(continuous.FinalTasks), OccupancySignature(replay.FinalTasks));
+            Assert.Equal(ShareSignature(continuous), ShareSignature(replay));
         }
         finally
         {
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    /// <summary>逐键未排量排序串（键 + 量 + 原因）。</summary>
+    private static string UnscheduledSignature(DomainSolveResult r)
+        => string.Join("|", r.UnscheduledTasks
+            .Select(u => $"{u.DraftId}|{u.UnscheduledQty:G29}|{u.Reason}")
+            .OrderBy(x => x, StringComparer.Ordinal));
+
+    /// <summary>四本账逐键排序串。</summary>
+    private static string LedgerSignature(ConstraintContext c)
+    {
+        static string Dump<TKey>(IEnumerable<KeyValuePair<TKey, decimal>> src)
+            => string.Join(";", src.OrderBy(kv => kv.Key!.ToString(), StringComparer.Ordinal)
+                .Select(kv => $"{kv.Key}={kv.Value:G29}"));
+
+        return "EDGE[" + Dump(c.SharedSupplyCommittedByEdge) + "]"
+             + "QTY[" + Dump(c.SharedSupplyConsumedQty) + "]"
+             + "SRC[" + Dump(c.SharedSupplyConsumedBySource) + "]"
+             + "PARENT[" + Dump(c.SharedSupplyCommittedByParentSource) + "]";
+    }
+
+    /// <summary>资源占用串（资源 → 任务起止排序）。</summary>
+    private static string OccupancySignature(IReadOnlyList<FinalTaskDraft> tasks)
+        => string.Join("|", tasks.Where(t => t.ResourceId.HasValue)
+            .GroupBy(t => t.ResourceId!.Value)
+            .OrderBy(g => g.Key)
+            .Select(g => g.Key + ":" + string.Join(",", g
+                .OrderBy(t => t.PlannedStartTime)
+                .Select(t => $"{t.SourceDraftId}|{t.OperationCode}|{t.PlannedStartTime:O}-{t.PlannedEndTime:O}"))));
+
+    /// <summary>逐任务份额串。</summary>
+    private static string ShareSignature(DomainSolveResult r)
+        => string.Join("|", r.AllocationShares
+            .Select(s => $"{s.FinalDraftId}|{s.ComponentQty:G29}")
+            .OrderBy(x => x, StringComparer.Ordinal));
 
     private static string Signature(DomainSolveResult r)
         => string.Join("\n", r.FinalTasks

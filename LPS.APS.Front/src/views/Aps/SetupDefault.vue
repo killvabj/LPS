@@ -503,7 +503,7 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
 }
 
 .header-left h2 {
-  margin: 0 0 4px 0;
+  margin: 0 0 4px;
   font-size: 20px;
   font-weight: 600;
   color: var(--el-text-color-primary);
@@ -524,9 +524,9 @@ async function onToggleActive(rule: SetupRuleDto, active: boolean): Promise<void
 }
 
 .selector-label {
+  margin-bottom: 8px;
   font-size: 13px;
   color: var(--el-text-color-secondary);
-  margin-bottom: 8px;
 }
 
 .version-hint {

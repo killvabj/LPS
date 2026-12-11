@@ -8,8 +8,8 @@
  *   GT75 换「时间尺度」时窗口同步换（2026-11-03 窗口+刻度合并后重写）
  *   GT81 关键词搜索（输入框 / 清单与甘特同源）
  *   GT82 窗口只由「时间尺度」驱动（2026-11-03 撤「全览」后重写：真实起止标签 / 换档重取数 / 「全览」不得复活）
- *   GT84 导出 CSV（BOM / 转义 / 同源 / 下载）
- *   GT85 导出列不含未接入字段
+ *   GT84 任务清单「导出本页」**已撤除**（2026-12-04）⇒ 变异＝把导出实体加回来 ⇒ 判据转红
+ *   GT85 导出**入口**不得复活（模板层）
  *   GT87 换尺度 ⇒ 窗口按该档跨度重算（锚可见行 + 回显不改窗口）
  *
  * ⚠️ 原 GT83「全览跨度取任务 ∪ 负荷桶并集」、GT86「全览用桶内真实起止」随「全览」入口一并撤销。
@@ -166,32 +166,48 @@ const CASES = [
     }
   },
   {
-    name: 'GT84 破坏：导出 CSV 去掉 UTF-8 BOM（Excel 中文乱码）',
+    name: 'GT84 破坏：把「导出列常量」EXPORT_COLUMNS 加回来（导出已撤除 ⇒ 应转红）',
     expect: { GT84: 'FAIL' },
     break: (files) => {
       files.set(
         GANTT_VIEW,
-        files.get(GANTT_VIEW).replace("new Blob(['\\uFEFF' + lines.join('\\r\\n')]", "new Blob([lines.join('\\r\\n')]")
+        files
+          .get(GANTT_VIEW)
+          .replace(
+            '/* ===== 多维度切换（U01',
+            "const EXPORT_COLUMNS = ['物料编码'] as const\n\n/* ===== 多维度切换（U01"
+          )
       )
     }
   },
   {
-    name: 'GT84 破坏：CSV 单元格不再转义（引号/逗号破表）',
+    name: 'GT84 破坏：把导出函数 exportTaskList 加回来（导出已撤除 ⇒ 应转红）',
     expect: { GT84: 'FAIL' },
     break: (files) => {
       files.set(
         GANTT_VIEW,
-        files.get(GANTT_VIEW).replace('.replace(/"/g, \'""\')', '')
+        files
+          .get(GANTT_VIEW)
+          .replace(
+            '/* ===== 多维度切换（U01',
+            'function exportTaskList(): void {}\n\n/* ===== 多维度切换（U01'
+          )
       )
     }
   },
   {
-    name: 'GT85 破坏：导出列塞入后端未接入的字段（MES 工单号）',
+    name: 'GT85 破坏：把「导出本页」按钮塞回任务清单页头（导出入口不得复活 ⇒ 应转红）',
     expect: { GT85: 'FAIL' },
     break: (files) => {
       files.set(
         GANTT_VIEW,
-        files.get(GANTT_VIEW).replace("  '单位'\n] as const", "  '单位',\n  'MES工单号'\n] as const")
+        files
+          .get(GANTT_VIEW)
+          .replace(
+            '      <div class="task-list-head">\n',
+            '      <div class="task-list-head">\n' +
+              '        <ElButton size="small" plain @click="exportTaskList">导出本页</ElButton>\n'
+          )
       )
     }
   }

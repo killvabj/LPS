@@ -53,10 +53,25 @@ export interface CtpImpactedOrder {
   originalCompletion: IsoDateTime
   /** 新完成时间（若 CTP 插入导致延期） */
   newCompletion?: IsoDateTime
+  /**
+   * 正式客户交期（**读面未提供** — 2026-12-10 已出函 5号位，见 P09 回执 R3）
+   *
+   * ⚠️ 缺这一项 ⇒「**加重延期**」（原已延期又被推后）判不出来
+   *   ⇒ 前端只显「未提供」，**不拿完成时间与请求交期互相顶替**（§2.3：NULL 是未知，不能转 0）。
+   */
+  dueDate?: IsoDate
   /** 是否从 On-time 变为 Delayed */
   becomesDelayed: boolean
   /** 是否触发 Protection 冲突 */
   hasProtectionConflict: boolean
+}
+
+/** 数量—时间切片（跨域 Quantity-Time 必须保留分段，冻结 01 §76） */
+export interface CtpQuantityTimeSegment {
+  /** 分段数量 */
+  quantity: number
+  /** 分段可用时间 */
+  availableTime: IsoDateTime
 }
 
 /** CTP 单 Domain 结果 */
@@ -70,6 +85,13 @@ export interface CtpDomainResult {
   success: boolean
   /** 失败原因 */
   failureReason?: string
+  /**
+   * 数量—时间切片（冻结 01 §76：跨域必须保留分段，不得只汇总成一个时间点）
+   *
+   * 2026-12-10：后端 `CtpDomainResultDto.QuantityTimeSegments` **已提供**，前端此前未接
+   *   ⇒ 跨域卡补显示（供下游允许分批启动）。
+   */
+  quantityTimeSegments?: CtpQuantityTimeSegment[]
 }
 
 /**
@@ -124,4 +146,17 @@ export interface CtpResultDto {
   isCrossDomainChained: boolean
   /** 各 Domain 结果（跨 Domain 时填充） */
   domainResults?: CtpDomainResult[]
+  /**
+   * 排程域键（**读面未提供** — 2026-12-10 已出函 5号位，见 P09 回执 R2）
+   *
+   * 口径标注四件套（§2.1 第 2 条）：`DomainKey ＋ PlanVersionId ＋ RunId ＋ DataCutoffTime`。
+   * 后端当前结果 DTO **一项都没有** ⇒ 页面显「未提供」，**不由前端自造**。
+   */
+  domainKey?: DomainKey
+  /** 计划版本 Id（读面未提供；回执 R2） */
+  planVersionId?: number
+  /** 排产运行 Id（读面未提供；回执 R2） */
+  runId?: number
+  /** 数据截止时间（读面未提供；回执 R2） */
+  dataCutoffTime?: IsoDateTime
 }

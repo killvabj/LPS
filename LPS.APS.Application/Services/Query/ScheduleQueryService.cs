@@ -43,16 +43,34 @@ public class ScheduleQueryService : IScheduleQueryService
     private readonly LPS.APS.BusinessRules.Repositories.IMesStatusRepository _mesStatusRepository;
 
     /// <inheritdoc />
+    // 12-11 P10-R1（4号位件）：过滤谓词单源——列表与 COUNT **共用本文本**（旧两处各写一份、参数被忽略的形态废止）。
+    // 空串=不限；domainKey/status 等值；sourceScheduleRunId 精确。
+    private const string VersionFilters = @"
+    AND (@FDomainKey IS NULL OR pv.DomainKey = @FDomainKey)
+    AND (@FStatus IS NULL OR pv.Status = @FStatus)
+    AND (@FRunId IS NULL OR pv.SourceScheduleRunId = @FRunId)";
+
     public async Task<IReadOnlyList<PlanVersionSummaryDto>> GetVersionsAsync(
         int userId,
         int take = 30,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? domainKey = null,
+        string? status = null,
+        int? sourceScheduleRunId = null,
+        int page = 0,
+        int pageSize = 0)
     {
+        // 分页语义（R1 附带必改）：**take 超限夹 200 不回落默认**（旧 take>200→30＝"要得多反而拿得少"）；
+        // page/pageSize 同传时生效（1 起），OFFSET 走参数；两口径齐传以 pageSize 为准。
+        var effSize = pageSize > 0 ? Math.Min(pageSize, 200) : (take <= 0 ? 30 : Math.Min(take, 200));
+        var effPage = Math.Max(1, page);
+        var offset = pageSize > 0 ? (effPage - 1) * effSize : 0;
+
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         if (allowed is { Count: 0 })
             return Array.Empty<PlanVersionSummaryDto>();
 
-        var sql = @"SELECT TOP (@Take)
+        var sql = @"SELECT
                 pv.Id, pv.VersionCode, pv.VersionCategory,
                 pv.DomainKey,
                 pv.PlanHorizonStart, pv.PlanHorizonEnd,
@@ -77,18 +95,23 @@ public class ScheduleQueryService : IScheduleQueryService
               LEFT JOIN ScheduleRun r ON r.Id = pv.SourceScheduleRunId   -- B10(11-05)：§77A第6项 DataCutoffTime/触发方式
               WHERE pv.ArchivedAt IS NULL";
 
-        object parameters;
-        if (allowed == null)
-        {
-            parameters = new { Take = take };
-        }
-        else
-        {
-            sql += " AND pv.DomainKey IN @ScopeDomainKeys";
-            parameters = new { Take = take, ScopeDomainKeys = allowed.ToList() };
-        }
+        string fd = string.IsNullOrWhiteSpace(domainKey) ? null! : domainKey.Trim();
+        string fs = string.IsNullOrWhiteSpace(status) ? null! : status.Trim().ToUpperInvariant();
+        int? fr = sourceScheduleRunId is > 0 ? sourceScheduleRunId : null;
 
-        sql += " ORDER BY pv.CreatedAt DESC";
+        var filterTail = VersionFilters;
+        if (allowed is not null)
+            filterTail += " AND pv.DomainKey IN @ScopeDomainKeys";
+
+        sql += filterTail;
+        // 全序键=CreatedAt DESC + Id tiebreaker（分页确定性，同全链清扫纪律）。
+        sql += @"
+                ORDER BY pv.CreatedAt DESC, pv.Id DESC
+                OFFSET @Offset ROWS FETCH NEXT @Size ROWS ONLY";
+
+        object parameters = allowed is null
+            ? new { FDomainKey = fd, FStatus = fs, FRunId = fr, Offset = offset, Size = effSize }
+            : new { FDomainKey = fd, FStatus = fs, FRunId = fr, Offset = offset, Size = effSize, ScopeDomainKeys = allowed.ToList() };
 
         var rows = await _connectionManager.QueryPooledHeavyAsync<PlanVersionSummaryDto>(
             sql, parameters, db: DatabaseId.APS);
@@ -97,23 +120,93 @@ public class ScheduleQueryService : IScheduleQueryService
     }
 
     /// <summary>
-    /// R5（11-12 4号位件）：版本全量条数——WHERE 与 <see cref="GetVersionsAsync"/> 逐字同式
-    /// （ArchivedAt IS NULL + 同域范围），供 X-Total-Count；空域授权 fail-closed=0。
+    /// R5（11-12 4号位件）＋12-11 R1：版本条数——WHERE 与 <see cref="GetVersionsAsync"/> **同式单源**
+    /// （ArchivedAt IS NULL + VersionFilters + 同域范围），供 X-Total-Count（**随筛选口径**，非恒全库）；
+    /// 空域授权 fail-closed=0。
     /// </summary>
-    public async Task<int> CountVersionsAsync(int userId, CancellationToken cancellationToken = default)
+    public async Task<int> CountVersionsAsync(
+        int userId,
+        CancellationToken cancellationToken = default,
+        string? domainKey = null,
+        string? status = null,
+        int? sourceScheduleRunId = null)
     {
         var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
         if (allowed is { Count: 0 })
             return 0;
 
-        var sql = allowed is null
-            ? "SELECT COUNT(*) FROM PlanVersion pv WHERE pv.ArchivedAt IS NULL"
-            : "SELECT COUNT(*) FROM PlanVersion pv WHERE pv.ArchivedAt IS NULL AND pv.DomainKey IN @ScopeDomainKeys";
+        var fd = string.IsNullOrWhiteSpace(domainKey) ? null : domainKey.Trim();
+        var fs = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
+        var fr = sourceScheduleRunId is > 0 ? sourceScheduleRunId : null;
 
-        object parameters = allowed is null ? new { } : new { ScopeDomainKeys = allowed.ToList() };
+        var sql = "SELECT COUNT(*) FROM PlanVersion pv WHERE pv.ArchivedAt IS NULL" + VersionFilters;
+        object parameters;
+        if (allowed is null)
+        {
+            parameters = new { FDomainKey = fd, FStatus = fs, FRunId = fr };
+        }
+        else
+        {
+            sql += " AND pv.DomainKey IN @ScopeDomainKeys";
+            parameters = new { FDomainKey = fd, FStatus = fs, FRunId = fr, ScopeDomainKeys = allowed.ToList() };
+        }
         return await _connectionManager.QueryFirstOrDefaultPooledHeavyAsync<int>(
             sql, parameters, db: DatabaseId.APS);
     }
+
+    /// <summary>
+    /// 12-11 P10-R1 方案 B：按 Run 取该批产生的版本（P10「产生的计划版本」列官方载体）——
+    /// 与 <see cref="GetVersionsAsync"/> 同一投影/同一 join（含 dataCutoffTime），WHERE 恒 `SourceScheduleRunId=@RunId`
+    /// ＋域范围 fail-closed；**不受 take 上限影响**（按批天然小集，内部硬闸 200 仅防异常巨批，触闸如实给 X-Has-More 由头省略——超 200 即数据异常请回函）。
+    /// </summary>
+    public async Task<IReadOnlyList<PlanVersionSummaryDto>> GetVersionsByRunAsync(
+        int userId, int runId, CancellationToken cancellationToken = default)
+    {
+        var allowed = await ResolveAllowedDomainKeysAsync(userId, cancellationToken);
+        if (allowed is { Count: 0 } || runId <= 0)
+            return Array.Empty<PlanVersionSummaryDto>();
+
+        // 投影体单源复用：与 GetVersionsAsync 同一段 SELECT（此处按 Id 反查，小集全给）。
+        var sql = VersionByRunSelect;
+        if (allowed is not null)
+            sql += " AND pv.DomainKey IN @ScopeDomainKeys";
+        sql += " ORDER BY pv.DomainKey, pv.Id DESC";
+
+        object parameters = allowed is null
+            ? new { RunId = runId, Size = 200 }
+            : new { RunId = runId, Size = 200, ScopeDomainKeys = allowed.ToList() };
+
+        var rows = await _connectionManager.QueryPooledHeavyAsync<PlanVersionSummaryDto>(
+            sql, parameters, db: DatabaseId.APS);
+        return rows.ToList();
+    }
+
+    /// <summary>by-run 专用投影（与列表同列同 join；WHERE 键不同，故文本单列但列面逐字同构——改动须两处同步，护栏锁列面）。</summary>
+    private const string VersionByRunSelect = @"SELECT TOP (@Size)
+                pv.Id, pv.VersionCode, pv.VersionCategory,
+                pv.DomainKey,
+                pv.PlanHorizonStart, pv.PlanHorizonEnd,
+                pv.Status,
+                CASE WHEN pv.Status = 'ACTIVE' THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS IsDefault,
+                pv.ComputedAt,
+                pv.TotalTasks, pv.CreatedAt,
+                pv.SourceScheduleRunId, pv.ActivatedAt,
+                r.DataCutoffTime, r.RunType, r.TriggeredBy,
+                CASE WHEN pv.VersionCategory = 'CANDIDATE' OR pv.Status = 'ARCHIVED'
+                     THEN (
+                         SELECT TOP 1 b.Id
+                         FROM PlanVersion b
+                         WHERE b.DomainKey = pv.DomainKey
+                           AND b.Status = 'ARCHIVED'
+                           AND b.ActivatedAt <= pv.CreatedAt
+                         ORDER BY b.ActivatedAt DESC, b.Id DESC
+                     )
+                     ELSE NULL
+                END AS BasePlanVersionId
+              FROM PlanVersion pv
+              LEFT JOIN ScheduleRun r ON r.Id = pv.SourceScheduleRunId
+              WHERE pv.ArchivedAt IS NULL
+                AND pv.SourceScheduleRunId = @RunId";
 
     /// <inheritdoc />
     /// <summary>
@@ -190,7 +283,30 @@ public class ScheduleQueryService : IScheduleQueryService
                     t.PlannedStartTime, t.PlannedEndTime, t.Duration,
                     t.Status, t.IsLocked, t.IsCriticalPath, t.TaskType,
                     t.MTS_InstructionNo AS MtsInstructionNo, t.MESWorkOrderNo AS MesWorkOrderNo,
-                    dpx.DispatchStatus AS MesDispatchStatus, t.SetupSource";
+                    dpx.DispatchStatus AS MesDispatchStatus, t.SetupSource,
+                    " + MesCategoryCaseExpr + " AS MesRequirementCategory";
+
+    /// <summary>
+    /// 12-11 P05-R1（4号位件）：MES 衔接分类位——**Q-a 未裁前的最短落键**（11-23 §五自持承诺的 INELIGIBLE 一腿）。
+    /// 谓词=「无正式 PI 执行身份且无 MES 工单」⇒ INELIGIBLE（UNLOCATED 订单行天然被本谓词涵盖，无需 Order join）；
+    /// 其余一律 **UNKNOWN**——REQUIRED/NOT_REQUIRED 两腿**等 Q-a 权威**，禁提前给半权威值。
+    /// SELECT 与筛选谓词**共用本表达式**（单源，防第二份映射漂移）。四枚举命名沿用 11-23 认领。
+    /// </summary>
+    private const string MesCategoryCaseExpr = @"CASE WHEN (t.MTS_InstructionNo IS NULL OR t.MTS_InstructionNo = N'')
+                          AND (t.MESWorkOrderNo IS NULL OR t.MESWorkOrderNo = N'')
+                     THEN 'INELIGIBLE' ELSE 'UNKNOWN' END";
+
+    /// <summary>12-11 R1 筛选：值域四枚举（大写），非法值由控制器拒绝；未传=不限。</summary>
+    private const string MesCategoryFilter = @"
+                AND (@HasMesCat = 0 OR " + MesCategoryCaseExpr + @" IN @MesCats)";
+
+    /// <summary>12-11 P05-R3.1（4号位件）：可选"按计划开始落窗"口径——默认关=沿用全链重叠谓词（GanttWindowPredicate
+    /// **不动**，甘特/桶/清单默认口径同尺不破）；开=行须 PlannedStartTime 非空且落于 [from,to]（NULL 时刻行出局=如实）。
+    /// 只影响任务清单的 count+体两处（同一 where 单源）。</summary>
+    private const string StartWindowFilter = @"
+                AND (@StartWinOnly = 0 OR (t.PlannedStartTime IS NOT NULL
+                     AND (@From IS NULL OR t.PlannedStartTime >= @From)
+                     AND (@To IS NULL OR t.PlannedStartTime <= @To)))";
 
     /// <summary>P05 排序白名单（缺省=计划开始升序；全序 tiebreaker=ISNULL(ResourceId,-1), Id——同甘特游标那把尺；
     /// **唯一例外 id**：主键本身全序，重复挂 tiebreaker 触发 SQL 169（N1 修复注）。</summary>
@@ -220,6 +336,10 @@ public class ScheduleQueryService : IScheduleQueryService
         int pageIndex = 1,
         int pageSize = 50,
         bool withTotal = true,
+        // 12-11 R3.1：true⇒只取"计划开始落窗"行（默认 false=重叠口径不变）。
+        bool startWindowOnly = false,
+        // 12-11 R1：MES 衔接分类位筛选（四枚举大写，Has 标志纪律）。
+        IReadOnlyList<string>? mesRequirementCategories = null,
         CancellationToken cancellationToken = default)
     {
         // 参数即纪律（sortBy 家族同 manual-eta/order：非法⇒ArgumentException⇒GlobalExceptionFilter 真400，
@@ -265,12 +385,15 @@ public class ScheduleQueryService : IScheduleQueryService
             Status = string.IsNullOrWhiteSpace(status) ? null : status.Trim(),
             Kw = string.IsNullOrWhiteSpace(keyword) ? null : "%" + keyword.Trim() + "%",
             MesMode = hasWorkOrder is null ? 0 : hasWorkOrder.Value ? 1 : 2,
+            StartWinOnly = startWindowOnly ? 1 : 0,
+            HasMesCat = mesRequirementCategories is { Count: > 0 },
+            MesCats = mesRequirementCategories,
             Skip = (effectivePage - 1) * effectiveSize,
             Take = effectiveSize
         }, departmentCodes);
 
         var where = $@"
-                WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{DepartmentPredicate("t")}{TaskListFilterTail}";
+                WHERE t.PlanVersionId = @Id{GanttWindowPredicate}{StartWindowFilter}{DepartmentPredicate("t")}{TaskListFilterTail}{MesCategoryFilter}";
 
         // N1（11-17 4号位 v1.1 件·我方 bug，认账）：sortBy=id 时 tiebreaker 再挂 t.Id
         // ⇒ SQL Server 错误 169「在排序依据列表中多次指定了某一列」⇒ 500。四键正常恰因它们≠tiebreaker。

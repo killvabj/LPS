@@ -125,35 +125,38 @@ public class OverviewQueryRepository : IOverviewQueryRepository
         // R1-a（2026-10-15）：由 TOP 1 单条 → 按 Domain 列表（冻结模型「每 Domain 至多一个生效版本」，
         // 由 PlanVersion 的 UQ 索引（谓词 Status='ACTIVE'）保证，故 ACTIVE 行数 = 生效 Domain 数，无需去重。
         // 供 4号位「各 Domain 生效版本一览」卡片使用；单条场景取 [0]。
+        // 12-11 P10-R2：LEFT JOIN ScheduleRun 带出 r.DataCutoffTime（无来源 Run ⇒ null 缺键，B10 口径）。
         var baseSql = @"SELECT
-    Id AS PlanVersionId,
-    VersionCode,
-    DomainKey,
-    Status,
-    PlanHorizonStart,
-    PlanHorizonEnd,
-    ActivatedAt,
-    SourceScheduleRunId,
-    ISNULL(TotalTasks, 0) AS TotalTasks,
-    ISNULL(TotalOrders, 0) AS TotalOrders,
-    CreatedAt
-FROM PlanVersion
-WHERE Status = 'ACTIVE'
-    AND (@DomainKey IS NULL OR DomainKey = @DomainKey)";
+    pv.Id AS PlanVersionId,
+    pv.VersionCode,
+    pv.DomainKey,
+    pv.Status,
+    pv.PlanHorizonStart,
+    pv.PlanHorizonEnd,
+    pv.ActivatedAt,
+    pv.SourceScheduleRunId,
+    ISNULL(pv.TotalTasks, 0) AS TotalTasks,
+    ISNULL(pv.TotalOrders, 0) AS TotalOrders,
+    pv.CreatedAt,
+    r.DataCutoffTime
+FROM PlanVersion pv
+LEFT JOIN ScheduleRun r ON r.Id = pv.SourceScheduleRunId
+WHERE pv.Status = 'ACTIVE'
+    AND (@DomainKey IS NULL OR pv.DomainKey = @DomainKey)";
 
         string sql;
         object parameters;
         if (allowedDomains is null)
         {
             sql = baseSql + @"
-ORDER BY ActivatedAt DESC, Id DESC";
+ORDER BY pv.ActivatedAt DESC, pv.Id DESC";
             parameters = new { DomainKey = domainKey };
         }
         else
         {
             sql = baseSql + @"
-    AND DomainKey IN @AllowedDomains
-ORDER BY ActivatedAt DESC, Id DESC";
+    AND pv.DomainKey IN @AllowedDomains
+ORDER BY pv.ActivatedAt DESC, pv.Id DESC";
             parameters = new { DomainKey = domainKey, AllowedDomains = allowedDomains };
         }
 

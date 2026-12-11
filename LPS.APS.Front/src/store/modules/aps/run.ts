@@ -1,24 +1,37 @@
 /**
- * APS V1 4号位 — 运行治理 Pinia store（页面 9：运行与版本管理；2026-11-20 由「运行与下发」改名）
+ * APS V1 4号位 — 运行治理 Pinia store（页面 9：运行与 PlanVersion 管理）
+ *
+ * 2026-12-10：**按 v0.2 收口稿 §4 P10 整页重写，本 store 同步重排**
+ *  （唯一依据：《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P10
+ *    ＋ 本仓《P10运行与PlanVersion管理页_显示内容与字段清单_依据收口核对稿v0.2_20261210.md》）：
+ *  - 页面收敛为三层：**Run列表 → 展开各Domain计算结果/PlanVersion → 查看错误、历史或执行有权操作**。
+ *  - **数据面从 4 个减为 4 个但职责重划**：
+ *      ① Run 列表      `GET /api/governance/runs/paged`      （3号位；含 fallback 数组端点）
+ *      ② 排程域状态    `GET /api/domain-status/{runId}`      （5号位）
+ *      ③ 当前生效版本  `GET /api/overview/active-plan`       （5号位；**每域至多一行**＝当前 ACTIVE）
+ *      ④ 计划版本清单  `GET /api/schedule/versions?take=200` （5号位；**历史正式PV 只读查询面**）
+ *  - ④ 是本轮新增的读面，承载三处 v0.2 要求：
+ *      「运行列表：产生的计划版本」／「Domain详情：事实口径标注（PlanVersionId＋DataCutoffTime）」
+ *      ／「允许查询历史Run、正式PV与关联业务计划」。
+ *      ⇒ 由 `sourceScheduleRunId` 反查 Run→PV，由 `id` 反查 PV→Cutoff/Base/来源批次。
+ *  - **撤除**：`latestDomainStatuses`（原主视图专用那份域状态；页面已无第二个「最近一次」视图）
+ *    与 `strategyProfileVersionCodes`（原「策略包版本」列专用；v0.2 未要求该列）。
+ *
+ * 2026-12-10：④ 端点的实测口径（dev 2026-12-10，探针 `scripts/probe-p10-readsurface.mjs` 同源）：
+ *  - `take` **≤200 时返回全部**（dev 全库 59 条）；**≥201 时反回落 30 条**（要得多反而拿得少）⇒ 前端固定取 200。
+ *  - `page` / `pageSize` / `domainKey` / `sourceScheduleRunId` / `status` 参数**后端全部忽略**（实测）。
+ *    ⇒ 本 store 的筛选只能在已取回的 200 条内做；已出函请 5号位 补服务端过滤与分页
+ *      （@see docs/4号位致5号位_函_P10运行与PlanVersion管理页按v0.2收口稿整页重写完成_版本读面缺服务端过滤分页与逐域Cutoff与版本失败原因_请回执_v1.0_20261210.md）。
  *
  * 2026-10-16 重整（依据《4号位致3号位/5号位·运行页联调缺口回执》）：
- *  - 删掉自拟聚合体 `RunStatusDto`：后端 `GET /api/governance/runs` 只返 `ScheduleRunGov[]` 裸数组，
- *    端点说明已写明「只查 ScheduleRun 表、不做跨域综合统计」⇒ 页面按聚合体取值时
- *    `recentRuns` 恒 undefined，整页 KPI 恒 0（dev 实有 44 次排产）
- *  - 改为三个真实数据面各自独立调、各自降级：
- *      ① Run 列表   `GET /api/governance/runs`       （3号位）
- *      ② 生效版本   `GET /api/overview/active-plan`   （5号位）
- *      ③ 域状态拆解 `GET /api/domain-status/{runId}`  （5号位，取最近一次 Run）
- *  - 状态词表改为冻结 07 §4.5 权威四值 `RUNNING / COMPLETED / PARTIAL_SUCCESS / FAILED`
- *    （此前自拟的 `PENDING` / `SUCCESS` 冻结里不存在，且漏了 `COMPLETED`
- *      ⇒ 「成功」卡恒 0、后端真跑出 COMPLETED 时不计入任何卡片）
- *  - 删除 MES 全部状态（资格样本 / 下发 / 回执）：后端无资格查询端点，
- *    `POST /api/mes/dispatch` 只认 `factoryCode` 且是登记 stub，冻结 §十 要求的
- *    4号位 → 5号位 → 2号位 链路前端也接不上
+ *  - 删掉自拟聚合体 `RunStatusDto`：后端 `GET /api/governance/runs` 只返 `ScheduleRunGov[]` 裸数组
+ *  - 状态词表改冻结 07 §4.5 权威四值 `RUNNING / COMPLETED / PARTIAL_SUCCESS / FAILED`
+ *  - **MES 下发区块整块下线**：后端无资格查询端点
  *
  * 2026-11-21：`triggerSourceLabel`（触发来源翻中文）由 Run.vue 提到本模块
  *  （依据《APS_V1_P01-P13 全页面业务设计统一收口核对稿 v0.2》§4 P01 逐页核对）：
  *  P01 首页块① 也要显示「触发来源」，两处共用一份词表 ⇒ 避免同一后端码在两页译法不同。
+ *  ⚠️ 2026-12-10：P10 按 v0.2 收口后**不再显示触发来源**，但词表保留给 P01 用。
  *
  * 2026-11-23（依据 3号位 2026-11-20《P01-P13收口v0.2回执 H1-H10》H3）：
  *  `recoverFailedRun(payload)` 只向 `runApi` 传 `{ originalRunId }`（端点零请求体）；
@@ -31,9 +44,10 @@ import { computed, ref } from 'vue'
 import {
   runApi,
   overviewApi,
-  strategyProfileApi,
+  scheduleApi,
   ApiError,
   type ActiveVersionPanel,
+  type PlanVersionSummaryDto,
   type RecoverFailedRunResult,
   type RunDomainStatusItem,
   type RunStatus,
@@ -87,6 +101,14 @@ export function triggerSourceLabel(raw?: string | null): string {
   return `人工触发（${v}）`
 }
 
+/**
+ * ④ 计划版本清单端点的取数上限。
+ *
+ * ⚠️ dev 实测（2026-12-10）：`take` ≤ 200 时返回全部；**>200 时反回落 30 条**。
+ * ⇒ 固定取 200，且用「取回条数 < 200」判定「这次取到的是全量」（见 `versionsCoverAll`）。
+ */
+export const PLAN_VERSION_TAKE = 200
+
 /** 单个数据面的失败信息（页面按块提示，而不是整页报错） */
 export interface RunSectionError {
   section: string
@@ -133,20 +155,20 @@ export const useRunStore = defineStore('aps.run', () => {
   const runsPage = ref(1)
   const runsPageSize = ref(20)
   const runsPagedAvailable = ref(false)
+  /** ③ 当前生效版本（每排程域至多一行）—— 「当前 ACTIVE PV」的权威读面 */
   const activeVersions = ref<ActiveVersionPanel[]>([])
-  /**
-   * **最近一次批次**的域状态 —— 主视图（批次卡）用，恒跟最新批次，不受用户切换影响。
-   *
-   * ⚠️ 2026-11-17：拆解卡改成「可跟随用户选中的批次」后，这里必须与卡片那份分开 ——
-   *    否则主卡写着 #999469、域状态分布却是 #999436 的数 ⇒ 用户会把两批的结论混成一批。
-   */
-  const latestDomainStatuses = ref<RunDomainStatusItem[]>([])
-  /** 「排程域状态拆解」卡当前展示的域状态（默认 = 最近一次；用户点表格行可切到别的批次） */
+  /** ③ 是否取数成功（false ⇒ 页面只能说「未取到」，不能说「无正式生效版本」） */
+  const activeVersionsLoaded = ref(false)
+  /** ④ 计划版本清单（历史正式PV 只读查询面） */
+  const planVersions = ref<PlanVersionSummaryDto[]>([])
+  /** ④ 是否取数成功 */
+  const planVersionsLoaded = ref(false)
+  /** ② 「各排程域计算结果与计划版本」当前展示的域状态（默认 = 最近一次批次；点列表行可切批次） */
   const domainStatuses = ref<RunDomainStatusItem[]>([])
-  /** 拆解卡当前对应的批次；null = 尚无可取数的批次 */
+  /** ② 当前对应的批次；null = 尚无可取数的批次 */
   const domainStatusRunId = ref<number | null>(null)
   /**
-   * 用户显式选中的批次（拆解卡跟随它）；null = 跟最近一次批次。
+   * 用户显式选中的批次（域详情跟随它）；null = 跟最近一次批次。
    *
    * 存整行而不是只存 Id：算「这次排产有没有登记排程域」（分母）要用行上的
    * `expectedDomainKeys`，翻页/刷新后列表里可能已没有这一行，只存 Id 会取不到分母。
@@ -161,16 +183,6 @@ export const useRunStore = defineStore('aps.run', () => {
    * 只有本标志分得开 —— 否则页面会把一次真故障写成「没登记要跑哪些排程域」。
    */
   const domainStatusHasDenominator = ref(false)
-
-  /**
-   * 策略包版本 Id → 版本码（仅用于把 Run 上的内部 Id 显示成人能读的版本码）。
-   *
-   * 数据面 ④ `GET /api/governance/strategy-profiles/versions`（3号位，权限 aps.strategy.view）。
-   * 取不到时**不冒充「没有版本」**：置空对照表 + `strategyProfileVersionLookupOk=false`，
-   * 页面显示「—」并在悬停时说明取数原因。
-   */
-  const strategyProfileVersionCodes = ref<Record<number, string>>({})
-  const strategyProfileVersionLookupOk = ref(true)
 
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -202,7 +214,7 @@ export const useRunStore = defineStore('aps.run', () => {
   /**
    * 最近一次排产（= **最近一次「可见」排产**）。
    *
-   * 2026-11-12 3号位 R4 追加要求：主视图按「最近可见批次」定位，不取「全局最近批次」——
+   * 2026-11-12 3号位 R4 追加要求：按「最近可见批次」定位，不取「全局最近批次」——
    * 受限账号不该看到自己无权看的批次。可见性由服务端过滤决定（见 `visibleRuns`）。
    *
    * ⚠️ 2026-11-11：后端 `ScheduleRunRepository.cs:61` 是 `ORDER BY [Id] DESC`，
@@ -216,11 +228,10 @@ export const useRunStore = defineStore('aps.run', () => {
   )
 
   /**
-   * 最近一次排产（= **最近一次「可见」排产**）—— 主视图用的那一条。
+   * 最近一次排产（= **最近一次「可见」排产**）—— 域详情默认跟随的那一条。
    *
-   * ⚠️ 服务端分页后**不能**拿「当前页第一行」当主视图：翻到第 2 页时主视图会换成第 2 页的批次。
-   *    ⇒ 主视图只跟第 1 页走（3号位 2026-11-12 R4 追加要求：按「最近可见批次」定位，
-   *    不取「全局最近批次」）。可见性由服务端过滤决定（见 `visibleRuns`）。
+   * ⚠️ 服务端分页后**不能**拿「当前页第一行」当默认选中：翻到第 2 页时不应把域详情换成第 2 页的批次。
+   *    ⇒ 默认选中只跟第 1 页走（3号位 2026-11-12 R4 追加要求）。
    */
   const latestRun = ref<RunListItem | null>(null)
 
@@ -243,6 +254,49 @@ export const useRunStore = defineStore('aps.run', () => {
     visibleRuns.value.filter((r) => r.status === 'FAILED' || r.status === 'PARTIAL_SUCCESS')
   )
 
+  /* ===== ④ 计划版本清单派生（v0.2 §4 P10 运行列表「产生的计划版本」＋ Domain详情「事实口径」）===== */
+
+  /** 计划版本 Id → 版本行 */
+  const versionById = computed(() => {
+    const map = new Map<number, PlanVersionSummaryDto>()
+    for (const v of planVersions.value) map.set(v.id, v)
+    return map
+  })
+
+  /**
+   * 来源批次 Id → 该批次产生的计划版本列表。
+   *
+   * v0.2 §4 P10 运行列表要求「产生的计划版本」；`ScheduleRunGovDto` **无该字段**
+   * ⇒ 由 ④ 端点的 `sourceScheduleRunId` 反查（实测 dev 命中率高：20 个批次逐一对上）。
+   */
+  const versionsByRunId = computed(() => {
+    const map = new Map<number, PlanVersionSummaryDto[]>()
+    for (const v of planVersions.value) {
+      if (v.sourceScheduleRunId == null) continue
+      const list = map.get(v.sourceScheduleRunId)
+      if (list) list.push(v)
+      else map.set(v.sourceScheduleRunId, [v])
+    }
+    return map
+  })
+
+  /**
+   * ④ 这次取回的是不是**全量**。
+   *
+   * 取回条数 < 上限 ⇒ 后端已给全部 ⇒ 某批次查不到版本**就是**「这次没产出计划版本」；
+   * 取回条数 == 上限 ⇒ 可能被截断 ⇒ 查不到只能说「未取到」，不能断言「未生成」。
+   */
+  const versionsCoverAll = computed(() => planVersions.value.length < PLAN_VERSION_TAKE)
+
+  /** 当前生效版本：排程域 → 版本行（每域至多一行） */
+  const activeVersionByDomain = computed(() => {
+    const map = new Map<string, ActiveVersionPanel>()
+    for (const v of activeVersions.value) {
+      if (v.domainKey) map.set(v.domainKey, v)
+    }
+    return map
+  })
+
   // ===== actions =====
   /** 单个数据面的失败信息（页面按块提示，而不是整页报错） */
   const failed = (section: string, err: unknown, fallback: string) =>
@@ -257,18 +311,15 @@ export const useRunStore = defineStore('aps.run', () => {
   /**
    * 取一个批次的域状态。
    *
-   * @param target 'latest' 写进 `latestDomainStatuses`（主视图用）；'card' 写进 `domainStatuses`（拆解卡用）
-   *
    * 后端对「该 Run 没登记 ExpectedDomainKeysJson」的 run 返 404（5号位 R3 裁定：**终态**，不是故障）
    * ⇒ 只有「有分母还 404」才进 errors[]，否则页面会把一次真故障写成「没登记要跑哪些排程域」。
    */
-  async function fetchDomainStatus(run: RunListItem, target: 'latest' | 'card'): Promise<void> {
-    const sink = target === 'latest' ? latestDomainStatuses : domainStatuses
+  async function fetchDomainStatus(run: RunListItem): Promise<void> {
     const hasDenominator = Boolean(run.expectedDomainKeys?.length)
     try {
-      sink.value = await overviewApi.getRunDomainStatus(run.id)
+      domainStatuses.value = await overviewApi.getRunDomainStatus(run.id)
     } catch (err) {
-      sink.value = []
+      domainStatuses.value = []
       const terminalNoDenominator = err instanceof ApiError && err.code === 404 && !hasDenominator
       if (!terminalNoDenominator) {
         failed('排程域状态', err, `加载批次 #${run.id} 的排程域状态失败`)
@@ -277,9 +328,10 @@ export const useRunStore = defineStore('aps.run', () => {
   }
 
   /**
-   * 装载「排程域状态拆解」卡当前该显示哪一批：用户显式选中优先，否则跟最近一次。
+   * 装载「各排程域计算结果与计划版本」当前该显示哪一批：用户显式选中优先，否则跟最近一次。
    *
-   * 选中的就是最近一次 ⇒ 直接复用主视图已取过的那份，不再发第二次请求。
+   * 2026-12-10：原实现分「latest 视图」与「可切换视图」两份域状态；v0.2 收口后页面
+   * **只剩一个域详情视图**（Run 列表选中哪一行就看哪一批）⇒ 两份合一，不再重复取数。
    */
   async function loadDomainStatusCard(): Promise<void> {
     const target = selectedDomainRun.value ?? latestRun.value
@@ -291,15 +343,11 @@ export const useRunStore = defineStore('aps.run', () => {
     }
     domainStatusRunId.value = target.id
     domainStatusHasDenominator.value = Boolean(target.expectedDomainKeys?.length)
-    if (target.id === latestRun.value?.id) {
-      domainStatuses.value = latestDomainStatuses.value
-      return
-    }
-    await fetchDomainStatus(target, 'card')
+    await fetchDomainStatus(target)
   }
 
   /**
-   * 点「最近排产记录」里的某一行 ⇒ 拆解卡切到该批次的域状态。
+   * 点「运行批次列表」里的某一行 ⇒ 域详情切到该批次的域状态。
    *
    * @param run 选中的批次行；传 null = 回到最近一次
    */
@@ -321,7 +369,7 @@ export const useRunStore = defineStore('aps.run', () => {
 
     // ---- ① Run 列表（页面主体）----
     try {
-      // 优先服务端分页端点（R4，3号位已落码但**尚未部署**）⇒ 取不到时降级到数组端点，
+      // 优先服务端分页端点（R4，3号位已落码）；取不到时降级到数组端点，
       //   页面照常有数据、只是不能翻页（runsPagedAvailable=false，页面不显示翻页控件）。
       const paged = await runApi
         .listRunsPaged({ page: targetPage, pageSize: runsPageSize.value })
@@ -338,7 +386,7 @@ export const useRunStore = defineStore('aps.run', () => {
         runsPage.value = 1
         runsPagedAvailable.value = false
       }
-      // 主视图只跟第 1 页走（翻页不应把主视图换成第 2 页的批次）
+      // 默认选中的批次只跟第 1 页走（翻页不应把域详情换成第 2 页的批次）
       if (runsPage.value === 1) {
         latestRun.value = runsByStartedDesc.value[0] ?? null
       }
@@ -348,23 +396,33 @@ export const useRunStore = defineStore('aps.run', () => {
       failed('排产记录', err, '加载排产记录失败')
     }
 
-    // ---- ② 生效版本（5号位）----
+    // ---- ② 当前生效版本（5号位；每域至多一行）----
     try {
       activeVersions.value = await overviewApi.getActivePlans()
+      activeVersionsLoaded.value = true
     } catch (err) {
       activeVersions.value = []
-      failed('生效版本', err, '加载生效版本失败')
+      activeVersionsLoaded.value = false
+      failed('当前生效版本', err, '加载当前生效版本失败')
     }
 
-    // ---- ③ 域状态（5号位）----
-    //  ③-1 最近一次批次的域状态 → 主视图「排程域状态」分布与失败警示（**恒跟最新批次**）
-    //  ③-2 拆解卡当前批次 → 默认最近一次；用户点「最近排产记录」某一行可切到别的批次
+    // ---- ③ 计划版本清单（5号位；历史正式PV 只读查询面）----
+    try {
+      planVersions.value = await scheduleApi.getVersions(PLAN_VERSION_TAKE)
+      planVersionsLoaded.value = true
+    } catch (err) {
+      planVersions.value = []
+      planVersionsLoaded.value = false
+      failed('计划版本清单', err, '加载计划版本清单失败')
+    }
+
+    // ---- ④ 排程域状态（5号位）----
+    //  跟「当前选中的批次」（默认最近一次）；点列表行可切到别的批次。
     //  没有 runId 就不发请求（路由是 {scheduleRunId:int}）。
     //  后端对「该 Run 没登记 ExpectedDomainKeysJson」的 run 返 404（实测 run 160 如此，
     //  45 条里 37 条属此类）⇒ 走卡片里的空态，不进 errors[]、不弹全局 toast。
     const latest = latestRun.value
     if (!latest) {
-      latestDomainStatuses.value = []
       domainStatuses.value = []
       domainStatusRunId.value = null
       domainStatusHasDenominator.value = false
@@ -374,24 +432,7 @@ export const useRunStore = defineStore('aps.run', () => {
         const again = runs.value.find((r) => r.id === selectedDomainRun.value?.id)
         if (again) selectedDomainRun.value = again
       }
-      await fetchDomainStatus(latest, 'latest')
       await loadDomainStatusCard()
-    }
-
-    // ---- ④ 策略包版本码对照（3号位）----
-    // 只是把 Run 上的策略包版本 Id 翻成版本码；取不到不阻塞页面主体，
-    // 页面显示「—」并在悬停时说明（不冒充「这一版没有策略包」）。
-    try {
-      const rows = await strategyProfileApi.listProfileVersionRows()
-      const map: Record<number, string> = {}
-      rows.forEach((r) => {
-        map[r.versionId] = r.versionCode
-      })
-      strategyProfileVersionCodes.value = map
-      strategyProfileVersionLookupOk.value = true
-    } catch {
-      strategyProfileVersionCodes.value = {}
-      strategyProfileVersionLookupOk.value = false
     }
 
     loading.value = false
@@ -486,13 +527,13 @@ export const useRunStore = defineStore('aps.run', () => {
     runsPagedAvailable.value = false
     latestRun.value = null
     activeVersions.value = []
-    latestDomainStatuses.value = []
+    activeVersionsLoaded.value = false
+    planVersions.value = []
+    planVersionsLoaded.value = false
     domainStatuses.value = []
     domainStatusRunId.value = null
     domainStatusHasDenominator.value = false
     selectedDomainRun.value = null
-    strategyProfileVersionCodes.value = {}
-    strategyProfileVersionLookupOk.value = true
     error.value = null
     errors.value = []
     lastRecover.value = null
@@ -508,13 +549,17 @@ export const useRunStore = defineStore('aps.run', () => {
     runsByStartedDesc,
     latestRun,
     activeVersions,
-    latestDomainStatuses,
+    activeVersionsLoaded,
+    planVersions,
+    planVersionsLoaded,
+    versionsCoverAll,
+    versionById,
+    versionsByRunId,
+    activeVersionByDomain,
     domainStatuses,
     domainStatusRunId,
     domainStatusHasDenominator,
     selectedDomainRun,
-    strategyProfileVersionCodes,
-    strategyProfileVersionLookupOk,
     loading,
     error,
     errors,

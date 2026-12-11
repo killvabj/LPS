@@ -105,6 +105,20 @@ public sealed class K06NonContiguousBatchSolveAsyncTests
         Assert.All(pUnscheduled, u =>
             Assert.False(string.IsNullOrWhiteSpace(u.Reason), "未排必须带真实原因"));
 
+        // ①-b（0号位 v1.53 §4「所有实际失败批身份和未排原因」可追）：
+        //   对外 `Reason` 必须是**稳定机器码**，不得是算法内部中文阶段日志（FULL-04 整改）。
+        Assert.All(pUnscheduled, u => Assert.Matches("^[A-Z0-9_]+$", u.Reason));
+
+        // ①-c **末端原需求份额**：落定的 12 必须逐份额回到原需求 P（不是 C、不是整批 50/26）。
+        var pFinalIds = pTasks.Select(t => t.FinalDraftId).ToHashSet(StringComparer.Ordinal);
+        var pSharesAll = result.AllocationShares
+            .Where(s => pFinalIds.Contains(s.FinalDraftId))
+            .ToList();
+        Assert.NotEmpty(pSharesAll);
+        Assert.Equal(12m, pSharesAll.Sum(s => s.ComponentQty));
+        Assert.All(pSharesAll, s =>
+            Assert.True(s.ComponentQty > 0m, "份额必须为正，不得出现 0/负份额占位"));
+
         // ② 子件 C：产出 25；被 P 合法消费 24 ⇒ 余 1（不得按整条边 100 消费、也不得消费 26）。
         var cProduced = result.FinalTasks
             .Where(t => t.SourceDraftId == "C")

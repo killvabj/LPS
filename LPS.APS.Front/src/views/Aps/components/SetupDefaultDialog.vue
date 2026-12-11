@@ -604,10 +604,10 @@ const dialogTitle = computed(() =>
 
 <style scoped>
 .redline-hint {
-  font-size: 12px;
-  color: var(--el-color-danger);
-  line-height: 1.5;
   margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-color-danger);
 }
 
 .unit-label {

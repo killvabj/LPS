@@ -89,6 +89,13 @@
  *   · **R2**（`TaskListItemDto`）：`stageExecutionBatchKey`（`t.StageExecutionBatchDraftKey`）＋
  *     `stageExecutionBatchQty`（`t.StageExecutionBatchQty`）——**执行批归组键与整批数量**
  *     （同键多行＝同批多工序；本行 `quantity` ≠ 整批数量 ⇒ 拆批差异一眼可见）。
+ *     ⚠️ **2026-12-08 追加**（5号位《执行批数量列三问答毕…》Q1/Q2/Q3，后端零改动、键名不变）：
+ *       · **Q1 产生条件**（后端代码判据原文 `!demand.IsContinuation && !demand.NoSplitMerge`）：
+ *         只有**本轮新排、允许拆合**的需求会拿到执行批键；**跨版本已在执行的连续份额**
+ *         （上版滚存、开工中）按裁决**不拆不合** ⇒ **恒无双键** ⇒ 那些行**没有「整批」这个概念，
+ *         不是漏数**（页面空值文案据此改写，见 `src/constants/apsExecutionBatch.ts`）。
+ *       · **Q2 键语义**：量＝**整批需求净产出量**；归组粒度＝**批键 × Stage**
+ *         ⇒ **不跨订单、不跨 Stage**（同批同 Stage 多工序行共享同键同量）。
  *   · **R3**：`GanttTaskDto` / `TaskListItemDto` 增 `rootOrderNo` ＋ `rootOrderCount`；
  *     `TaskListItemDto` 增 `orderId`；`TaskDetailResultDto` 增 `orderNo` / `orderQuantity` /
  *     `orderMaterialCode` / `orderMaterialName`（**订单侧四字段**，与任务侧物料分别给、不互相顶替）。
@@ -104,6 +111,16 @@
  *     ⇒ 页面**分两列各显、不混显**（「顶层订单号」≠「所属订单号」）。
  *   · ⚠️ **后端尚未落码**（回执原文：可在页内富化顺带补 `orderNo` 键，≤200 行/页，
  *     **等我方一句再落**）⇒ 本前端**先按可选键登记**，缺键显「未提供」，**不造单号**。
+ *
+ * 2026-12-04：`GanttTaskDto` 增 **`orderMaterialCode`**（**订单侧品番＝成品番**）
+ *   （依据 用户 2026-12-04「甘特左表物料改成成品番」指令）：
+ *   · 语义＝`[Order].MaterialCode`＝**任务所属订单要生产的东西**；
+ *     **与** `materialCode`（**任务侧物料**＝这道工序在做的那个料）**是两个不同的数**。
+ *   · ⚠️ **为什么必须另取**：dev 实测（PV 999692，窗口内 8000 条）任务侧物料
+ *     **54% 是 `WIP-…` 半成品码**、46% 才是 `FINAL_…` ⇒ 拿它当品番＝多数行取错值。
+ *   · **键名沿用既有契约**：任务详情端点 `TaskDetailResultDto.orderMaterialCode` 同名同义
+ *     ⇒ 甘特读面补同一键即可，**不另造第二套词**。
+ *   · ⚠️ **缺键 = 后端未投影** ⇒ 页面不得拿任务侧物料顶替（见 `Gantt.vue` 的 `gridLabelOf`）。
  */
 
 import type {
@@ -248,6 +265,24 @@ export interface GanttTaskDto {
   materialId: number
   materialCode?: string
   materialName?: string
+  /**
+   * **订单侧品番（成品番）**＝`[Order].MaterialCode`（**任务所属订单**要生产的东西）。
+   *
+   * ⚠️ 与本行的 `materialCode`（**任务侧物料**＝这道工序在做的那个料）**是两个不同的数**：
+   *   dev 实测（PV 999692 / 2026-12-04，窗口内 8000 条任务）：任务侧物料 **54% 是 `WIP-…` 半成品码**、
+   *   46% 才是 `FINAL_…`；且任务侧物料 ≈ 所属订单品番（抽样 30 行 29 行相同），
+   *   差的那几行是「销售订单的行、却挂着半成品工序」。
+   *   ⇒ 拿任务侧物料当品番＝**多数行取错值** ⇒ 首列第三段必须另取本键。
+   *
+   * ⚠️ **键名沿用既有契约**：任务详情端点 `/api/schedule/task/{taskId}` 的
+   *   `TaskDetailResultDto.orderMaterialCode` **同名同义**（后端已落码）⇒ 甘特读面补同一键即可，
+   *   **不另造第二套词**。
+   *
+   * ⚠️ **缺键 = 后端未投影** ⇒ 页面**不得**拿任务侧物料顶替（见 `Gantt.vue` 的 `gridLabelOf`）。
+   *
+   * 2026-12-04：请 5号位 甘特读面补投影（我方出函）。
+   */
+  orderMaterialCode?: string | null
   resourceId?: number
   operationCode: string
   operationSeq: number
@@ -723,8 +758,21 @@ export interface ResourceLoadResultDto {
   /** 本次返回的设备数（不传 `resourceIds` 时为窗内排产设备 TOP200） */
   resourceCount?: number
   /**
-   * `true` = 窗内排产设备 **> 200** 被截断（`resourcesTruncated`）。
-   * ⇒ 页面必须提示收窄（否则用户以为看全了）。
+   * **窗内排产设备总数**（5号位 2026-12-09 方案甲 r14862～r14864）
+   *
+   * 发现路径（不传 `resourceIds`）＝ COUNT DISTINCT 全量；显式清单路径＝授权匹配数。
+   * ⚠️ `ScopeDenied` ⇒ null ⇒ 页面显「未提供」，**不拿本次返回台数顶替**。
+   */
+  resourceTotal?: number | null
+  /** 回显本次分页起点（缺省 0） */
+  resourceOffset?: number
+  /** 回显本次步长（缺省/≤0 ＝ 200，上限 200） */
+  resourceLimit?: number
+  /**
+   * **「还有剩余」**（2026-12-09 **语义重定义**）
+   *
+   * 发现路径＝ `offset + 本次返回 < total`；显式清单路径＝ 传超 200 个 `resourceIds` 被截断。
+   * ⚠️ 旧语义（「>200 被截断」）已作废 ⇒ 页面按**还有下一页**来提示，不再说「只统计前 200 台」。
    */
   resourcesTruncated?: boolean
   /** 行 = 设备 × 业务日（**全矩阵**：窗内每一天 × 每台设备都有行） */
@@ -969,6 +1017,12 @@ export interface TaskListItemDto {
    *
    * ⚠️ 这是**整批的数量**，本行的 `quantity` 是**这一行（这一道工序）**的数量
    *   ⇒ 一批 136 被拆成 68/68 时，两行的 `quantity` = 68 而 `stageExecutionBatchQty` = 136。
+   *
+   * ⚠️ **2026-12-08 口径订正**（5号位《执行批数量列三问答毕…》Q2，后端零改动）：
+   *   · 该值＝**整批的需求净产出量**（`NetOutputQty`，整批）⇒ **恒不保证等于本行 `quantity`**：
+   *     本行是**加工量**口径（净量×100/良率 圆整），良率<100% 时**本行大于批净量**。
+   *   · **归组粒度＝批键 × Stage**（`SEB = EB × {StageCode}`）⇒ **不跨订单、不跨 Stage**；
+   *     同批同 Stage 的多道工序行**共享同一个键与同一个整批数量**（合批任务继承合批后的键）。
    */
   stageExecutionBatchQty?: number
   /** 生产指示号（= `Task.MTS_InstructionNo`；JSON 键 `mtsInstructionNo`） */

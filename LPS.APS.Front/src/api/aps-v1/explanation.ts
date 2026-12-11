@@ -75,6 +75,12 @@
  *     与版本下拉里的条数**仍是整版口径**，页面须与「按订单收窄的清单」分开标注，
  *     不把两个口径混在一句话里（§0.2 ②：口径不同就分开说）。
  *   ⇒ 订单级总数另走 `/api/explanation/count?planVersionId=&orderId=`（与列表同一 WHERE 单源）。
+ *
+ * 2026-12-08（P08 页整页重写）：**只扩参数、不改端点语义**——
+ *   - `getExplanationCount` 加 `occurredFrom` / `occurredTo`（后端 `ExplanationController.cs:131-132` 已支持）；
+ *   - `getDemandReconciliation` 与 `getDemandReconciliationCount` 加 `logicalDemandKey`（后端 :160/:187 已支持）。
+ *   起因：P08 要求「全部条件支持**服务端**筛选、排序」，而这两组端点原先前端只能传 PV/订单。
+ *   ⇒ 参数名与后端 `[FromQuery]` 完全一致，未新增任何前端自造筛参。
  */
 
 import { apsHttp, APS_USE_MOCK } from './http'
@@ -779,12 +785,18 @@ export const explanationApi = {
   async getDemandReconciliation(opts: {
     planVersionId: number
     orderId?: number | null
+    /**
+     * 需求身份键（**精确**匹配）—— 后端 `ExplanationController.cs:187` 已支持。
+     * 2026-12-08 P08 新增：制造净量 Q/S/U 类**唯一可用的关键词筛选**（该端点无订单号/物料模糊）。
+     */
+    logicalDemandKey?: string | null
     skip?: number
     take?: number
   }): Promise<DemandReconciliationRowDto[]> {
     if (APS_USE_MOCK) return []
     const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
     if (opts.orderId != null) params.orderId = opts.orderId
+    if (opts.logicalDemandKey) params.logicalDemandKey = opts.logicalDemandKey
     if (opts.skip != null) params.skip = opts.skip
     if (opts.take != null) params.take = opts.take
     const raw = await apsHttp.get<DemandReconciliationRowDto[]>({
@@ -806,11 +818,19 @@ export const explanationApi = {
     planVersionId: number
     orderId?: number | null
     taskId?: number | null
+    /**
+     * 事实落库时间区间（两端都含）—— 后端 `ExplanationController.cs:131-132` 已支持。
+     * 2026-12-08 P08 新增：正式排程解释类的**日期范围筛选**（口径＝落库时刻，11-21 复函 H1）。
+     */
+    occurredFrom?: string | null
+    occurredTo?: string | null
   }): Promise<number> {
     if (APS_USE_MOCK) return 0
     const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
     if (opts.orderId != null) params.orderId = opts.orderId
     if (opts.taskId != null) params.taskId = opts.taskId
+    if (opts.occurredFrom) params.occurredFrom = opts.occurredFrom
+    if (opts.occurredTo) params.occurredTo = opts.occurredTo
     const raw = await apsHttp.get<number>({ url: '/api/explanation/count', params })
     return raw ?? 0
   },
@@ -826,10 +846,13 @@ export const explanationApi = {
   async getDemandReconciliationCount(opts: {
     planVersionId: number
     orderId?: number | null
+    /** 需求身份键（与列表**同一 WHERE**）—— 2026-12-08 P08 新增 */
+    logicalDemandKey?: string | null
   }): Promise<number> {
     if (APS_USE_MOCK) return 0
     const params: Record<string, string | number> = { planVersionId: opts.planVersionId }
     if (opts.orderId != null) params.orderId = opts.orderId
+    if (opts.logicalDemandKey) params.logicalDemandKey = opts.logicalDemandKey
     const raw = await apsHttp.get<number>({
       url: '/api/explanation/demand-reconciliation/count',
       params

@@ -819,7 +819,7 @@ public static class SolverDiagnostics
         /// <para>已被 <c>LPS.APS.Tests/Unit/SolverDiagnosticsSlotTests.cs</c> 钉死：
         /// 反射取最大槽号 + 1 必须等于本值，否则单测红。</para>
         /// </summary>
-        public const int HotspotCount = 87;
+        public const int HotspotCount = 88;
 
         // 2026-10-27 四十二刀：**并发安全**（候选并行前置条件）。
         //   原来用 `+=` / `++`，多线程同时写会丢更新 —— 而这两个数组正是判断「改快了没有」的唯一依据，
@@ -1361,6 +1361,14 @@ public static class SolverDiagnostics
         /// 纯观测：未开计数作用域零开销。
         /// </summary>
         public const int OccSortedCheck = 86;
+
+        /// <summary>
+        /// 2026-12-11（0号位 v1.5 A2-②）：试批内部「子件共享供给时间线」计时
+        /// （`TryComputeEdgeFloors` 的时间线提供者，内部调 `BuildTimelineForDemand`）。
+        /// 20,000 档 `BatchPlanTrial` 占 P2 65.6%，调用栈采样落在此处；本槽用于给出独立价码。
+        /// 纯观测：未开计数作用域零开销。
+        /// </summary>
+        public const int P2SharedSupplyTimeline = 87;
     }
 
     /// <summary>

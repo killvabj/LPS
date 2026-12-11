@@ -36,11 +36,14 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            // v1.6：Stage 行退出位置供给——规模以 Planned 计，Good 仅进度参考；D 显式声明（无收讫=0 是事实非缺证）
+            ErpReceivedQty = 0m,
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 1000m,
                     GoodCompletedQty = 1000m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -67,6 +70,16 @@ public class NextOperationContextTests
                     OperationSequence = 2
                 }
             },
+            // v1.6 §0.2 全量统一：必经链须由 Routing 给出（OperationSequence 不再作链判据）
+            RoutingOperations = new[]
+            {
+                new RoutingOperationFact { OperationCode = "NC001", OperationName = "NC", StageCode = "CN_MACHINING" },
+                new RoutingOperationFact { OperationCode = "EXTRUDE001", OperationName = "挤丝", StageCode = "CN_MACHINING" }
+            },
+            RoutingDependencies = new[]
+            {
+                new RoutingDependencyFact { FromOperationCode = "NC001", ToOperationCode = "EXTRUDE001" }
+            },
             StagePath = new[]
             {
                 new StagePathFact { StageCode = "CN_MACHINING", StageSequence = 1, IsStartStage = true }
@@ -81,13 +94,12 @@ public class NextOperationContextTests
         Assert.True(result.IsSuccess);
         Assert.Equal(1000m, result.Positions.Sum(p => p.Quantity));
 
-        // 39-0：唯一 frontier → 整量给该工序（不再按 OperationSequence 级联拆分）
-        Assert.Equal(1, result.NextOperationContexts.Count);
-
-        var ncSlice = result.NextOperationContexts.First();
-        Assert.Equal("NC", ncSlice.StartOperationCode);
-        Assert.Equal(1000m, ncSlice.SliceQty);
-        Assert.Equal("CN_MACHINING", ncSlice.StartStageCode);
+        // PlanB（v1.6 全量统一）：M=1000、H=0；NC 已过 800 → b=(800,0)、e_NC=800/e_挤丝=0
+        // ⇒ s_NC=200（未完 NC）、s_挤丝=800（已过 NC 待在挤丝）——不再"整量给前沿"（旧 39-0 打包形态）
+        Assert.Equal(2, result.NextOperationContexts.Count);
+        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 200m);
+        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "挤丝" && c.SliceQty == 800m);
+        Assert.All(result.NextOperationContexts, c => Assert.Equal("CN_MACHINING", c.StartStageCode));
     }
 
     /// <summary>
@@ -104,12 +116,14 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 100m,
+            ErpReceivedQty = 0m,   // v1.6：规模=Planned（100 件在本 Stage 是计划规模事实，非动态完成证据）
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
-                    GoodCompletedQty = 100m,  // 所有100件都在这个Stage
+                    PlannedQty = 100m,
+                    GoodCompletedQty = 100m,  // 仅进度参考，不再直接供位置
                     StageSequence = 1,
                     SnapshotId = 1
                 }
@@ -148,12 +162,15 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 100m,
-            // 部分进度事实：CN_MACHINING 累计 60 ⇒ Stage 位置 60，缺口 40 → UNLOCATED
+            // v1.6 §0.1：累计量不再供位置——"部分事实+缺口"改由**计划规模**表达：
+            //   CN_MACHINING planned 60 ⇒ Stage 位置 60（规模来自计划量），R=100 缺口 40 → UNLOCATED
+            ErpReceivedQty = 0m,
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 60m,
                     GoodCompletedQty = 60m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -174,7 +191,9 @@ public class NextOperationContextTests
 
         // 应有UNLOCATED的NextOperationContext
         var unlocatedContext = result.NextOperationContexts.FirstOrDefault(c => c.IsUnlocated);
-        Assert.NotNull(unlocatedContext);
+        Assert.True(unlocatedContext != null,
+            "positions=[" + string.Join(" ; ", result.Positions.Select(pp => pp.PositionType + "@" + pp.Quantity + "|" + (pp.SourceKey ?? "-"))) +
+            "] ctx=[" + string.Join(" ; ", result.NextOperationContexts.Select(cc => cc.PositionType + "@" + cc.SliceQty + "|" + (cc.IssueCode ?? "-"))) + "]");
         Assert.Equal("CN_MACHINING", unlocatedContext!.StartStageCode);
     }
 
@@ -192,11 +211,13 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 100m,
+            ErpReceivedQty = 0m,   // v1.6：规模改 planned；D 显式
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 100m,
                     GoodCompletedQty = 100m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -322,15 +343,28 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2：链由 Routing 给出、规模=Planned；"多前沿"在串行必经链下不再 AMBIGUOUS
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 1000m,
                     GoodCompletedQty = 1000m,
                     StageSequence = 1,
                     SnapshotId = 1
                 }
+            },
+            RoutingOperations = new[]
+            {
+                new RoutingOperationFact { OperationCode = "NC001", OperationName = "NC", StageCode = "CN_MACHINING" },
+                new RoutingOperationFact { OperationCode = "EXTRUDE001", OperationName = "挤丝", StageCode = "CN_MACHINING" },
+                new RoutingOperationFact { OperationCode = "GRIND001", OperationName = "研磨", StageCode = "CN_MACHINING" }
+            },
+            RoutingDependencies = new[]
+            {
+                new RoutingDependencyFact { FromOperationCode = "NC001", ToOperationCode = "EXTRUDE001" },
+                new RoutingDependencyFact { FromOperationCode = "EXTRUDE001", ToOperationCode = "GRIND001" }
             },
             OperationProgress = new[]
             {
@@ -376,14 +410,17 @@ public class NextOperationContextTests
         Assert.True(result.IsSuccess);
         Assert.Equal(1000m, result.Positions.Sum(p => p.Quantity));
 
-        // 39-0：2个已开工未完成（NC + 挤丝）→ AMBIGUOUS，降级到 Stage 级
-        Assert.Equal(1, result.NextOperationContexts.Count);
-
-        var ambiguousSlice = result.NextOperationContexts.First();
-        Assert.Null(ambiguousSlice.StartOperationCode);
-        Assert.Equal(1000m, ambiguousSlice.SliceQty);
-        Assert.Equal("CN_MACHINING", ambiguousSlice.StartStageCode);
-        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", ambiguousSlice.IssueCode);
+        // v1.6 PlanB 串行必经链：b=(500,200,0) → e=(500,200,0) → s_NC=500、s_挤丝=300、s_研磨=200——
+        // 旧"双已开工=AMBIGUOUS"判定被统一公式吸收（§0.2 例B 同型），不再降级 Stage 级
+        Assert.Equal(3, result.NextOperationContexts.Count);
+        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 500m);
+        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "挤丝" && c.SliceQty == 300m);
+        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "研磨" && c.SliceQty == 200m);
+        Assert.All(result.NextOperationContexts, c =>
+        {
+            Assert.Equal("CN_MACHINING", c.StartStageCode);
+            Assert.Null(c.IssueCode);
+        });
     }
 
     // ========================================================================
@@ -405,11 +442,13 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2：D 显式声明；规模=Planned（Stage 行动态量退出位置供给）
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 1000m,
                     GoodCompletedQty = 1000m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -481,11 +520,13 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2：D 显式声明；规模=Planned（Stage 行动态量退出位置供给）
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 1000m,
                     GoodCompletedQty = 1000m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -564,11 +605,13 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2：D 显式声明；规模=Planned（Stage 行动态量退出位置供给）
             StageProgress = new[]
             {
                 new StageProgressFact
                 {
                     StageCode = "CN_MACHINING",
+                    PlannedQty = 1000m,
                     GoodCompletedQty = 1000m,
                     StageSequence = 1,
                     SnapshotId = 1
@@ -616,15 +659,14 @@ public class NextOperationContextTests
 
         Assert.True(result.IsSuccess);
 
-        // 并行结构但只有 B 开工 → 唯一前沿 = 挤丝（800）；差距 200 无「直接后继」（B 是叶子，C 是兄弟分支不是 B 的后继）
-        // ⇒ 2026-11-26 P2：无直接后继（末工序）判 NEXT_OPERATION_NO_SUCCESSOR，与「多后继 AMBIGUOUS」分列；残差不猜、起点 null
-        Assert.Equal(2, result.NextOperationContexts.Count);
-        Assert.Contains(result.NextOperationContexts, c => c.StartOperationCode == "挤丝" && c.SliceQty == 800m && c.IssueCode == null);
-        var residual = result.NextOperationContexts.Single(c => c.StartOperationCode == null);
-        Assert.Equal(200m, residual.SliceQty);
-        Assert.Equal("NEXT_OPERATION_NO_SUCCESSOR", residual.IssueCode);
-        Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_NO_SUCCESSOR");
-        Assert.DoesNotContain(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS");
+        // v1.6 §0.2：A→B、A→C 为**并行分支（非必经串行链）**——不套串行公式、不猜分摊 ⇒ 受控保留：
+        //   整片 Stage 级 null 起点 + NEXT_OPERATION_AMBIGUOUS（旧"唯一前沿 800 + NO_SUCCESSOR 200"退场）
+        var slice = Assert.Single(result.NextOperationContexts);
+        Assert.Null(slice.StartOperationCode);
+        Assert.Equal(1000m, slice.SliceQty);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", slice.IssueCode);
+        Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS");
+        Assert.DoesNotContain(result.Issues, i => i.IssueType == "NEXT_OPERATION_NO_SUCCESSOR");
     }
 
     // ========================================================================
@@ -662,6 +704,7 @@ public class NextOperationContextTests
             FactoryId = 5001,
             FactoryCode = "CN",
             ErpRemainingQty = 1000m,
+            ErpReceivedQty = 0m,   // v1.6 §0.2-5：D 须显式——无行≠0，这里声明事实"未收讫"
             StageProgress = new[]
             {
                 new StageProgressFact

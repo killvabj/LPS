@@ -77,7 +77,7 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             Take = take
         };
 
-        var results = await _connectionManager.QueryAsync<PiPositionDto>(
+        var results = await _connectionManager.QueryPooledHeavyAsync<PiPositionDto>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30);
 
         return results.ToList();
@@ -98,7 +98,7 @@ SELECT
 FROM ProductionInstructionPositionSnapshot
 WHERE PlanVersionId = @PlanVersionId";
 
-        var summary = (await _connectionManager.QueryAsync<PiPositionSummaryDto>(
+        var summary = (await _connectionManager.QueryPooledHeavyAsync<PiPositionSummaryDto>(
             summarySql, summaryParams, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
             .FirstOrDefault() ?? new PiPositionSummaryDto { PlanVersionId = planVersionId };
 
@@ -113,7 +113,7 @@ WHERE PlanVersionId = @PlanVersionId
 GROUP BY PositionType
 ORDER BY COUNT(*) DESC";
 
-        var typeCounts = (await _connectionManager.QueryAsync<PositionTypeCountDto>(
+        var typeCounts = (await _connectionManager.QueryPooledHeavyAsync<PositionTypeCountDto>(
             typeSql, summaryParams, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
             .ToList();
 
@@ -176,7 +176,7 @@ ORDER BY p.PositionType, p.Id";
             AllowedFactories = allowedFactories
         };
 
-        var results = await _connectionManager.QueryAsync<PiPositionDto>(
+        var results = await _connectionManager.QueryPooledHeavyAsync<PiPositionDto>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10);
 
         return results.ToList();
@@ -200,31 +200,37 @@ ORDER BY p.PositionType, p.Id";
             AllowedFactories = allowedFactories
         };
 
-        var totalSql = @"
-SELECT COUNT(*) AS PositionCount, ISNULL(SUM(p.Quantity), 0) AS TotalQuantity
-FROM ProductionInstructionPositionSnapshot p
+        // 12-11 函四 Q1（4号位件·1.5s/并发串行定因两条，本件修其一、索引归 2号位）：
+        // ①并发串行=本方法两查询原走**旧单连接通道**（QueryAsync 进程内每库一条连接 take/release），
+        //   20 并发排队⇒30s 超时——改 `QueryPooledHeavyAsync`（r14665 池化入口族，同甘特迁移批口径）；
+        // ②单发慢=`[Order]` 关联无 `MTS_InstructionNo` 前导索引（每 PV ~12 万行 join 扫）。
+        //   本件修：**厂范围授权存在才挂 join**（Global 视角直接单表 IX_PIPosition_Plan_PI seek，毫秒级）；
+        //   带厂过滤的 join 保留正确性优先，索引 `IX_Order_Pv_MTS(PlanVersionId, MTS_InstructionNo) INCLUDE(SourceFactoryId)`
+        //   属 2号位 库对象——回执已列请求。
+        var joinClause = hasFactories ? @"
 LEFT JOIN [Order] o
     ON o.PlanVersionId = p.PlanVersionId
-   AND o.MTS_InstructionNo = p.ProductionInstructionNo
+   AND o.MTS_InstructionNo = p.ProductionInstructionNo" : string.Empty;
+        var facClause = hasFactories ? @"
+    AND o.SourceFactoryId IN @AllowedFactories" : string.Empty;
+
+        var totalSql = @"
+SELECT COUNT(*) AS PositionCount, ISNULL(SUM(p.Quantity), 0) AS TotalQuantity
+FROM ProductionInstructionPositionSnapshot p" + joinClause + @"
 WHERE p.PlanVersionId = @PlanVersionId
-    AND p.ProductionInstructionNo = @ProductionInstructionNo
-    AND (@HasFactories = 0 OR o.SourceFactoryId IN @AllowedFactories)";
+    AND p.ProductionInstructionNo = @ProductionInstructionNo" + facClause;
 
         var typeSql = @"
 SELECT p.PositionType, COUNT(*) AS Count, ISNULL(SUM(p.Quantity), 0) AS TotalQuantity
-FROM ProductionInstructionPositionSnapshot p
-LEFT JOIN [Order] o
-    ON o.PlanVersionId = p.PlanVersionId
-   AND o.MTS_InstructionNo = p.ProductionInstructionNo
+FROM ProductionInstructionPositionSnapshot p" + joinClause + @"
 WHERE p.PlanVersionId = @PlanVersionId
-    AND p.ProductionInstructionNo = @ProductionInstructionNo
-    AND (@HasFactories = 0 OR o.SourceFactoryId IN @AllowedFactories)
+    AND p.ProductionInstructionNo = @ProductionInstructionNo" + facClause + @"
 GROUP BY p.PositionType
 ORDER BY COUNT(*) DESC";
 
-        var head = (await _connectionManager.QueryAsync<PiPositionTotalHeadRow>(
+        var head = (await _connectionManager.QueryPooledHeavyAsync<PiPositionTotalHeadRow>(
             totalSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10)).FirstOrDefault();
-        var types = (await _connectionManager.QueryAsync<PositionTypeCountDto>(
+        var types = (await _connectionManager.QueryPooledHeavyAsync<PositionTypeCountDto>(
             typeSql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 10)).ToList();
 
         return new PiPositionTotalDto

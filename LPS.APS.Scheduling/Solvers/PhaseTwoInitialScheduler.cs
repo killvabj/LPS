@@ -1227,8 +1227,12 @@ internal class PhaseTwoInitialScheduler
 
         foreach (var demand in sortedDemands)
         {
+            // 2026-12-10：单需求剖析（慢需求落盘，定位「Phase2 为什么慢」到底慢在哪一条、哪个热点）。
+            using var _phase2DemandScope = Phase2DemandProfiler.Enter(demand, constraints);
+
             processedDemandKeys.Add(demand.LogicalDemandKey);
             SolverDiagnostics.SetPhase2DemandProgress(++phase2Processed);
+            SolveProgressReporter.ReportDemandProgress(phase2Processed, sortedDemands.Count);
             // 2026-11-09 Step 1（专家 Q3/Q4）：低频分桶画像。未设 `APS_P2_BUCKET_CSV` 时第一行即返回（零成本）。
             Phase2WindowProfiler.Tick(phase2Processed);
 
@@ -10283,7 +10287,20 @@ internal class PhaseTwoInitialScheduler
                 edges,
                 // 0号位 v2.28 §一（甲）：P2 与 P5 必须同一判据 —— 必要 Stage 无工序时
                 //   以「前段产出 + 适用 LT（WORK 推进）」作完成证据；缺 LT 不产事件（函数内判定）。
-                child => SharedSupplyLedger.BuildTimelineForDemand(request, scheduledTasks, child, constraints),
+                // 2026-12-11（0号位 v1.5 A2-②）：把「试批内 > 子件共享供给时间线」单独计时（纯观测）。
+                child =>
+                {
+                    long swTimeline = SolverDiagnostics.HotspotStart();
+                    try
+                    {
+                        return SharedSupplyLedger.BuildTimelineForDemandIndexed(
+                            request, scheduledTasks, child, constraints);
+                    }
+                    finally
+                    {
+                        SolverDiagnostics.HotspotEnd(swTimeline, SolverDiagnostics.Hotspot.P2SharedSupplyTimeline);
+                    }
+                },
                 consumedView,
                 out var quantityFloor,
                 out var reservations,

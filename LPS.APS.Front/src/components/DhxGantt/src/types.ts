@@ -55,25 +55,6 @@ export interface DhxGanttTask {
   freezeBoundary?: string
 }
 
-/**
- * 资源×时间桶负荷带（数据源 = 5号位 2026-10-30 `GET /api/schedule/gantt/{id}/buckets`）
- *
- * ⚠️ `start` / `end` 是**朴素本地墙钟**（后端 naive 口径，与甘特条同一时区基准），
- *   `end` 为**开区间右端**（桶起点 + 生效桶宽）⇒ 组件直接按此画，不再做时区换算。
- */
-export interface DhxGanttLoadBand {
-  /** 泳道行 id（与 DhxGanttTask.id 对应；未分配资源用页面的未分配泳道 id） */
-  laneId: string
-  /** 桶起点 */
-  start: string
-  /** 桶终点（开区间） */
-  end: string
-  /** 桶内任务条数（负荷强度） */
-  taskCount: number
-  /** 桶内工时之和（小时） */
-  loadHours?: number
-}
-
 export interface DhxGanttCompareTask {
   taskId: string | number
   laneId?: string

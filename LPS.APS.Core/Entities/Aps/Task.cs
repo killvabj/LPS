@@ -88,6 +88,24 @@ public class Task
     public string? SetupSource { get; set; }
 
     /// <summary>
+    /// 计划 Setup **小时数**（2026-12-11 增列；5号位 P12 页面「计划 Setup 小时」列+换型损失率的数据源）。
+    ///
+    /// <para>【来源】1号位 `FinalTaskDraft.SetupTime`（**分钟**）÷ 60，2号位 原样换算落库，不自行推算。
+    /// 与 `Duration` 同口径按**小时**存储（冻结 07 `:3696`「单位：小时」）。</para>
+    ///
+    /// <para>【三态语义，5号位 2026-12-11 明定】</para>
+    /// <list type="bullet">
+    /// <item><c>&gt;0</c>：命中换型规则算出的时长；</item>
+    /// <item><c>0</c>：**算出来就是零**（含 `SETUP_RULE_MISSING_ZERO_FALLBACK` 的 0 分钟兜底，
+    ///       与「真规则 0」靠 `SetupSource` 区分）；</item>
+    /// <item><c>NULL</c>：**未做该判定**（`SetupSource` 为空/异常跳过）——不得写 0 冒充。</item>
+    /// </list>
+    ///
+    /// <para>【历史批】建列前的既有行为 NULL＝未提供；**不回填**（回填＝造数）。</para>
+    /// </summary>
+    public decimal? SetupHours { get; set; }
+
+    /// <summary>
     /// 大工艺阶段码（= RoutingOperation.StageCode，1号位 FinalTaskDraft.StageCode 透传）。
     /// 同一物料可跨多个大工艺（机加工/表面处理…），Task 落库必须带 StageCode，
     /// 否则下发 MES 时区分不出「这是哪个 Stage 的指示」（2026-09-21，TaskDispatch 引申缺口）。

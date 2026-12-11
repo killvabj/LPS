@@ -63,6 +63,14 @@
  *   - 附带实测：**部署环境**（`http://10.116.2.75:8081`）当前构建**不识别 `orderNo`**
  *     （带不带该参数返回同为 402227 行 ⇒ 参数被忽略）⇒ 该构建下 60s 亦够（实测 4.6s），
  *     但「订单号服务端定位」在部署环境**尚未生效**，部署版本号待后端告知。
+ *
+ * 2026-12-04：**60s 兜底维持**（5号位-2026-12-04-复4号位-P04H2复验通过收讫_运行侧r号答复…md §二）
+ *   - 5号位明确「**120s→60s 我方无异议**」（60s 对实测最坏 10s 仍留 6 倍余量）⇒ **不改档**。
+ *   - 同函 §二「生产 8081」行：部署环境当前构建**不识别 `orderNo`**（构建号读不到，
+ *     由「带不带该参数返回同为 402227 行」反证）⇒ **需部署侧重建到 ≥ r14690**。
+ *     ⇒ 前端加**兜底提示**（说破「订单号定位没有生效」，见 `store/modules/aps/schedule.ts`
+ *     的 `isServerOrderFilterIgnored` 与 `views/Aps/Gantt.vue`），**不改接线**：参数照发，
+ *     重建后自动生效、不用再改前端。
  */
 
 import { apsHttp, APS_USE_MOCK } from './http'
@@ -254,7 +262,14 @@ export const scheduleApi = {
    *   而**返回的日期网格是 `from..to` 两端都含**（后端 `for (off = 0; off <= spanDays; off++)`）
    *   ⇒ 传 `D ~ D+1` 会多出 `D+1` 那一行（该行通常 0 工时），前端按自己要的末日裁掉。
    * ⚠️ `resourceIds` 只认**重复键**（`resourceIds=1&resourceIds=2`）；`resourceIds[]` 后端真 400。
-   *   不传 = 窗内排产设备 TOP200（`resourcesTruncated=true` ⇒ 页面须提示收窄）。
+   *   不传 = 窗内排产设备（**设备维度分页**：见 `resourceOffset`/`resourceLimit`）。
+   *
+   * 2026-12-09（5号位 方案甲 r14862～r14864）：新增**设备维度分页**
+   *  - `resourceOffset`：设备分页起点（**仅发现路径生效**；缺省 0）。
+   *  - `resourceLimit`：步长（缺省/≤0 ＝ 200，**上限 200**）。
+   *  - 响应补 `resourceTotal`（总数）；`resourcesTruncated` 语义**重定义为「还有剩余」**。
+   *  - ⚠️ 传超 200 个 `resourceIds` **不再 400**（fail-soft：取前 200 ＋ truncated=true）。
+   *  - ⚠️ 设备排序**恒为 `ResourceId` 升序**（与甘特资源行/任务游标同尺）⇒ 分页推进不跳不漏。
    */
   async getResourceLoad(
     planVersionId: number,
@@ -263,8 +278,12 @@ export const scheduleApi = {
       from: string
       /** 必填 */
       to: string
-      /** 只用重复键下发；≤200 个 */
+      /** 只用重复键下发；≤200 个（超 200 后端 fail-soft 截断，不再 400） */
       resourceIds?: number[]
+      /** 设备分页起点（**仅发现路径生效**；缺省 0） */
+      resourceOffset?: number
+      /** 设备分页步长（缺省/≤0 ＝ 200，上限 200） */
+      resourceLimit?: number
       /** 取消信号：切版本 / 切时间窗 / 离开页面时中止上一次请求 */
       signal?: AbortSignal
     }
@@ -273,6 +292,12 @@ export const scheduleApi = {
     params.append('from', opts.from)
     params.append('to', opts.to)
     for (const id of opts.resourceIds ?? []) params.append('resourceIds', String(id))
+    if (opts.resourceOffset != null && opts.resourceOffset > 0) {
+      params.append('resourceOffset', String(opts.resourceOffset))
+    }
+    if (opts.resourceLimit != null && opts.resourceLimit > 0) {
+      params.append('resourceLimit', String(opts.resourceLimit))
+    }
     return apsHttp.get<ResourceLoadResultDto>({
       url: `/api/schedule/resource-load/${planVersionId}`,
       params,
