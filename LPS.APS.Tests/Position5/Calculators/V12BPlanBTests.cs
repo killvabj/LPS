@@ -253,12 +253,13 @@ public class V12BPlanBTests
     }
 
 
-    // B14（v1.6 §0.3.C 重定义）：去重键=**完全同元组 (单据,仓,量)**——
-    //   ①重复投影（三元组全同）折叠只计一次；②同单据不同合法余额行（异仓/异量，60/40 式）并存相加，不得吞。
+    // B14（c04e9c9回函§2B 重定义，0号位2026-12-12明确）：PI级XC多余额行**一律累加**，
+    //   不按同键/同量/异量消重、不判余额冲突。60+60=120、60+40=100。
+    //   旧 v1.6"同键同量折叠/异量冲突"口径废止；H 消费位置层同一次聚合（X=Sum）。
     [Fact]
-    public async Task B14_HDedupSameSourceDocument_NotDoubled()
+    public async Task B14_XcMultipleLegitimateRows_AlwaysSummed()
     {
-        // ①全同元组重复：H 不因重复行翻倍（与 B02 逐值同）
+        // ①同键同量两行（100+100）：§2B 累加 ⇒ X=200（旧折叠会吞成100，现禁止）
         var i = Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 100m, 6, "B14a");
         var dup = i.XcFacts.Select(x => new XcFact { ProductionInstructionNo = x.ProductionInstructionNo,
             XcWarehouseCode = x.XcWarehouseCode, FactoryCode = x.FactoryCode, MaterialCode = x.MaterialCode,
@@ -266,9 +267,11 @@ public class V12BPlanBTests
         dup.Add(new XcFact { ProductionInstructionNo = i.ProductionInstructionNo, XcWarehouseCode = "XC-SURF",
             FactoryCode = "CN", MaterialCode = "WIP-FT-B", Quantity = 100m, RelatedStageCode = "CN_SURF", SourceDocument = "DOC-DUP" });
         var r1 = await Run(WithXc(i, dup), "B14a");
-        AssertSlices(r1, ("NC", 591m), ("出库", 309m));
+        // X=200：M=1000−200=800、H=200 → e=209 → s_NC=591、s_出库=209
+        AssertSlices(r1, ("NC", 591m), ("出库", 209m));
+        Assert.DoesNotContain(r1.Issues, q => q.IssueType == "PI_XC_BALANCE_CONFLICT");   // 不判冲突
 
-        // ②同单据、异仓（真实分支行）：两行都是事实 ⇒ X=200，H=200——旧单据级 MAX 会吞 100，v1.6 禁止
+        // ②同单据异仓（100+100）：同样累加 X=200
         var i2 = Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 100m, 6, "B14b");
         var split = i2.XcFacts.Select(x => new XcFact { ProductionInstructionNo = x.ProductionInstructionNo,
             XcWarehouseCode = x.XcWarehouseCode, FactoryCode = x.FactoryCode, MaterialCode = x.MaterialCode,
@@ -276,9 +279,18 @@ public class V12BPlanBTests
         split.Add(new XcFact { ProductionInstructionNo = i2.ProductionInstructionNo, XcWarehouseCode = "XC-SURF-2",
             FactoryCode = "CN", MaterialCode = "WIP-FT-B", Quantity = 100m, RelatedStageCode = "CN_SURF", SourceDocument = "DOC-DUP" });
         var r2 = await Run(WithXc(i2, split), "B14b");
-        // 双行并存 ⇒ X=200：M=1000−已定位XC200=800；H=200 → b=(0,·,100,·,209,·)、e=209 →
-        //   s_NC=800−209=591、s_出库=209（旧 MAX 去重会把 200 吞成 100→出库 309，v1.6 §0.3.C 禁止）
         AssertSlices(r2, ("NC", 591m), ("出库", 209m));
+
+        // ③同仓异量（60+40）：累加 X=100（不判冲突、不隔离）→ M=900、H=100 → s_NC=591、s_出库=309
+        var i3 = Inp(1000m, 1000m, new decimal?[] { 100, null, 300, null, 409, null }, 60m, 6, "B14c");
+        var mix = i3.XcFacts.Select(x => new XcFact { ProductionInstructionNo = x.ProductionInstructionNo,
+            XcWarehouseCode = x.XcWarehouseCode, FactoryCode = x.FactoryCode, MaterialCode = x.MaterialCode,
+            Quantity = x.Quantity, RelatedStageCode = x.RelatedStageCode, SourceDocument = "DOC-MIX" }).ToList();
+        mix.Add(new XcFact { ProductionInstructionNo = i3.ProductionInstructionNo, XcWarehouseCode = "XC-SURF",
+            FactoryCode = "CN", MaterialCode = "WIP-FT-B", Quantity = 40m, RelatedStageCode = "CN_SURF", SourceDocument = "DOC-MIX" });
+        var r3 = await Run(WithXc(i3, mix), "B14c");
+        AssertSlices(r3, ("NC", 591m), ("出库", 309m));
+        Assert.DoesNotContain(r3.Issues, q => q.IssueType == "PI_XC_BALANCE_CONFLICT");
     }
     private static ProductionInstructionPositionInput WithXc(ProductionInstructionPositionInput i, List<XcFact> xcs) =>
         new()

@@ -1222,13 +1222,14 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // v1.6 §0.1：TECH-03 §八"差分互斥合计550"的规模来源=完工累计——整体退出。
-        //   无计划/仓/在途事实 ⇒ 600 全部 UNLOCATED 受控保留（旧 550+50 口径废止）。
+        // v1.6 §0.1＋c04e9c9函5-01：TECH-03"550 差分"随累计退出；Stage 行（含 Good）不进兜底判据——
+        //   无计划/仓/在途/工单/OP 事实 ⇒ §4.1 可信首段兜底 FIRST_STAGE_PENDING@600（非 UNLOCATED，
+        //   "首段缺行不自动为未知"；动态 Good 既不供量也不否决兜底）。
         var located = result.Positions.Where(p => p.PositionType != PositionType.UNLOCATED).ToList();
-        Assert.Equal(0m, located.Sum(p => p.Quantity));
-
-        var unlocated = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(600m, unlocated.Quantity);
+        Assert.Equal(600m, located.Sum(p => p.Quantity));
+        var pend = Assert.Single(result.Positions);
+        Assert.Equal(PositionType.FIRST_STAGE_PENDING, pend.PositionType);
+        Assert.Equal("FIRST_STAGE_FALLBACK", pend.SourceKey);
         Assert.Equal(600m, result.Positions.Sum(p => p.Quantity));
         Assert.True(result.IsSuccess);
     }
@@ -1262,13 +1263,12 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // v1.6 §0.1："同批货两视角差分消重得 500"以完工累计为规模——累计退出后无位置可消：
-        //   两 Stage 行仅 STAGE_RAW 留读，600 整量 UNLOCATED 保留。"原始值不扩大 PI 总量"红线不变且恒真。
+        // v1.6 §0.1＋函5-01：两 Stage 行仅 STAGE_RAW 留读；虚超（SUM 1000）结构性不可能——
+        //   无任何正式规模事实 ⇒ §4.1 兜底 FIRST_STAGE_PENDING@600 一条，闭合恒等。
         var located = result.Positions.Where(p => p.PositionType != PositionType.UNLOCATED).ToList();
-        Assert.Equal(0m, located.Sum(p => p.Quantity));
-
-        var unlocated = result.Positions.First(p => p.PositionType == PositionType.UNLOCATED);
-        Assert.Equal(600m, unlocated.Quantity);
+        Assert.Equal(600m, located.Sum(p => p.Quantity));
+        var pend = Assert.Single(result.Positions);
+        Assert.Equal(PositionType.FIRST_STAGE_PENDING, pend.PositionType);
         Assert.Equal(600m, result.Positions.Sum(p => p.Quantity));
         Assert.True(result.IsSuccess);
     }
@@ -1535,9 +1535,13 @@ public class ProductionInstructionPositionCalculatorTests
         Assert.Equal(0m, on.ExistingExecutionContexts.Single().DerivedRemainingQty);
         Assert.Equal(500m, off.ExistingExecutionContexts.Single().DerivedRemainingQty);
 
-        // ④ UNLOCATED 不产起点：开启时无 IsUnlocated 上下文；关闭时有一个
+        // ④ 函5-01/5-05：开启=量经 UNLOCATED 保留且（闸门下）不产起点上下文；
+        //    关闭=WO 原计划残差成位 FIRST_STAGE_PENDING@500——不再存在 UNLOCATED 起点片（旧期望废止）。
         Assert.False(on.NextOperationContexts.Any(c => c.IsUnlocated));
-        Assert.True(off.NextOperationContexts.Any(c => c.IsUnlocated));
+        Assert.False(off.NextOperationContexts.Any(c => c.IsUnlocated));
+        var offPos = Assert.Single(off.Positions);
+        Assert.Equal(PositionType.FIRST_STAGE_PENDING, offPos.PositionType);
+        Assert.Equal("FIRST_STAGE_RESIDUAL", offPos.SourceKey);
     }
 
     /// <summary>
@@ -1617,8 +1621,9 @@ public class ProductionInstructionPositionCalculatorTests
     }
 
     /// <summary>
-    /// 首Stage兜底的门禁：**存在 IN_PROGRESS 工单时不触发**（该场景走 E 侧诉求2 ERP 兜底链，
-    /// Position 侧维持 UNLOCATED，A/B 连续性归属由 2号位 消费 E 处理）。
+    /// 首Stage兜底的门禁：**存在 IN_PROGRESS 工单时零事实 FALLBACK 不触发**（10-12 §4.1 原意保留）。
+    /// c04e9c9函5-01 重释：数量不再悬空 UNLOCATED——首段无 Stage 行时以**工单原计划**为可信范围证据
+    ///   （residual=min(ΣP,R)，SK=FIRST_STAGE_RESIDUAL）；E 侧同范围×计划权重（旧 erpFallback 让位）。
     /// </summary>
     [Fact]
     public async Task FirstStageFallback_NotTriggered_WhenInProgressWorkOrderExists()
@@ -1651,21 +1656,22 @@ public class ProductionInstructionPositionCalculatorTests
         var results = await _calculator.CalculateProductionInstructionPositionsAsync(new[] { input }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
-        // Position 侧：仍是 UNLOCATED（兜底未触发）
-        var unlocated = result.Positions.Single();
-        Assert.Equal(PositionType.UNLOCATED, unlocated.PositionType);
-        Assert.Equal(600m, unlocated.Quantity);
+        // Position 侧：FALLBACK 未触发（门禁仍有效）——量经 WO 计划残差成位，不再 UNLOCATED
+        var pos = result.Positions.Single();
+        Assert.Equal(PositionType.FIRST_STAGE_PENDING, pos.PositionType);
+        Assert.Equal("FIRST_STAGE_RESIDUAL", pos.SourceKey);
+        Assert.Equal(600m, pos.Quantity);
 
-        // E 侧：诉求2 兜底仍给量（erpFallbackTotal=600−0=600），并带 UNLOCATED_STAGE 标记
+        // E 侧：范围位 600 × 计划权重（单WO=全额），有范围无链 ⇒ STAGE_ONLY
         var ctx = result.ExistingExecutionContexts.Single();
         Assert.Equal(600m, ctx.DerivedRemainingQty);
-        Assert.Equal("UNLOCATED_STAGE", ctx.Slices.Single().IssueCode);
+        Assert.Equal("STAGE_ONLY", ctx.Slices.Single().IssueCode);
     }
 
     /// <summary>
-    /// 诉求1 恢复（2026-10-10）：有 Routing、但 DAG 前沿为空（"前道完工、后道未开工"）时，
-    /// StartOperationCode=null，但 StartOperationName 必须承载工序名，供 2号位 按「名→码」反查。
-    /// 用真实形态 PI 14946237：活塞挤压(M103) 已完工、组装(M102) 未开工。
+    /// 诉求1 恢复（2026-10-10）形态的**函5-04 升级版**：有 Routing、前道完工后道未完工——
+    /// 旧输出 null码+名（反查交2）；统一引擎现在直接给**真实码** M102＋名＋量27（"已有合法码直接提供"），
+    /// 2 侧免反查。PI 14946237：活塞挤压(M103) 已完工、组装(M102) Good=0/Rem=27。
     /// </summary>
     [Fact]
     public async Task DagFrontierEmpty_ShouldEmitStartOperationName()
@@ -1678,6 +1684,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = 1,
             FactoryCode = "CN",
             ErpRemainingQty = 27m,
+            ErpReceivedQty = 0m,   // 函5-02：D 显式（27 件未收讫为事实）——缺 D 时 Existing 不得回退自身行
             StageProgress = new[]
             {
                 new StageProgressFact { StageCode = "CN_ASSY", StageSequence = 1, GoodCompletedQty = 27m, SnapshotId = 1 }
@@ -1726,15 +1733,14 @@ public class ProductionInstructionPositionCalculatorTests
 
         var ctx = result.ExistingExecutionContexts.Single();
 
-        // 有 Routing（M103→M102）但前沿为空 ⇒ 无码
-        Assert.Null(ctx.StartOperationCode);
-        // 但名必须传出（诉求1 恢复：这是 2号位 反查的唯一可用输入）
+        // 统一引擎（函5-03/5-04）：完整必经链 M103→M102 纯拓扑遍历，g=(27,0) → s_M102=27，真实码直给
+        Assert.Equal("M102", ctx.StartOperationCode);
         Assert.Equal("组装", ctx.StartOperationName);
 
-        // slice 级同样承载（2号位 消费的是 Slices[]）
         var slice = ctx.Slices.Single();
-        Assert.Null(slice.StartOperationCode);
+        Assert.Equal("M102", slice.StartOperationCode);
         Assert.Equal("组装", slice.StartOperationName);
+        Assert.Equal(27m, slice.SliceQty);
         Assert.Equal("CN_ASSY", slice.StartStageCode);
     }
 
@@ -1815,6 +1821,7 @@ public class ProductionInstructionPositionCalculatorTests
             FactoryId = 1,
             FactoryCode = "CN",
             ErpRemainingQty = 27m,
+            ErpReceivedQty = 0m,   // 函5-02：D 显式（27 件未收讫为事实）——缺 D 时 Existing 不得回退自身行
             StageProgress = new[]
             {
                 new StageProgressFact { StageCode = "CN_ASSY", StageSequence = 1, GoodCompletedQty = 27m, RemainingQty = 27m, SnapshotId = 1 }

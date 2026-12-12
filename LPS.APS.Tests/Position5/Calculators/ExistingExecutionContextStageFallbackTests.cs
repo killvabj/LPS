@@ -6,11 +6,13 @@ using Xunit;
 namespace LPS.APS.Tests.Position5.Calculators;
 
 /// <summary>
-/// ExistingExecutionContext Stage 兜底测试（2号位 v2.1 §四修复）
+/// ExistingExecutionContext 兜底测试（2号位 v2.1 §四修复；**c04e9c9函5-01 重释**）
 ///
-/// 场景：工序层全部完成（RemainingQty=0）但 Stage 层仍有剩余（RemainingQty>0）
-/// 修复前：「全部完成」分支静默归零，405 个工单 E=0
-/// 修复后：回退取 Stage RemainingQty，按工单 PlannedQty 比例拆分
+/// 旧口径「全部完成 → 回退 Stage RemainingQty × 计划比例」依赖 Stage 派生剩余——该来源随
+/// Stage 累计完成量退出正式计算（v1.6/函5-01：AllocateStageRemaining 不再读 Stage 派生值）。
+/// 现口径：工单自身 OP 行剩余 = 合法独立事实；无行无链时数量基数=**范围位规模（残差/兜底位）
+/// × 批准计划权重**，Stage 行动态量不再参与；两路皆空 ⇒ DerivedRemainingQty=0（不是信息丢失，
+/// 是 Stage 派生量失去正式身份——份额经位置/闭合仍可追溯）。
 /// </summary>
 [Collection("Position5")]
 public class ExistingExecutionContextStageFallbackTests
@@ -23,8 +25,9 @@ public class ExistingExecutionContextStageFallbackTests
     }
 
     /// <summary>
-    /// 单工单：工序全部完成（GoodQty=PlannedQty），Stage 剩余 500
-    /// 期望：DerivedRemainingQty = 500（唯一工单，比例=100%）
+    /// 单工单：工序全部完成（GoodQty=PlannedQty）；Stage 行"剩余500"=派生动态量——函5-01 退出。
+    /// 期望：DerivedRemainingQty = 0（自身行事实=无剩余；Stage 派生不再供量）；
+    ///       范围位（残差=min(Planned1500,R1000)=1000）仍由 Position 承载，量不隐身。
     /// </summary>
     [Fact]
     public async Task StageFallback_SingleWorkOrder_TakesFullStageRemaining()
@@ -72,7 +75,7 @@ public class ExistingExecutionContextStageFallbackTests
 
         var ctx = results.First().ExistingExecutionContexts.Single();
         Assert.Null(ctx.StartOperationCode);          // 工序全完成，无前沿工序
-        Assert.Equal(500m, ctx.DerivedRemainingQty); // Stage 兜底生效
+        Assert.Equal(0m, ctx.DerivedRemainingQty);    // 函5-01：Stage 派生剩余退出，行事实=0 剩余
         Assert.Equal("CN_ASSY", ctx.StartStageCode);
         Assert.Equal("MAT-001", ctx.MaterialCode);  // T5-03: 物料身份透出
     }
@@ -131,10 +134,10 @@ public class ExistingExecutionContextStageFallbackTests
         var woA = contexts.Single(c => c.MESWorkOrderNo == "WO-A");
         var woB = contexts.Single(c => c.MESWorkOrderNo == "WO-B");
 
-        // 600 × (200/600) = 200；600 × (400/600) = 400
-        Assert.Equal(200m, woA.DerivedRemainingQty);
-        Assert.Equal(400m, woB.DerivedRemainingQty);
-        Assert.Equal(600m, woA.DerivedRemainingQty + woB.DerivedRemainingQty);
+        // 函5-01：旧"Stage 剩余600 × 计划比例"退出——两单自身行事实均为"已完工"⇒ E=0/0；
+        //   600 份额由范围位（残差 min(Planned1200, R600)）承载，不再经 Existing 二次报量。
+        Assert.Equal(0m, woA.DerivedRemainingQty);
+        Assert.Equal(0m, woB.DerivedRemainingQty);
     }
 
     /// <summary>
@@ -191,15 +194,16 @@ public class ExistingExecutionContextStageFallbackTests
         var woA = contexts.Single(c => c.MESWorkOrderNo == "WO-A");
         var woB = contexts.Single(c => c.MESWorkOrderNo == "WO-B");
 
-        // 1000 × 300/2300 ≈ 130.43；1000 × 2000/2300 ≈ 869.57
-        Assert.True(Math.Abs(1000m * 300m / 2300m - (woA.DerivedRemainingQty)) <= 0.0001m);
-        Assert.True(Math.Abs(1000m * 2000m / 2300m - (woB.DerivedRemainingQty)) <= 0.0001m);
+        // 函5-01/5-03：基数改「范围位规模」（残差=min(Planned2300,R300)=300），非 Stage 派生 1000；
+        //   WO-A 自身行已完工 ⇒ 0；WO-B 无行 ⇒ 300 × 2000/2300 下取整 = 260（不放大）。
+        Assert.Equal(0m, woA.DerivedRemainingQty);
+        Assert.Equal(260m, woB.DerivedRemainingQty);
 
         // 核心断言1：WO-B 不再取 Stage 全量（旧分支会给 1000）
         Assert.True(woB.DerivedRemainingQty < 1000m);
 
-        // 核心断言2：ΣE 闭合到 Stage 剩余，不超分
-        Assert.True(Math.Abs(1000m - (woA.DerivedRemainingQty + woB.DerivedRemainingQty)) <= 0.0001m);
+        // 核心断言2：ΣE ≤ 范围位 300，不超分（旧"闭合到 Stage 剩余1000"口径废止）
+        Assert.True(woA.DerivedRemainingQty + woB.DerivedRemainingQty <= 300m);
     }
 
     /// <summary>
@@ -384,12 +388,14 @@ public class ExistingExecutionContextStageFallbackTests
 
         var ctx = results.First().ExistingExecutionContexts.Single();
 
-        // 核心：无 Stage 行 ≠ 0，兜底 = ErpRemainingQty − 已定位量（0）= 400
+        // 核心：首段无 Stage 行不自动为未知（函5-01）——规模取 IN_PROGRESS 工单原计划，
+        //   残差位=min(ΣP1000, R400)=400；Existing 基数=范围位 400×计划权重=400，非 0。
         Assert.Equal(400m, ctx.DerivedRemainingQty);
         Assert.Null(ctx.StartOperationCode);
         Assert.Equal("CN_ASSY", ctx.StartStageCode);
-        // §四④：兜底份额可区分标记（复用 UNLOCATED_STAGE）
-        Assert.Equal("UNLOCATED_STAGE", ctx.Slices.Single().IssueCode);
+        // 函5-02/5-03：该片语义=「有范围无链」Stage级保留——标记由旧 UNLOCATED_STAGE（信息缺口）
+        //   改为 STAGE_ONLY（范围已证、链不可证），未知≠此态（AMBIGUOUS 另路）。
+        Assert.Equal("STAGE_ONLY", ctx.Slices.Single().IssueCode);
     }
 
     /// <summary>

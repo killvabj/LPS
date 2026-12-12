@@ -250,8 +250,10 @@ public class NextOperationContextTests
         var xcContext = result.NextOperationContexts.FirstOrDefault(c => c.PositionType == "XC");
         Assert.Null(xcContext);
 
-        // 应有STAGE_WAITING的NextOperationContext
-        var stageContext = result.NextOperationContexts.FirstOrDefault(c => c.PositionType == "STAGE_WAITING");
+        // 函5-01：范围位类型由 OP 开工证据决定——本例无 OP 行 ⇒ FIRST_STAGE_PENDING（不再读 StageGood 判 SW）；
+        //   断言放宽为"存在本 Stage 起点片且非 XC"，类型语义交 U17/W 族分别钉死。
+        var stageContext = result.NextOperationContexts.FirstOrDefault(c =>
+            c.StartStageCode == "CN_MACHINING" && c.PositionType != "XC");
         Assert.NotNull(stageContext);
     }
 

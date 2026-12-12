@@ -3607,7 +3607,7 @@ public DomainSolveResult Compress(
         //   必要量必须由它独立推导，不能只信台账已提交量 —— 否则「已落 50/账 20」会按 20 通过。
         IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand = null)
         => ComputeLedgerReadyTimes(
-            request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand, out _, out _);
+            request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand, out _, out _, out _);
 
     /// <summary>
     /// 同上，并带出「**账口径不可证**」的子件集合（0号位 v2.29 §2.4：
@@ -3620,7 +3620,7 @@ public DomainSolveResult Compress(
         ConstraintContext constraints,
         out IReadOnlySet<string> refusedChildren)
         => ComputeLedgerReadyTimes(
-            request, tasks, constraints, false, null, out _, out refusedChildren);
+            request, tasks, constraints, false, null, out _, out refusedChildren, out _);
 
     /// <summary>
     /// 同上，并带出「已知不足」的边（0号位 v2.24 §2.2 反例③：**已知不足不得静默放行**）。
@@ -3634,7 +3634,7 @@ public DomainSolveResult Compress(
         out List<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficientOut)
         => ComputeLedgerReadyTimes(
             request, tasks, constraints, reportSupplyGaps, landedOriginalShareByDemand,
-            out knownInsufficientOut, out _);
+            out knownInsufficientOut, out _, out _);
 
     /// <summary>
     /// 最内层实现：同时带出「已知不足」的边与「**账口径不可证**」的子件集合。
@@ -3646,10 +3646,16 @@ public DomainSolveResult Compress(
         bool reportSupplyGaps,
         IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand,
         out List<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficientOut,
-        out IReadOnlySet<string> refusedChildrenOut)
+        out IReadOnlySet<string> refusedChildrenOut,
+        out IReadOnlySet<string> hardBlockedChildrenOut)
     {
         var refusedChildren = new HashSet<string>(StringComparer.Ordinal);
         refusedChildrenOut = refusedChildren;
+
+        // 2026-12-12（0号位 v1.9 I-2）：最终硬闸只拦**错账 / 边身份未知**两类；
+        //   `EmptyTimeline`（时间未知）按既冻保守未证口径保留，不因本闸误拦纯 LT 等合法流。
+        var hardBlockedChildren = new HashSet<string>(StringComparer.Ordinal);
+        hardBlockedChildrenOut = hardBlockedChildren;
         var ready = new Dictionary<(string, string), DateTime>();
         knownInsufficientOut = new List<(string, string, decimal, decimal)>();
         if (constraints.CrossMaterialEdges.Count == 0) return ready;
@@ -3758,9 +3764,17 @@ public DomainSolveResult Compress(
                 refusedChildren.Add(childKey);
                 switch (bySourceStatus)
                 {
-                    case ReadySourceStatus.LedgerMismatch: refusedLedgerMismatch++; break;
-                    case ReadySourceStatus.AmbiguousEdge: refusedAmbiguousEdge++; break;
-                    case ReadySourceStatus.EmptyTimeline: refusedEmptyTimeline++; break;
+                    case ReadySourceStatus.LedgerMismatch:
+                        refusedLedgerMismatch++;
+                        hardBlockedChildren.Add(childKey);
+                        break;
+                    case ReadySourceStatus.AmbiguousEdge:
+                        refusedAmbiguousEdge++;
+                        hardBlockedChildren.Add(childKey);
+                        break;
+                    case ReadySourceStatus.EmptyTimeline:
+                        refusedEmptyTimeline++;
+                        break;
                 }
                 continue;
             }
@@ -3825,6 +3839,44 @@ public DomainSolveResult Compress(
     /// <para>判据：只有当这条边**真的被使用过**（任务依赖里存在 下游=父件、上游=子件 的配对）
     /// 才算违例；父件或子件根本没落定 ⇒ 该边未被执行，不构成违例。</para>
     /// </summary>
+    /// <summary>
+    /// **账口径不可证边的最终硬校验**（2026-12-12，0号位 v1.9 I-2）。
+    ///
+    /// <para>范围＝父件**已实际落 Task** 且 `CrossMaterialParentToChildren` 中真实存在该子件边；
+    /// 不覆盖未排父件/独立边/时间未知（后者按既冻保守未证口径保留）。</para>
+    /// <para>命中即硬失败：错账、非法来源、超容量、边身份冲突**不得**退 prefix/upEnd/借空闲源放行。</para>
+    /// </summary>
+    private static ValidationResult? CheckUnprovableLedgerEdges(
+        IReadOnlySet<string> refusedChildren,
+        IReadOnlyList<FinalTaskDraft> tasks,
+        ConstraintContext? constraints)
+    {
+        if (constraints is null || refusedChildren.Count == 0) return null;
+
+        var landedParents = new HashSet<string>(
+            tasks.Where(t => t is not null).Select(t => t.SourceDraftId), StringComparer.Ordinal);
+
+        var hits = new List<string>();
+        foreach (var kv in constraints.CrossMaterialParentToChildren)
+        {
+            if (!landedParents.Contains(kv.Key)) continue;
+            foreach (var child in kv.Value)
+            {
+                if (refusedChildren.Contains(child)) hits.Add($"{kv.Key}->{child}");
+            }
+        }
+
+        if (hits.Count == 0) return null;
+
+        return new ValidationResult
+        {
+            IsValid = false,
+            ErrorMessage = "K06_SHARED_SUPPLY_LEDGER_UNPROVABLE: 共享供给账口径不可证（错账/边身份未知/超容量），"
+                           + "不得按 upEnd/prefix 或空闲源放行；涉及边="
+                           + string.Join(",", hits.OrderBy(h => h, StringComparer.Ordinal).Take(20))
+        };
+    }
+
     private static ValidationResult? CheckKnownInsufficientEdges(
         IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> knownInsufficient,
         List<FinalTaskDraft> tasks,
@@ -5981,6 +6033,14 @@ public DomainSolveResult Compress(
                 earliestDownstreamStart = ledgerNeed;
                 needBasis = "LEDGER";
             }
+            // 2026-12-12（0号位 v1.8 I-2）：**只增归因、不改判定**——
+            //   若该边在共享供给账里有记录、但本次算不出齐套时点（回退 upEnd），
+            //   报文显式标 UNPROVEN，使「具体 Task 硬依赖」与「必要量/来源未证」可区分。
+            var sharedSupplyUnproven = needBasis == "UPEND"
+                && constraints is not null
+                && parentKey is { } spKey && childKey is { } scKey
+                && constraints.SharedSupplyCommittedByEdge.ContainsKey((spKey, scKey));
+
             if (downstreamTask.PlannedStartTime < earliestDownstreamStart)
             {
                 // 2026-12-08：失败前把该边的台账明细整段附上（只此一次，不进热路径）。
@@ -6003,6 +6063,7 @@ public DomainSolveResult Compress(
                    + $"|lag={dep.LagTime}"
                    // 实际比较对象（不再只给 upEnd 让人误判）：
                    + $"|need={earliestDownstreamStart:yyyy-MM-dd HH:mm:ss}|basis={needBasis}"
+                   + (sharedSupplyUnproven ? "|sharedSupply=UNPROVEN(noLedgerReady)" : string.Empty)
                    // P2 当次下界并排输出（缺失记 "-"，不猜）：
                    + $"|downFloor={(demandFloor is not null && downstreamTask.SourceDraftId is string floorKey && demandFloor.TryGetValue(floorKey, out var floorAt) ? floorAt.ToString("yyyy-MM-dd HH:mm:ss") : "-")} "
                    + $"TaskDependency违反时间约束: 下游Task {downstreamTask.FinalDraftId} 开始时间 {downstreamTask.PlannedStartTime:yyyy-MM-dd HH:mm:ss} 早于"
@@ -7247,7 +7308,7 @@ public DomainSolveResult Compress(
 
         var ledgerReadyForValidation = ComputeLedgerReadyTimes(
             request, tasks, constraints, reportSupplyGaps: true, landedOriginalShareByDemand,
-            out var knownInsufficientEdges, out _);
+            out var knownInsufficientEdges, out _, out var hardBlockedLedgerChildren);
 
         // 0号位 v2.24 §2.2 反例③：已被证明「已知不足」的边，不得因算不出时点而退回 upEnd 静默放行。
         var insufficientViolation = CheckKnownInsufficientEdges(
@@ -7255,6 +7316,15 @@ public DomainSolveResult Compress(
         if (insufficientViolation != null)
         {
             return insufficientViolation;
+        }
+
+        // 2026-12-12（0号位 v1.9 I-2）：**账口径不可证**（错账 / 边身份未知 / 超容量）不得按
+        //   「无 ledgerReady ⇒ 退 upEnd/prefix」放行；也不能因无 TaskDependency 而漏检。
+        //   范围：父件已实际落 Task 且真实跨物料边存在；时间未知/真实无账不在此集合（原保守口径保留）。
+        var unprovableViolation = CheckUnprovableLedgerEdges(hardBlockedLedgerChildren, tasks, constraints);
+        if (unprovableViolation != null)
+        {
+            return unprovableViolation;
         }
         var dependencyViolation = CheckTaskDependencies(
             tasks, taskDependencies, ledgerReadyForValidation, constraints.DemandMaterialFloor,

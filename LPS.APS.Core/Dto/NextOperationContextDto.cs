@@ -83,7 +83,7 @@ public sealed class NextOperationContextDto
     /// <summary>
     /// 数据截止时间
     /// </summary>
-    public DateTime DataCutoffTime { get; init; }
+    public DateTime? DataCutoffTime { get; init; }   // c04e9c9函5-04：源事实切面时刻（非计算时钟）；无据=null 保留未知
 
     /// <summary>
     /// 关联的PI Position ID（用于追溯）

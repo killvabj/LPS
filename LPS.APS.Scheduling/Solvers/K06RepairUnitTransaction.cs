@@ -25,7 +25,11 @@ namespace LPS.APS.Scheduling.Solvers;
 /// </summary>
 internal sealed class K06RepairUnitTransaction
 {
-    private readonly List<(string FinalDraftId, FinalTaskDraft Original, int WindowIndex, TimeWindow Window)>
+    /// <summary>
+    /// 后继改写记录（2026-12-12，0号位 v1.9 I-3-2/3）：只在实际替换成功后登记；
+    /// 记录**真实原窗**与**真实写入窗**，回滚按逆序、按真值恢复，不再使用历史下标。
+    /// </summary>
+    private readonly List<(string FinalDraftId, FinalTaskDraft Original, TimeWindow OriginalWindow, TimeWindow WrittenWindow)>
         _successorRestores = new();
 
     /// <summary>占用窗与时间线登记的写集日志（复用既有按值身份撤回）。</summary>
@@ -39,15 +43,35 @@ internal sealed class K06RepairUnitTransaction
         _successorRestores.Select(r => r.FinalDraftId).Distinct(StringComparer.Ordinal).ToArray();
 
     /// <summary>
+    /// 2026-12-12（0号位 v1.8 I-3）：本事务后继改写**写入窗的计数**（资源+区间 → 次数）。
+    /// 提交前校验据此只排除本事务写入的那几次；别人同区间占用仍参与冲突判定。
+    /// 不用下标：占用表是有序插入，下标会随插入移位。
+    /// </summary>
+    internal Dictionary<string, (int ResourceId, DateTime Start, DateTime End)> CurrentSuccessorWrittenWindows()
+    {
+        // 同一后继可能被多次改写 ⇒ 以**最后一次实际写入**为其当前有效窗；
+        // 历史窗仅用于回滚逆序恢复，不参与校验排除（否则会吃掉别的候选/后继的同值窗）。
+        var map = new Dictionary<string, (int ResourceId, DateTime Start, DateTime End)>(StringComparer.Ordinal);
+        foreach (var (id, original, _, written) in _successorRestores)
+        {
+            if (original.ResourceId is not int rid) continue;
+            if (written.End <= written.Start) continue;
+            map[id] = (rid, written.Start, written.End);
+        }
+
+        return map;
+    }
+
+    /// <summary>
     /// 记录一次**后继 Setup 改写**（在真正替换对象/窗之前调用）。
     /// 回滚时按 `FinalDraftId` 找回位置，恢复**原对象**与原占用窗。
     /// </summary>
     internal void RecordSuccessorRewrite(
         string finalDraftId,
         FinalTaskDraft original,
-        int windowIndex,
-        TimeWindow window)
-        => _successorRestores.Add((finalDraftId, original, windowIndex, window));
+        TimeWindow originalWindow,
+        TimeWindow writtenWindow)
+        => _successorRestores.Add((finalDraftId, original, originalWindow, writtenWindow));
 
     /// <summary>撤销本单元全部写入（占用 / 时间线 / 后继 Setup）。</summary>
     internal void Rollback(
@@ -57,19 +81,34 @@ internal sealed class K06RepairUnitTransaction
     {
         Journal.Rollback(occupancy, timeline);
 
+        // 2026-12-12（0号位 v1.9 I-3-3）：**逆序按真值恢复**——
+        //   先移除本事务实际写入的那个窗（按值一次），再把真实原窗按有序插入放回；
+        //   不使用历史下标（列表有序插入/删除会移位），不覆盖不相关窗。
         for (var i = _successorRestores.Count - 1; i >= 0; i--)
         {
-            var (id, original, windowIndex, window) = _successorRestores[i];
+            var (id, original, originalWindow, writtenWindow) = _successorRestores[i];
 
             var index = scheduledTasks.FindIndex(t => string.Equals(t.FinalDraftId, id, StringComparison.Ordinal));
             if (index >= 0) scheduledTasks[index] = original;
 
-            if (windowIndex >= 0
-                && original.ResourceId is int rid
-                && occupancy.TryGetValue(rid, out var windows)
-                && windowIndex < windows.Count)
+            if (original.ResourceId is not int rid) continue;
+            if (!occupancy.TryGetValue(rid, out var windows)) continue;
+
+            if (writtenWindow.End > writtenWindow.Start)
             {
-                windows[windowIndex] = window;
+                for (var w = windows.Count - 1; w >= 0; w--)
+                {
+                    if (windows[w].Start == writtenWindow.Start && windows[w].End == writtenWindow.End)
+                    {
+                        windows.RemoveAt(w);
+                        break;
+                    }
+                }
+            }
+
+            if (originalWindow.End > originalWindow.Start)
+            {
+                PhaseFourLocalRepair.AddOccupancyWindowSorted(occupancy, rid, originalWindow);
             }
         }
 
@@ -95,11 +134,21 @@ internal sealed class K06RepairUnitTransaction
         refusal = string.Empty;
 
         var existingIds = new HashSet<string>(existing.Select(t => t.FinalDraftId), StringComparer.Ordinal);
-        var unitWindowsSet = new HashSet<(int ResourceId, DateTime Start, DateTime End)>();
+
+        // 2026-12-12（0号位 v1.8 I-3）：「排除本单元窗」必须用**真实写集身份**，不能按区间值一刀切。
+        //   原实现用 HashSet（区间三元组）排除：同一区间若出现两次（本单元一次 + 别人的一次），
+        //   会把别人的那次也一并排除 ⇒ 错误放行。改为**计数多重集**：本单元登记了几次，就只排除几次。
+        var unitWindowCounts = new Dictionary<(int ResourceId, DateTime Start, DateTime End), int>();
         foreach (var (resourceId, window) in unitWindows)
         {
-            unitWindowsSet.Add((resourceId, window.Start, window.End));
+            var key = (resourceId, window.Start, window.End);
+            unitWindowCounts[key] = unitWindowCounts.GetValueOrDefault(key) + 1;
         }
+
+        // 占用窗的起点是「加工开始 − Setup」；Task 背书判据必须换算到同一口径，
+        //   否则带 Setup 的 Task 永远“无背书” ⇒ 把自身/正常占用误判成残留窗。
+        static DateTime OccupancyStart(FinalTaskDraft t)
+            => t.PlannedStartTime.AddMinutes(-(double)t.SetupTime);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var task in candidates)
@@ -148,27 +197,28 @@ internal sealed class K06RepairUnitTransaction
 
             foreach (var window in windows)
             {
-                if (unitWindowsSet.Contains((resourceId, window.Start, window.End))) continue;
+                // 本单元真实写集：只排除**与本候选自身区间相同**的那个窗（写集身份 + 区间归属），
+                //   不得对本资源上其它候选的窗「顺带递减」——否则会把别的候选的自身窗吃掉，
+                //   让后一个候选被自己的窗挡死（2026-12-12 实测：D1 四窗互偷）。
+                var windowKey = (resourceId, window.Start, window.End);
+                if (window.Start == start && window.End == end
+                    && unitWindowCounts.TryGetValue(windowKey, out var unitCount) && unitCount > 0)
+                {
+                    unitWindowCounts[windowKey] = unitCount - 1;
+                    continue;
+                }
+
                 if (start < window.End && window.Start < end)
                 {
-                    // 2026-12-10（真实数据实测：单需求自撞）：占用窗**无任何 Task 背书**且与候选区间完全一致
-                    //   ⇒ 视为本候选自身的残留窗（失败尝试未回滚），跳过；否则整条需求被自己的残影挡死。
-                    //   只放过「无背书 + 与自身同区间」这一种，别的一概不放过。
-                    var backedEarly = existing.Any(t => t.ResourceId == resourceId
-                                                        && t.PlannedStartTime == window.Start
-                                                        && t.PlannedEndTime == window.End);
-                    if (!backedEarly && window.Start == start && window.End == end)
-                    {
-                        continue;
-                    }
-
-                    // 2026-12-10 诊断：区分「别的任务真占」与「残留窗/自身重复」。
+                    // 2026-12-12（0号位 v1.8 I-3）：**删除「无背书且同区间 ⇒ 跳过」的按值放行**。
+                    //   区间相等不能证明写集身份：若另一真实占用（锁定/外部/无普通 Task 背书）恰与候选同区间，
+                    //   旧规则会错误放行。残留窗必须在回滚时**实际撤销**；此处仍重叠 ⇒ 整单元拒绝（fail-closed）。
                     var twin = existing.Where(t => t.ResourceId == resourceId
                                                    && !string.Equals(t.FinalDraftId, task.FinalDraftId, StringComparison.Ordinal)
-                                                   && t.PlannedStartTime == window.Start
+                                                   && OccupancyStart(t) == window.Start
                                                    && t.PlannedEndTime == window.End).ToList();
                     var backed = existing.Any(t => t.ResourceId == resourceId
-                                                   && t.PlannedStartTime == window.Start
+                                                   && OccupancyStart(t) == window.Start
                                                    && t.PlannedEndTime == window.End);
                     refusal = $"K06_UNIT_OVERLAP：`{task.FinalDraftId}` 占用 [{start:O},{end:O}) "
                               + $"与既有占用 [{window.Start:O},{window.End:O}) 重叠"
@@ -199,6 +249,8 @@ internal sealed class K06RepairUnitTransaction
         // 若将来锁定件有更严的窗口语义，可在此单列。
         _ = immovable;
 
+        var currentWritten = tx.CurrentSuccessorWrittenWindows();
+
         foreach (var id in tx.SuccessorRewriteIds)
         {
             var task = tasks.FirstOrDefault(t => string.Equals(t.FinalDraftId, id, StringComparison.Ordinal));
@@ -209,10 +261,24 @@ internal sealed class K06RepairUnitTransaction
             if (end <= start) continue;
             if (!occupancy.TryGetValue(rid, out var windows)) continue;
 
-            foreach (var window in windows)
+            var ownWritten = currentWritten.TryGetValue(id, out var ownWindow)
+                ? ownWindow
+                : ((int ResourceId, DateTime Start, DateTime End)?)null;
+            var ownSkipped = false;
+
+            for (var i = 0; i < windows.Count; i++)
             {
-                // 自身窗（重算后的占用）不算冲突。
-                if (window.Start == start && window.End == end) continue;
+                var window = windows[i];
+
+                // 2026-12-12（0号位 v1.9 I-3-2）：只排除**当前后继自己**的实际写入窗一次；
+                //   别的后继/候选/外部占用的同值窗仍参与互斥校验（旧实现全局计数会互吃）。
+                if (!ownSkipped && ownWritten is { } own
+                    && own.ResourceId == rid
+                    && window.Start == own.Start && window.End == own.End)
+                {
+                    ownSkipped = true;
+                    continue;
+                }
                 if (start < window.End && window.Start < end)
                 {
                     refusal = $"K06_UNIT_SUCCESSOR_OVERLAP：后继 `{id}` 重算 Setup 后占用 "

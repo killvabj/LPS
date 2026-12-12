@@ -304,7 +304,12 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
             scheduleResult.ScheduledTasks,
             scheduleResult.UnscheduledDemandKeys,
             scheduleResult.PiStageCommitted,
-            scheduleResult.AllocationTaskShare);
+            scheduleResult.AllocationTaskShare,
+            batchPolicyRejections: // 2026-12-12（0号位 v1.8 I-4）：三分类 Batch 逐需求诊断随阶段快照保全（带类别前缀）。
+            scheduleResult.BatchPolicyMissingDemandKeys.Select(x => "MISSING|" + x)
+                .Concat(scheduleResult.BatchPolicyConflicts.Select(x => "CONFLICT|" + x))
+                .Concat(scheduleResult.BatchPolicyUnavailableDemandKeys.Select(x => "UNAVAILABLE|" + x))
+                .Concat(scheduleResult.BatchPolicyPiContractPendingDemandKeys.Select(x => "PI_PENDING|" + x)));
 
         // 2026-11-14 探针：Phase2 交付时的同资源重叠（`APS_P5_OVERLAP_PROBE=1` 才写，零行为变更）
         PhaseFiveCompression.ProbeOverlaps("AFTER_PHASE2", scheduleResult.ScheduledTasks);
@@ -402,7 +407,12 @@ public class FiniteCapacitySolver : IFiniteCapacityScheduler
                 combined,
                 repairResult.StillUnscheduledKeys,
                 scheduleResult.PiStageCommitted,
-                scheduleResult.AllocationTaskShare);
+                scheduleResult.AllocationTaskShare,
+                batchPolicyRejections: // 2026-12-12（0号位 v1.8 I-4）：三分类 Batch 逐需求诊断随阶段快照保全（带类别前缀）。
+            scheduleResult.BatchPolicyMissingDemandKeys.Select(x => "MISSING|" + x)
+                .Concat(scheduleResult.BatchPolicyConflicts.Select(x => "CONFLICT|" + x))
+                .Concat(scheduleResult.BatchPolicyUnavailableDemandKeys.Select(x => "UNAVAILABLE|" + x))
+                .Concat(scheduleResult.BatchPolicyPiContractPendingDemandKeys.Select(x => "PI_PENDING|" + x)));
         }
 
         // ═══════════════════════════════════════════════

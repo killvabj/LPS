@@ -41,7 +41,7 @@ namespace LPS.APS.Scheduling.Solvers;
 internal static class SolveCheckpoint
 {
     /// <summary>快照载体自身的模式版本（结构变更时才递增；读取方按此拒绝未知版本）。</summary>
-    internal const int SchemaVersion = 1;
+    internal const int SchemaVersion = 2;
 
     /// <summary>启用开关的环境变量名（纯本进程读取）。</summary>
     internal const string DirectoryVariable = "APS_SOLVE_CHECKPOINT_DIR";
@@ -82,11 +82,13 @@ internal static class SolveCheckpoint
         IReadOnlyDictionary<string, decimal>? piCommitted = null,
         IReadOnlyDictionary<string, List<(string DemandKey, decimal ShareQty)>>? shares = null,
         IReadOnlyList<FinalTaskPeggingDraft>? dependencies = null,
+        // 2026-12-12（0号位 v1.8 I-4）：三分类 Batch 逐需求诊断（MISSING/CONFLICT/UNAVAILABLE/PI_PENDING）。
+        IEnumerable<string>? batchPolicyRejections = null,
         DateTime? nowUtc = null)
     {
         return TryWriteStageTo(
             Directory, stage, request, constraints, tasks, unscheduledKeys,
-            piCommitted, shares, dependencies, nowUtc);
+            piCommitted, shares, dependencies, batchPolicyRejections, nowUtc);
     }
 
     /// <summary>
@@ -103,6 +105,7 @@ internal static class SolveCheckpoint
         IReadOnlyDictionary<string, decimal>? piCommitted = null,
         IReadOnlyDictionary<string, List<(string DemandKey, decimal ShareQty)>>? shares = null,
         IReadOnlyList<FinalTaskPeggingDraft>? dependencies = null,
+        IEnumerable<string>? batchPolicyRejections = null,
         DateTime? nowUtc = null)
     {
         var dir = directory;
@@ -115,7 +118,8 @@ internal static class SolveCheckpoint
         {
             var state = BuildState(
                 stage, request, constraints, tasks, unscheduledKeys,
-                piCommitted, shares, dependencies, failure: null, nowUtc ?? DateTime.UtcNow);
+                piCommitted, shares, dependencies, failure: null, nowUtc ?? DateTime.UtcNow,
+                batchPolicyRejections: batchPolicyRejections);
 
             return Persist(dir!, stage, state);
         }
@@ -318,7 +322,8 @@ internal static class SolveCheckpoint
         IReadOnlyDictionary<string, List<(string DemandKey, decimal ShareQty)>>? shares,
         IReadOnlyList<FinalTaskPeggingDraft>? dependencies,
         CheckpointFailure? failure,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        IEnumerable<string>? batchPolicyRejections = null)
     {
         var state = new SolveCheckpointState
         {
@@ -332,6 +337,15 @@ internal static class SolveCheckpoint
             ConstraintIndexVersion = SchemaVersion,
             Failure = failure
         };
+
+        // 2026-12-12（0号位 v1.8 I-4）：三分类 Batch 逐需求诊断入库（带类别前缀，原样保留消息）。
+        if (batchPolicyRejections is not null)
+        {
+            foreach (var line in batchPolicyRejections)
+            {
+                if (!string.IsNullOrWhiteSpace(line)) state.BatchPolicyRejections.Add(line);
+            }
+        }
 
         // ── 任务：按确定身份排序（同一输入两次写盘必须逐字节一致）──
         foreach (var task in tasks
@@ -732,6 +746,12 @@ internal sealed class SolveCheckpointState
     public List<CheckpointBatch> LandedBatches { get; set; } = new();
     public List<string> UnscheduledKeys { get; set; } = new();
     public List<CheckpointBreakpoint> FirstBreakpoints { get; set; } = new();
+
+    /// <summary>
+    /// 2026-12-12（0号位 v1.8 I-4）：三分类 Batch 逐需求诊断，行格式
+    /// `类别|[需求键] 原文`，类别 ∈ MISSING / CONFLICT / UNAVAILABLE / PI_PENDING。
+    /// </summary>
+    public List<string> BatchPolicyRejections { get; set; } = new();
     public CheckpointDependencies DependencyEdges { get; set; } = new();
     public List<CheckpointDependency> Dependencies { get; set; } = new();
     public List<CheckpointLedgerEntry> CommittedByEdge { get; set; } = new();

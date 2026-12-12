@@ -854,6 +854,12 @@ internal static class SharedSupplyLedger
         EnsureSupplyIndexes(request, constraints);
 
         var lpd = constraints.SupplyDemandByKey!.TryGetValue(childDemandKey, out var found) ? found : null;
+
+        // 2026-12-12（0号位 v1.10 §3）：**撤回下标缓存消费分支**（r15010 的正确性回退）。
+        //   原因：P2 的 `scheduledTasks` **不是 append-only**（`Clear/AddRange` 采纳胜者、`RemoveAt` 摘除、
+        //   `AddRange` 合批、`Insert` 回滚都会换序/删后补齐；Count 未变时缓存不会失效）
+        //   ⇒ 按「`Processed` 只增、按下标取」会读到别的需求的 Task。
+        //   恢复逐次按 `SourceDraftId` 筛选（与 r15010 前既有逻辑逐字一致）；该优化留 M19/G5 长期项。
         var childTasks = (scheduledTasks ?? Enumerable.Empty<FinalTaskDraft>())
             .Where(t => t is not null && string.Equals(t.SourceDraftId, childDemandKey, StringComparison.Ordinal))
             .ToList();

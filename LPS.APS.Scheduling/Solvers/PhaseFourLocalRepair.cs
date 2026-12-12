@@ -1881,7 +1881,17 @@ internal class PhaseFourLocalRepair
                 var (resourceId, window) = _added[i];
                 if (occupancy.TryGetValue(resourceId, out var windows))
                 {
-                    windows.RemoveAll(w => w.Start == window.Start && w.End == window.End);
+                    // 2026-12-12（0号位 v1.8 I-3）：**按次数撤销**——每登记一次只移除**一个**同值窗。
+                    //   旧写法 `RemoveAll` 会把别的来源的同值窗一并删掉（回滚按值多删）。
+                    //   占用表按 Start 升序；同值窗删哪一条都一样，从尾部找第一个匹配即可。
+                    for (var w = windows.Count - 1; w >= 0; w--)
+                    {
+                        if (windows[w].Start == window.Start && windows[w].End == window.End)
+                        {
+                            windows.RemoveAt(w);
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -1896,7 +1906,7 @@ internal class PhaseFourLocalRepair
         }
     }
 
-    private static void AddOccupancyWindowSorted(
+    internal static void AddOccupancyWindowSorted(
         Dictionary<int, List<TimeWindow>> occupancy,
         int resourceId,
         TimeWindow window)
@@ -2977,7 +2987,22 @@ internal class PhaseFourLocalRepair
 
         // R08 §二.3：整只修复单元落定后才给邻居落值（单元失败 ⇒ 邻居旧对象原样保留）
         // 2026-12-04（v2.14 §2 Q3）：改写同时登记到事务，供提交前失败时精确恢复。
-        ApplySuccessorSetupRewrites(successorSetupRewrites, successorLookup, resourceOccupancy, unitTx);
+        if (!ApplySuccessorSetupRewrites(successorSetupRewrites, successorLookup, resourceOccupancy, unitTx))
+        {
+            // 2026-12-12（0号位 v1.9 I-3-2）：后继改写找不到/歧义 ⇒ 本单元安全失败、整体回滚。
+            //   ⚠ 必须经 unitTx 回滚：它同时撤销 journal（占用/时间线）**和**已登记的后继改写；
+            //   只撤 journal 会留下已改写但未登记回滚的后继窗（实测导致后续匹配错乱）。
+            if (unitTx is not null)
+            {
+                unitTx.Rollback(resourceOccupancy, constraints.ProductTimeline, successorLookup.Tasks);
+            }
+            else if (ownsRollback)
+            {
+                unitRollback.Rollback(resourceOccupancy, constraints.ProductTimeline);
+            }
+
+            return new List<FinalTaskDraft>();
+        }
 
         if (CrossWindowSlotLocator.ActiveProbe is { } probeOk)
         {
@@ -3650,13 +3675,13 @@ internal class PhaseFourLocalRepair
         ApplySuccessorSetupRewrites(resolved, successorLookup, resourceOccupancy, unitTx);
     }
 
-    private static void ApplySuccessorSetupRewrites(
+    private static bool ApplySuccessorSetupRewrites(
         List<(FinalTaskDraft Task, decimal SetupMinutes)> rewrites,
         SuccessorLookup successorLookup,
         Dictionary<int, List<TimeWindow>> resourceOccupancy,
         K06RepairUnitTransaction? unitTx = null)
     {
-        if (rewrites.Count == 0) return;
+        if (rewrites.Count == 0) return true;
 
         var scheduledTasks = successorLookup.Tasks;
         var changed = false;
@@ -3678,45 +3703,57 @@ internal class PhaseFourLocalRepair
 
             var oldOccStart = task.PlannedStartTime.AddMinutes(-(double)task.SetupTime);
             var newOccStart = task.PlannedStartTime.AddMinutes(-(double)kvp.Value);
+            var writtenWindow = new TimeWindow(newOccStart, task.PlannedEndTime);
 
-            // ── 2026-12-04（0号位 v2.14 §2 Q3）：**后继 Setup 改写进入同一事务写集** ──
-            //   回滚必须恢复**原对象**与原占用窗，不能留下「保守多挡」的虚假占用。
-            var rewrittenWindowIndex = -1;
-            var rewrittenWindow = default(TimeWindow);
-            if (task.ResourceId is int ridForRecord && resourceOccupancy.TryGetValue(ridForRecord, out var windowsForRecord))
+            // ── 2026-12-12（0号位 v1.9 I-3-2）：**只见真实窗、只登真实写集** ──
+            //   ① 找不到原占用的实际窗 / 有多处歧义 ⇒ **安全失败**（返回 false，由调用方整体回滚），
+            //      不得把“计划要换的窗”当写集、也不得只 Clone Task 假装完成；
+            //   ② 只有**实际替换成功**后才登记（原窗 + 实际写入窗），供回滚按真值逆序恢复。
+            if (task.ResourceId is int rid)
             {
-                for (var w = 0; w < windowsForRecord.Count; w++)
+                if (!resourceOccupancy.TryGetValue(rid, out var windows))
                 {
-                    var window = windowsForRecord[w];
-                    if (window.End == task.PlannedEndTime && window.Start == oldOccStart)
-                    {
-                        rewrittenWindowIndex = w;
-                        rewrittenWindow = window;
-                        break;
-                    }
+                    return false;
                 }
-            }
-            unitTx?.RecordSuccessorRewrite(task.FinalDraftId, task, rewrittenWindowIndex, rewrittenWindow);
 
-            scheduledTasks[index] = CloneTaskWithSetup(task, kvp.Value);
-            changed = true;
-
-            if (task.ResourceId is int rid && resourceOccupancy.TryGetValue(rid, out var windows))
-            {
+                // 2026-12-12（0号位 v1.9 I-3-2）：按**真实占用身份**找原窗，而不是「PlannedStart − Setup」硬算：
+                //   锁定锚点的窗来自 ExecutionConstraint（起点含 Setup），与任务自身 SetupTime 未必相等。
+                //   判据：同资源上 End == 任务 PlannedEndTime，且 Start ≤ PlannedStartTime（Setup 只会前移起点）；
+                //   必须**唯一**命中，多命中/零命中 ⇒ 不猜，交调用方安全回滚。
+                var foundIndex = -1;
+                var foundCount = 0;
                 for (var w = 0; w < windows.Count; w++)
                 {
-                    var window = windows[w];
-                    if (window.End == task.PlannedEndTime && window.Start == oldOccStart)
+                    if (windows[w].End == task.PlannedEndTime && windows[w].Start <= task.PlannedStartTime)
                     {
-                        windows[w] = new TimeWindow(newOccStart, window.End);
-                        break;
+                        if (foundIndex < 0) foundIndex = w;
+                        foundCount++;
                     }
                 }
+
+                if (foundIndex < 0 || foundCount > 1)
+                {
+                    return false;   // 缺失/歧义 ⇒ 不猜，交调用方安全回滚
+                }
+
+                var originalWindow = windows[foundIndex];
+                windows.RemoveAt(foundIndex);
+                AddOccupancyWindowSorted(resourceOccupancy, rid, writtenWindow);
+
+                scheduledTasks[index] = CloneTaskWithSetup(task, kvp.Value);
+                unitTx?.RecordSuccessorRewrite(task.FinalDraftId, task, originalWindow, writtenWindow);
+                changed = true;
+                continue;
             }
+
+            scheduledTasks[index] = CloneTaskWithSetup(task, kvp.Value);
+            unitTx?.RecordSuccessorRewrite(task.FinalDraftId, task, default, default);
+            changed = true;
         }
 
         // 占用起点变了 ⇒ 后继索引的排序键失效，下次查询重建。
         if (changed) successorLookup.Invalidate();
+        return true;
     }
 
     /// <summary>

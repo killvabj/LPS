@@ -128,13 +128,14 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         //   真实首Stage待生产位置，不得因为没有MES工单就视为Stage剩余量为零」；
         //   真正无法定位（StagePath 也空等）才进 UNLOCATED/Issue。
         // 门禁：有 IN_PROGRESS 工单时不触发（那走 E 侧诉求2 兜底链，A/B 已有执行连续性归属）。
-        // v1.6 §0.1：累计段退出后 stagePositions 恒 0——兜底触发须再看两类事实：
-        //   ①有 PlannedQty>0 的 Stage 行＝本段范围事实，走第五步半残差成位＋第六步闭合，不得整量吞进 FALLBACK；
-        //   ②有 GoodCompletedQty>0 ＝存在开工/进度证据，不满足 §4.1"可确认没有开工证据"前提——同样不兜，
+        // c04e9c9函5-01/§4.1：兜底触发=可信事实缺席（无XC/在途/库存位、无IN_PROGRESS工单、无OP行开工、R>0）。
+        //   Stage **计划量**仍属合法用途（有 Planned>0 ⇒ 走第五步半残差成位，不整量 FALLBACK）；
+        //   动态 Good 不读。PiXcSourceUnavailable ⇒ 未知XC可能潜伏于该范围，首段自动成位一律禁用（函5-05）。
         //     相应量由第六步以 UNLOCATED 受控保留（累计量退出≠证据消失）。
         if (stagePositions.Count == 0 && xcPositions.Count == 0
             && transitPositions.Count == 0 && piInventoryPositions.Count == 0
-            && (input.StageProgress == null || !input.StageProgress.Any(sp => sp.PlannedQty > 0m || sp.GoodCompletedQty > 0m))
+            && !input.PiXcSourceUnavailable
+            && (input.StageProgress == null || !input.StageProgress.Any(sp => sp.PlannedQty > 0m))
             && (input.WorkOrders == null || !input.WorkOrders.Any(wo => wo.WorkOrderStatus == "IN_PROGRESS"))
             && (input.OperationProgress == null || input.OperationProgress.All(op => op.GoodQty <= 0))
             && input.ErpRemainingQty > 0)
@@ -217,25 +218,52 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
 
         // 第八步：计算NextOperationContext（执行起点上下文）
         // [2026-10-25] PI 级 XC 源不可用：留痕 + 兜底抑制 + UNLOCATED 不产起点（详见 DTO 字段注释）
-        if (input.PiXcSourceUnavailable && finalPositions.Any(p => p.PositionType == PositionType.UNLOCATED))
+        if (input.PiXcSourceUnavailable)   // 函5-05：显式留痕不得依赖后续是否刚好生成未知片
         {
             issues.Add(new PositionIssue
             {
                 IssueType = "PI_XC_SOURCE_UNAVAILABLE",
                 Level = PositionIssueLevel.WARN,
-                Description = "PI 级 XC 源不可用（装载闸门未过）：XC 份额按位置未知处理，已抑制 ERP 兜底以防过排；不得按 XC=0 出数",
+                Description = "PI 级 XC 源不可用（装载闸门未过）：XC 份额按位置未知处理，已抑制 ERP 兜底以防过排；不得按 XC=0 出数（函5-05：显式Issue，与是否生成UNLOCATED无关）",
                 ProductionInstructionNo = input.ProductionInstructionNo
             });
         }
 
-        var nextOperationContexts = CalculateNextOperationContexts(input, finalPositions, issues);
+        // c04e9c9函5-03（C:231/238 不同基数废止）：首段范围位（残差/兜底）统一一次计算，Next 与 Existing 共用
+        var stagePlanB = new Dictionary<string, List<PlanBBucket>>(StringComparer.Ordinal);
+        var xcPosAll = finalPositions.Where(p => p.PositionType == PositionType.XC).ToList();   // §2B：H 同源聚合
+        foreach (var grp in finalPositions
+                     .Where(pp => !pp.IsUnlocated
+                                  && (pp.SourceKey == "FIRST_STAGE_RESIDUAL" || pp.SourceKey == "FIRST_STAGE_FALLBACK")
+                                  && !string.IsNullOrEmpty(pp.StageCode))
+                     .GroupBy(pp => pp.StageCode!))
+        {
+            if (input.RoutingOperations != null && input.RoutingOperations.Any(o2 => string.Equals(o2.StageCode, grp.Key, StringComparison.Ordinal)))
+            {
+                // review#2：缓存须与 Split 方法级 A1-a 收窄同视图——按本 Stage 全部行的 ResolvedPathId
+                //   单值收窄后再建桶，否则 null-path 桶在原始多 Path 视图下链首歧义被误阻断（与重算分支不一致）。
+                IReadOnlyList<RoutingOperationFact> roC = input.RoutingOperations!;
+                IReadOnlyList<RoutingDependencyFact> rdC = input.RoutingDependencies!;
+                var rpC = (input.OperationProgress ?? Array.Empty<OperationProgressFact>())
+                    .Where(op => string.Equals(op.StageCode, grp.Key, StringComparison.Ordinal))
+                    .Select(op => op.ResolvedPathId).Where(v => v.HasValue).Select(v => v!.Value).Distinct().ToList();
+                if (rpC.Count == 1)
+                {
+                    roC = roC.Where(o => o.PathId == rpC[0]).ToList();
+                    rdC = rdC.Where(d => d.PathId == rpC[0]).ToList();
+                }
+                stagePlanB[grp.Key] = ComputeUnifiedStagePlanB(input, roC, rdC, grp.Key, grp.Sum(pp => pp.Quantity), issues, xcPosAll);
+            }
+        }
+
+        var nextOperationContexts = CalculateNextOperationContexts(input, finalPositions, issues, stagePlanB);
 
         // 第九步：标准化既存MES执行上下文（v1.4 §8.5，跨版本连续性）
         var nextOpSum = nextOperationContexts.Sum(c => c.SliceQty);
         LogStep(input.ProductionInstructionNo, "STEP8_NEXT", "NextOperationContexts", finalPositions.Sum(p => p.Quantity),
                 nextOpSum, nextOpSum, 0m,
                 $"起点片{nextOperationContexts.Count}个（Stage级null={nextOperationContexts.Count(c => string.IsNullOrEmpty(c.StartOperationCode))}）", null);
-        var existingExecutionContexts = BuildExistingExecutionContexts(input, finalPositions, issues);
+        var existingExecutionContexts = BuildExistingExecutionContexts(input, finalPositions, issues, stagePlanB);
         LogStep(input.ProductionInstructionNo, "STEP9_EXISTING", "ExistingExecutionContexts", nextOpSum,
                 existingExecutionContexts.Sum(c => c.Slices.Sum(s => s.SliceQty)),
                 existingExecutionContexts.Sum(c => c.Slices.Sum(s => s.SliceQty)), 0m,
@@ -380,47 +408,57 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         List<PositionSlice> positions,
         List<PositionIssue> issues)
     {
-        if (input.StageProgress == null || input.StageProgress.Count == 0)
+        // c04e9c9函5-01 重写：
+        //  ①规模来源=首Stage计划量（计划量须核实）；**首段无 Stage 行不自动为未知或未投产**——
+        //    改以可信 WO/OP 事实（IN_PROGRESS 工单原计划）兜规模；两者皆无 ⇒ 交给第四步半兜底/闭合，不臆造。
+        //  ②取消"任意最早可见 Stage"退路：行必须属于**本路径首段**（IsStartStage 优先，其次 StagePath 最小序）。
+        //  ③PositionType 判定不再读 Stage Good（动态量）：真实开工/OP 行 good>0 ⇒ STAGE_WAITING，否则 FIRST_STAGE_PENDING。
+        // c04e9c9函5-05：PI 级 XC 源不可用 ⇒ 未知 XC 份额不得被首段范围自动吸收（"未知量不自动归首段，
+        //   以既有 UNLOCATED/Issue 保留"）——本方法整体让位，量经闭合落 UNLOCATED。
+        if (input.PiXcSourceUnavailable)
             return;
 
-        // 首Stage取数与 GetEarliestStage / 第四步半兜底同口径：IsStartStage 优先，其次最小 StageSequence
         var startStageCode = input.StagePath?
             .Where(sp => sp.IsStartStage)
             .OrderBy(sp => sp.StageSequence)
             .Select(sp => sp.StageCode)
-            .FirstOrDefault();
-
-        var firstStage = (startStageCode != null
-                ? input.StageProgress.FirstOrDefault(s => s.StageCode == startStageCode)
-                : null)
-            ?? input.StageProgress.OrderBy(s => s.StageSequence).First();
-
-        // Stage 事实缺 PlannedQty（旧数据/未映射）⇒ 残差不可算，维持既有兜底路径
-        if (firstStage.PlannedQty <= 0m)
+            .FirstOrDefault()
+            ?? input.StagePath?.OrderBy(sp => sp.StageSequence).Select(sp => sp.StageCode).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(startStageCode))
             return;
 
-        // v1.6 §0.1/§0.2-例2：范围规模=Planned（计划量须核实），动态 GoodCompletedQty 不参与规模扣减——
-        //   "即使存在动态 StageProgress=500 也不造 500 已完段、不因 UNPROVEN 丢掉 500"。闭合缺口 cap 仍控总量。
-        var factResidual = Math.Max(firstStage.PlannedQty, 0m);
+        var firstStage = input.StageProgress?
+            .FirstOrDefault(s => string.Equals(s.StageCode, startStageCode, StringComparison.Ordinal));
+
+        decimal factResidual;
+        if (firstStage != null && firstStage.PlannedQty > 0m)
+            factResidual = firstStage.PlannedQty;                    // 计划规模（不含动态 Good 扣减）
+        else
+        {
+            // 无行（或计划缺）：以 IN_PROGRESS 工单原计划为可信范围证据；Stage 行动态量不参与
+            factResidual = input.WorkOrders?
+                .Where(w => string.Equals(w.WorkOrderStatus, "IN_PROGRESS", StringComparison.Ordinal))
+                .Sum(w => w.PlannedQty) ?? 0m;
+        }
         if (factResidual <= 0.0001m)
             return;
 
-        var gap = Math.Max(input.ErpRemainingQty - positions.Sum(p => p.Quantity), 0m);
+        var gap = Math.Max(input.ErpRemainingQty - positions.Sum(pp => pp.Quantity), 0m);
         var residual = Math.Min(factResidual, gap);
 
         if (residual > 0.0001m)
         {
+            // 开工证据=OP 行（真实工单事实，合法用途保留）；不读 Stage 动态量（c04e9c9函5-01③）
             var movedInFirstStage = input.OperationProgress != null
                 && input.OperationProgress.Any(op =>
-                    op.StageCode == firstStage.StageCode && op.GoodQty > 0);
-            var hasCompleted = firstStage.GoodCompletedQty > 0.0001m;
+                    string.Equals(op.StageCode, startStageCode, StringComparison.Ordinal) && op.GoodQty > 0);
 
             positions.Add(new PositionSlice
             {
-                PositionType = (hasCompleted || movedInFirstStage)
+                PositionType = movedInFirstStage
                     ? PositionType.STAGE_WAITING
                     : PositionType.FIRST_STAGE_PENDING,
-                StageCode = firstStage.StageCode,
+                StageCode = startStageCode,
                 Quantity = residual,
                 IsStrongEvidence = false,
                 SourceKey = "FIRST_STAGE_RESIDUAL",
@@ -428,22 +466,21 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             });
         }
 
-        // 封顶告警只在"部分量被缺口吸收"时出：Stage 计划量 > PI 剩余量 = 源侧不一致，
-        // 不得放大位置总量。gap=0（其它位置已占满剩余）属正常覆盖，不告警。
         if (gap > 0.0001m && factResidual - residual > 0.0001m)
         {
             issues.Add(new PositionIssue
             {
                 IssueType = "FIRST_STAGE_RESIDUAL_CAPPED",
                 Level = PositionIssueLevel.WARN,
-                Description = $"首Stage残差按闭合缺口封顶：Stage事实剩余{factResidual}，可用缺口{gap}，按{residual}记位置" +
-                              "（Stage计划量高于PI剩余量=源数据不一致，不得放大位置总量）",
+                Description = $"首Stage残差按闭合缺口封顶：可信范围规模{factResidual}，可用缺口{gap}，按{residual}记位置" +
+                              "（范围规模高于PI剩余量=源数据不一致，不得放大位置总量）",
                 ProductionInstructionNo = input.ProductionInstructionNo,
-                StageCode = firstStage.StageCode,
+                StageCode = startStageCode,
                 AffectedQuantity = factResidual - residual
             });
         }
     }
+
 
     /// <summary>
     /// 计算XC位置
@@ -458,13 +495,56 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         {
             return xcPositions;
         }
+        // §2B/5-05：源不可用=未知，不得据现态行成位（成功完整零才是真0）；显式Issue已在Calculate产出
+        if (input.PiXcSourceUnavailable)
+        {
+            return xcPositions;
+        }
 
-        // v1.3 §11.3.2 互斥：同一批货双来源行（同 SourceDocument）在**位置层**也只成一位（取单据内最大量），
-        // 无单据行各自独立——与 ComputeDownstreamPassedH 的 H 去重同口径，防 R 被重复 XC 挤压残差。
-        var xcRows = input.XcFacts.Where(x => x.SourceDocument == null)
-            .Concat(input.XcFacts.Where(x => x.SourceDocument != null)
-                    .GroupBy(x => (x.SourceDocument!, x.XcWarehouseCode, x.Quantity))  // v1.6 §0.3.C：单据级Max吞同单合法分支行(60/40)→改完全同元组折叠
-                .Select(g => g.OrderByDescending(x => x.Quantity).First()))
+        // c04e9c9回函§2B（0号位2026-12-12明确业务口径，直接执行；06集成接口§3.2数量合同）：
+        //   PI级XC正常不出现两条余额记录；即使出现多条合法记录，**一律累加**——不按同键/同量/异量
+        //   自行消重、不判余额冲突、不隔离。同一合法聚合范围 Quantity=Sum(所有合法输入行.Quantity)，
+        //   60+40=100、60+60=120。按真实 (PI,物料,厂,仓,Stage) 聚合，不同真实位置各自聚合，不混Stage/厂/仓。
+        //   合法身份/物料/厂/仓/Stage/资格/同切面过滤保留（下方eligible）。
+        //   XC_DUP_PROJECTION / PI_XC_BALANCE_CONFLICT 判定取消（不新增原因码）。H 消费本层同一次聚合结果。
+        var eligible = new List<XcFact>();
+        foreach (var x0 in input.XcFacts)
+        {
+            if (!string.IsNullOrWhiteSpace(x0.MaterialCode)
+                && !string.IsNullOrWhiteSpace(input.MaterialCode)
+                && !string.Equals(x0.MaterialCode, input.MaterialCode, StringComparison.Ordinal))
+            {
+                issues.Add(new PositionIssue
+                {
+                    IssueType = "XC_MATERIAL_MISMATCH",
+                    Level = PositionIssueLevel.WARN,
+                    Description = $"XC 行 PI 号合法但源物料与 PI 物料不符（不计有效XC，份额经闭合落 UNLOCATED）: " +
+                                  $"PI={input.ProductionInstructionNo}, 仓={x0.XcWarehouseCode}, " +
+                                  $"源物料={x0.MaterialCode}, PI物料={input.MaterialCode}, 数量={x0.Quantity}",
+                    ProductionInstructionNo = input.ProductionInstructionNo,
+                    AffectedQuantity = x0.Quantity
+                });
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(x0.ProductionInstructionNo)
+                && !string.Equals(x0.ProductionInstructionNo, input.ProductionInstructionNo, StringComparison.Ordinal))
+                continue;   // 明确挂他PI：不归本PI消费（原装载契约行为）
+            eligible.Add(x0);
+        }
+        // 按 (PI,物料,厂,仓,Stage) 聚合累加（含无单据行——一并计入同范围 Sum，不再单独保留）
+        var xcRows = eligible
+            .GroupBy(x => (PI: x.ProductionInstructionNo ?? "", Mat: x.MaterialCode ?? "", Fac: x.FactoryCode ?? "", Wh: x.XcWarehouseCode, Stage: x.RelatedStageCode))
+            .Select(g => new XcFact
+            {
+                ProductionInstructionNo = g.Key.PI,
+                MaterialCode = g.Key.Mat,
+                FactoryCode = g.Key.Fac,
+                XcWarehouseCode = g.Key.Wh,
+                RelatedStageCode = g.Key.Stage,
+                Quantity = g.Sum(x => x.Quantity),
+                AvailableTime = g.Select(x => x.AvailableTime).Where(t => t.HasValue).DefaultIfEmpty().Min(),
+                SourceDocument = null,   // 聚合后无单一单据标识
+            })
             .ToList();
         foreach (var xc in xcRows)
         {
@@ -473,28 +553,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 continue;
             }
 
-            // [2026-10-28 0号位《R03-27-04 新DTO最小联测》件2] 同 PI 源物料与 PI 物料不符：
-            // r13926 起 2号位不再预拒、事实照达（XcFact.MaterialCode=源行物料原样）⇒ 取舍归 Position。
-            // 保守处置=**不得计为有效 XC 位置**：该行不成位，份额经 EnsureTotalClosure 落 UNLOCATED
-            // （复用既有闭合，Σ=ERP Remaining 不破），并出一条 XC_MATERIAL_MISMATCH（WARN）保留
-            // 可追溯原因（既有 Issue 均不携带"哪个仓/源物料 vs PI物料/量"，属最小自举新增码）。
-            // 判据两侧任一为空 ⇒ 不明不判（订阅方旧构造/非PI级行行为与 r13923 一致）。
-            if (!string.IsNullOrWhiteSpace(xc.MaterialCode)
-                && !string.IsNullOrWhiteSpace(input.MaterialCode)
-                && !string.Equals(xc.MaterialCode, input.MaterialCode, StringComparison.Ordinal))
-            {
-                issues.Add(new PositionIssue
-                {
-                    IssueType = "XC_MATERIAL_MISMATCH",
-                    Level = PositionIssueLevel.WARN,
-                    Description = $"XC 行 PI 号合法但源物料与 PI 物料不符（不计有效XC，份额经闭合落 UNLOCATED）: " +
-                                  $"PI={input.ProductionInstructionNo}, 仓={xc.XcWarehouseCode}, " +
-                                  $"源物料={xc.MaterialCode}, PI物料={input.MaterialCode}, 数量={xc.Quantity}",
-                    ProductionInstructionNo = input.ProductionInstructionNo,
-                    AffectedQuantity = xc.Quantity
-                });
-                continue;
-            }
+            // 身份过滤已在余额键前置（函5-05），此处保留跨厂标签等原逐行处理不变。
 
             xcPositions.Add(new PositionSlice
             {
@@ -1321,9 +1380,11 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     private List<NextOperationContextDto> CalculateNextOperationContexts(
         ProductionInstructionPositionInput input,
         List<PositionSlice> finalPositions,
-        List<PositionIssue> issues)
+        List<PositionIssue> issues, Dictionary<string, List<PlanBBucket>> stagePlanB)
     {
         var contexts = new List<NextOperationContextDto>();
+        // §2B：H 消费位置层同一次合法聚合的 XC 位（不另读原始行）
+        var xcPos = finalPositions.Where(p => p.PositionType == PositionType.XC).ToList();
 
         foreach (var position in finalPositions)
         {
@@ -1336,6 +1397,8 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             if (input.PiXcSourceUnavailable && position.PositionType == PositionType.UNLOCATED)
                 continue;
 
+            bool tsAmbiguous = false;
+            string? tsTo = null;
             string startStageCode;
             bool isUnlocated = false;
 
@@ -1347,9 +1410,11 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                     break;
 
                 case PositionType.INTERPLANT_TRANSIT:
-                    var targetEdge = input.CrossFactoryEdges
-                        .FirstOrDefault(e => e.FromStageCode == position.StageCode);
-                    startStageCode = targetEdge?.ToStageCode ?? position.StageCode ?? string.Empty;
+                    // c04e9c9函5-05：与位置层同规则——按 源厂→目标厂+源Stage 唯一边定目标；
+                    //   多候选/无候选不退源Stage、不取First：置位标记后由下方统一保留。
+                    tsTo = ResolveTransitTarget(input, position);
+                    startStageCode = tsTo ?? (position.StageCode ?? string.Empty);
+                    tsAmbiguous = tsTo == null;
                     break;
 
                 case PositionType.UNLOCATED:
@@ -1360,6 +1425,26 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 default:
                     continue;
             }
+
+            // c04e9c9函5-05：在途目标边不唯一/缺失 ⇒ 起点不得按源Stage继续算——Stage级 null+AMBIGUOUS 保留，
+            //   数量与原因不隐身（IsUnlocated 保持原值）。
+            if (tsAmbiguous && !string.IsNullOrWhiteSpace(startStageCode))
+            {
+                issues.Add(new PositionIssue
+                {
+                    IssueType = "NEXT_OPERATION_AMBIGUOUS",
+                    Level = PositionIssueLevel.WARN,
+                    Description = $"在途片 {position.LocationKey ?? "-"} 无唯一真实源→目标边（函5-05：不因同FromStage另有边而错厂/提前）——起点保留",
+                    ProductionInstructionNo = input.ProductionInstructionNo,
+                    AffectedQuantity = position.Quantity
+                });
+                contexts.Add(CreateNextOperationContext(input, position, startStageCode, null, position.IsUnlocated, position.Quantity,
+                    "NEXT_OPERATION_AMBIGUOUS", "在途目标边不唯一/缺失，Stage级保留"));
+                continue;
+            }
+            // review#3：startStageCode 为空（TRANSIT_AMBIGUOUS_STAGE 降级态）不在此发空键上下文，
+            //   交由下方 NO_STAGE 守卫处理（与 r15002 行为一致）；IsUnlocated 透传原值。
+
 
             if (string.IsNullOrWhiteSpace(startStageCode))
             {
@@ -1376,10 +1461,10 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
 
             // 按Operation进度拆分切片
             // 2026-12-11 v1.2 B07：无报工行但路由在 ⇒ 也进 Split（内部走"无行→PlanB 链首"分支）
-            if (!isUnlocated && (input.OperationProgress?.Count > 0 || routingDepsAny(input, startStageCode)))
+            if (!isUnlocated && (input.OperationProgress?.Count > 0 || routingOpsAny(input, startStageCode)))
             {
                 var operationSlices = SplitByOperationProgress(
-                    input, position, startStageCode, issues);
+                    input, position, startStageCode, issues, stagePlanB, xcPos);
                 contexts.AddRange(operationSlices);
             }
             else
@@ -1407,7 +1492,8 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         ProductionInstructionPositionInput input,
         PositionSlice position,
         string stageCode,
-        List<PositionIssue> issues)
+        List<PositionIssue> issues, Dictionary<string, List<PlanBBucket>> stagePlanB,
+        IReadOnlyList<PositionSlice> xcPositions)
     {
         var contexts = new List<NextOperationContextDto>();
 
@@ -1432,7 +1518,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         // v1.6 §0.2-2/§0.2-5（闸门上移）：本 Stage 存在路由 DAG（公式可适用）而 D 未知（ErpReceivedQty=NULL）
         //   ⇒ 不套 PlanB（H=D∪X 的 D 分量缺证，按 0 处理=默认猜）、不回退 rem——整片 Stage 级受控保留。
         //   无路由场景不在此闸内：维持"无数据整片 null + IssueCode=null"原语义（无公式可言）。
-        if (input.ErpReceivedQty == null && routingDepsAny(input, stageCode))
+        if (input.ErpReceivedQty == null && routingOpsAny(input, stageCode))   // c04e9c9函5-02：单OP无边链同样适用（以OP行在为门，非边数）
         {
             LogStep(input.ProductionInstructionNo, "PLANB_D_UNKNOWN_HOLD", "stage", position.Quantity, 0m,
                     position.Quantity, 0m,
@@ -1462,14 +1548,15 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             // 2026-12-11 v1.2 B07：无任何报工行 **但路由 DAG 存在** ⇒ 走 PlanB 从链首（M 全量、H=下游XC并集；
             //  b/e 全 0 ⇒ s_1=M）——"全部无报工"是估算输入不是位置未知，仍非"证明未开工"（B07 语义）。
             // 无路由数据才维持旧行为（Stage 级整片）。
-            // 仅 FIRST_STAGE_RESIDUAL（有 Stage 行规模作底）走链首估算；
-            // FIRST_STAGE_FALLBACK（无任何事实兜底片）维持 Stage 级 null（S4-7"无Context不造起点"不变）。
-            if (routingDepsAny(input, stageCode) && position.SourceKey == "FIRST_STAGE_RESIDUAL")
+            // c04e9c9函5-02：FIRST_STAGE_RESIDUAL 与 FIRST_STAGE_FALLBACK 均可走链首估算
+            //   （无报工+可信范围+合法链+D/H 完整 ⇒ s_1=M）；不再因 FALLBACK 一律拒绝。
+            //   无路由行才维持 Stage 级整片 null（S4-7"无Context不造起点"在无链场景仍成立）。
+            if (routingOpsAny(input, stageCode) && (position.SourceKey == "FIRST_STAGE_RESIDUAL" || position.SourceKey == "FIRST_STAGE_FALLBACK"))   // c04e9c9函5-02：不因FALLBACK一律拒绝；无报工+可信范围+链+D/H全 ⇒ 链首估算
             {
                 var head = InputRoutingChainHead(input, stageCode);
                 if (head != null)
                 {
-                    var hB = ComputeDownstreamPassedH(input, stageCode);
+                    var hB = ComputeDownstreamPassedH(input, stageCode, xcPositions);
                     var pb = ComputePlanB(input.RoutingOperations, input.RoutingDependencies, stageCode,
                                           head.Value.Code, head.Value.Name, operations, position.Quantity, hB, input.ProductionInstructionNo);
                     if (pb != null && pb.Value.IncompatReason == null)
@@ -1546,251 +1633,94 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         }
 
         // 优先：DAG 拓扑前沿（Routing 数据可用时，39-0 §二/§五；2026-12-04 A1-a：用收窄后的路由）
-        if (routingDeps.Count > 0)
+        if (routingOps.Any(o => string.Equals(o.StageCode, stageCode, StringComparison.Ordinal)))
         {
-                // ── 2026-12-11 v1.3 §11.3.1：PlanB 以**必经链首**起算（头工序无行也能反推；frontier 分支退为回退轨）──
-                // ── 2026-12-11 v1.2 §3.3：先走方案B＋反推（H=下游XC并集；M=本切片范围量）──
-                var _hVal = ComputeDownstreamPassedH(input, stageCode);
-                var headOp = InputRoutingChainHead(routingOps, routingDeps, stageCode);   // v1.6：用 A1-a 收窄后视图
-                var _pb = headOp == null ? null : ComputePlanB(routingOps, routingDeps, stageCode, headOp.Value.Code, headOp.Value.Name, operations, position.Quantity, _hVal, input.ProductionInstructionNo);
-                if (_pb != null && _pb.Value.IncompatReason == null)
+            // c04e9c9函5-03：本 Stage 的起点份额一律走统一一次计算的分桶投影——
+            //   Next=所有桶（含未建单范围）互斥片聚合；真实码优先（Nodes.Code），零差桶自然无片；
+            //   旧"整片一次 PlanB＋跨WO求和＋前沿/阶梯/形态②回退"正式计算全部废止（5-01/5-02）。
+            List<PlanBBucket> buckets =
+                (position.SourceKey == "FIRST_STAGE_RESIDUAL" || position.SourceKey == "FIRST_STAGE_FALLBACK")
+                && stagePlanB.TryGetValue(stageCode, out var bb)
+                && Math.Abs(bb.Sum(bx => bx.Mj) - position.Quantity) < 0.0001m
+                    ? bb
+                    : ComputeUnifiedStagePlanB(input, routingOps, routingDeps, stageCode, position.Quantity, issues, xcPositions);
+            if (buckets.Count == 0)
+                buckets = new List<PlanBBucket> { new PlanBBucket { Wo = null, Mj = position.Quantity, Hj = 0m, Incompat = "EMPTY_SCOPE" } };
+            foreach (var bu in buckets)
+            {
+                if (bu.Incompat != null)
                 {
-                    LogStep(input.ProductionInstructionNo, "PLANB_H", "downstream_xc", 0m, _hVal, _hVal, 0m,
-"H=D∪X（D载体=ErpReceivedQty，v1.2 §4.1；无行=无直接证据≠真0）", null);
-                    for (int i = 0; i < _pb.Value.Nodes.Count; i++)
-                    {
-                        if (_pb.Value.S[i] > 0.0001m)   // 零差跳过，不停链（§4 P0）
-                            contexts.Add(CreateNextOperationContext(
-                                input, position, stageCode, _pb.Value.Nodes[i].Name, false, _pb.Value.S[i]));
-                    }
-                    if (_pb.Value.CompletedLast > 0.0001m)
-                    {
-                        LogStep(input.ProductionInstructionNo, "PLANB_TAIL", _pb.Value.Nodes[^1].Code,
-                            _pb.Value.CompletedLast, _pb.Value.CompletedLast, _pb.Value.CompletedLast, 0m,
-                            "末节点有效完成：仅表该节点已过，≠Stage完工（§3.3-5）", null);
-                        // 数量不隐身：按 11-26 P2 语义落 Stage级 null 起点片（NO_SUCCESSOR 留痕）；
-                        // 是否完工待收讫由真实Stage完成条件另判，消费侧不得据本片单独推进Stage（v1.2 §4.1）。
-                        contexts.Add(CreateNextOperationContext(
-                            input, position, stageCode, null, false, _pb.Value.CompletedLast,
-                            "NEXT_OPERATION_NO_SUCCESSOR",
-                            $"Stage {stageCode}: 末节点有效完成{_pb.Value.CompletedLast}，无已证后继，Stage级保留"));
-                        issues.Add(new PositionIssue
-                        {
-                            IssueType = "NEXT_OPERATION_NO_SUCCESSOR",
-                            Level = PositionIssueLevel.WARN,
-                            Description = $"Stage {stageCode}: PlanB 末节点有效完成 {_pb.Value.CompletedLast}（仅节点已过，≠Stage完工，v1.2 §3.3-5），起点 Stage 级保留",
-                            ProductionInstructionNo = input.ProductionInstructionNo,
-                            StageCode = stageCode,
-                            AffectedQuantity = _pb.Value.CompletedLast
-                        });
-                    }
-                    return contexts;
-                }
-                // v1.6 §0.2-2/§0.3.B：D 未知＝不套公式、不静默回旧算法；有 D 仍不相容＝阻断留痕。
-                //（修复 r14995 崩溃路径：headOp/_pb 皆 null 时旧码仍读 _pb.Value → 现一律先判空再取因）
-                string? _inc = _pb == null ? "HEAD_MISSING_OR_EMPTY" : _pb.Value.IncompatReason;
-                if (_pb != null && _inc != null)
-                {
-                    //（D 未知已由方法级闸门先行保留，此处 _inc≠null 恒为"D 已知仍不相容"=真冲突）
-                    string _opRef = headOp?.Code ?? "-";
-                    LogStep(input.ProductionInstructionNo, "INCOMPAT_BLOCKED", _opRef, position.Quantity, 0m,
-                            position.Quantity, 0m, "IncompatReason=" + _inc, "NEXT_OPERATION_AMBIGUOUS");
                     issues.Add(new PositionIssue
                     {
                         IssueType = "NEXT_OPERATION_AMBIGUOUS",
                         Level = PositionIssueLevel.WARN,
-                        Description = $"Stage {stageCode}: PlanB 不相容（{_inc}）且 D 载体在——不猜不回退，Stage 级保留并限制受影响份额（v1.3 §11.3.2/v1.6 §0.3.B）",
+                        Description = $"Stage {stageCode}: 桶 {(bu.Wo ?? "未建单范围")} 阻断/保留（{bu.Incompat}）——量 {bu.Mj} Stage级留痕，不猜不回退（c04e9c9函5-03）",
                         ProductionInstructionNo = input.ProductionInstructionNo,
                         StageCode = stageCode,
-                        AffectedQuantity = position.Quantity
+                        AffectedQuantity = bu.Mj
                     });
-                    contexts.Add(CreateNextOperationContext(input, position, stageCode, null, false, position.Quantity,
-                        "NEXT_OPERATION_AMBIGUOUS", $"Stage {stageCode}: 份额阻断（{_inc}）"));
-                    return contexts;
+                    contexts.Add(CreateNextOperationContext(input, position, stageCode, null, false, bu.Mj,
+                        "NEXT_OPERATION_AMBIGUOUS", $"Stage {stageCode}: 桶 {(bu.Wo ?? "FREE")} 保留（{bu.Incompat}）"));
+                    continue;
                 }
-                else if (_pb == null)
+                foreach (var sl in bu.Slices)
+                    contexts.Add(CreateNextOperationContext(input, position, stageCode, sl.Name, false, sl.Qty));
+                if (bu.Tail > 0.0001m)
                 {
-                    // 链首不可确定：同样不得回退旧算法——受控保留（v1.6 §0.2-2）
-                    LogStep(input.ProductionInstructionNo, "PLANB_NO_HEAD_HOLD", "-", position.Quantity, 0m,
-                            position.Quantity, 0m, "必经链首不可确定——Stage级保留，不猜不回退", "NEXT_OPERATION_AMBIGUOUS");
-                    contexts.Add(CreateNextOperationContext(input, position, stageCode, null, false, position.Quantity,
-                        "NEXT_OPERATION_AMBIGUOUS", $"Stage {stageCode}: 链首不可确定，份额保留"));
-                    return contexts;
-                }
-            var frontier = FindTopologicalFrontierList(
-                routingOps, routingDeps, operations, stageCode);
-
-            if (frontier.Count == 1)
-            {
-                // ── 2026-11-26 D05-C13 修正（冻结 Pegging §2「对该剩余数量给出下一工序」）──
-                // 前沿分量 = 该工序自身剩余（不是整段 Position 量）；
-                // 未被前沿剩余覆盖的残差 = 已过前沿、下一道未报工的下游份额 ⇒ 按路由后继（唯一才给，不猜）
-                // 单独成片；无唯一后继 ⇒ StartOperationCode=NULL + NEXT_OPERATION_AMBIGUOUS（39-0 §四.2/§五）。
-                var f = frontier[0];
-
-                // 不相容（典型：g规模=计划量 vs M规模=剩余量，D无载体）/链不唯一/成环 ⇒ 回退既有 rem 差分留痕
-                LogStep(input.ProductionInstructionNo, "PLANB_FALLBACK", f.OpCode, position.Quantity, 0m, position.Quantity, 0m,
-                        "PlanB不相容→回退rem差分（C13等计划规模场景，待D载体裁决收敛）", "NEXT_OPERATION_AMBIGUOUS");
-                var progressOp = operations.FirstOrDefault(op =>
-                    string.Equals(op.OperationName, f.OpName, StringComparison.Ordinal));
-                var frontierQty = Math.Min(progressOp?.RemainingQty ?? position.Quantity, position.Quantity);
-                if (frontierQty < 0m) frontierQty = 0m;
-
-                if (frontierQty > 0.0001m)
-                {
-                    contexts.Add(CreateNextOperationContext(
-                        input, position, stageCode, f.OpName, false, frontierQty));
-                }
-
-                // ── 2026-12-10 v1.4 W13/D-5E：残差沿唯一后继**逐级阶梯**（旧口径整包给一跳，会把已过
-                //    下游工序的量误派回该工序重排——与 C13「NC重排3件」同族缺陷的第三级形态）。
-                //    下游未报工行=自身累计0 ⇒ 一跳吃满，C13/W03 等既有用例行为逐字兼容（§3A/06 §18.3）。
-                var pool0 = position.Quantity - frontierQty;
-                if (pool0 > 0.0001m)
-                {
-                    foreach (var (wc, wn, wq, wIssue) in WalkDownstreamLadder(
-                        routingOps, routingDeps, stageCode, f.OpCode, progressOp?.GoodQty ?? 0m, pool0, operations))
+                    contexts.Add(CreateNextOperationContext(input, position, stageCode, null, false, bu.Tail,
+                        "NEXT_OPERATION_NO_SUCCESSOR", $"Stage {stageCode}: 桶 {(bu.Wo ?? "FREE")} 末节点有效完成 {bu.Tail}（节点已过≠Stage完工）"));
+                    issues.Add(new PositionIssue
                     {
-                        if (wIssue == null && wn != null)
-                        {
-                            contexts.Add(CreateNextOperationContext(
-                                input, position, stageCode, wn, false, wq));
-                        }
-                        else
-                        {
-                            issues.Add(new PositionIssue
-                            {
-                                IssueType = wIssue!,
-                                Level = PositionIssueLevel.WARN,
-                                Description = $"Stage {stageCode}: 前沿 {f.OpName} 残差阶梯行至 {wq} 不可唯一派生"
-                                    + (wIssue == "NEXT_OPERATION_NO_SUCCESSOR" ? "（无直接后继/末工序余额）" : "（多后继或非单调冲突）")
-                                    + "，按 Stage 级保留、起点 null",
-                                ProductionInstructionNo = input.ProductionInstructionNo,
-                                StageCode = stageCode,
-                                AffectedQuantity = wq
-                            });
-                            contexts.Add(CreateNextOperationContext(
-                                input, position, stageCode, null, false, wq, wIssue,
-                                $"Stage {stageCode}: 前沿 {f.OpName} 残差阶梯停止（{wIssue}）"));
-                        }
-                    }
+                        IssueType = "NEXT_OPERATION_NO_SUCCESSOR",
+                        Level = PositionIssueLevel.WARN,
+                        Description = $"Stage {stageCode}: 桶 {(bu.Wo ?? "未建单范围")} 末节点有效完成 {bu.Tail}，起点 Stage 级保留（≠Stage完工、≠已入库）",
+                        ProductionInstructionNo = input.ProductionInstructionNo,
+                        StageCode = stageCode,
+                        AffectedQuantity = bu.Tail
+                    });
                 }
-                return contexts;
-            }
-
-            if (frontier.Count > 1)
-            {
-                // DAG 多前沿（并行分支）→ AMBIGUOUS（39-0 §五：不得重新线性化）
-                issues.Add(new PositionIssue
-                {
-                    IssueType = "NEXT_OPERATION_AMBIGUOUS",
-                    Level = PositionIssueLevel.WARN,
-                    Description = $"Stage {stageCode}: DAG拓扑前沿{frontier.Count}个并行分支, 无法唯一定位",
-                    ProductionInstructionNo = input.ProductionInstructionNo,
-                    StageCode = stageCode,
-                    AffectedQuantity = position.Quantity
-                });
-                contexts.Add(CreateNextOperationContext(
-                    input, position, stageCode, null, false, position.Quantity,
-                    "NEXT_OPERATION_AMBIGUOUS",
-                    $"Stage {stageCode}: DAG {frontier.Count}个并行分支"));
-                return contexts;
-            }
-
-            // 前沿为空 ⇒ 形态②：后道工序在 MES 无行时从 Routing 推「前驱全完工、自身未完工/无行」的工序
-            // （与既存执行上下文同口径；2026-11-26 修正：此前形态② 只装在既存执行上下文，NextContext 直接给 null）
-            var (form2Code, form2Name, form2Ambiguous) = ResolveNextOperationFromRouting(routingOps, routingDeps, stageCode, operations);
-            if (form2Ambiguous)
-            {
-                issues.Add(new PositionIssue
-                {
-                    IssueType = "NEXT_OPERATION_AMBIGUOUS",
-                    Level = PositionIssueLevel.WARN,
-                    Description = $"Stage {stageCode}: 路由后继多个并行分支，无法唯一定位执行起点",
-                    ProductionInstructionNo = input.ProductionInstructionNo,
-                    StageCode = stageCode,
-                    AffectedQuantity = position.Quantity
-                });
-                contexts.Add(CreateNextOperationContext(
-                    input, position, stageCode, null, false, position.Quantity,
-                    "NEXT_OPERATION_AMBIGUOUS",
-                    $"Stage {stageCode}: 路由后继多分支"));
-            }
-            else if (form2Name == null)
-            {
-                // 前沿为空且路由无「前驱全完工、自身未完工/无行」的后道 ⇒ 末道真空（本 Stage 已无下一工序）
-                // 2026-11-26 P3：数量保留、起点 null，但不再静默——补 WARN（NEXT_OPERATION_NO_SUCCESSOR）
-                issues.Add(new PositionIssue
-                {
-                    IssueType = "NEXT_OPERATION_NO_SUCCESSOR",
-                    Level = PositionIssueLevel.WARN,
-                    Description = $"Stage {stageCode}: 前沿为空且路由无后继工序（末道真空），位置量{position.Quantity}按 Stage 级保留、起点为 null",
-                    ProductionInstructionNo = input.ProductionInstructionNo,
-                    StageCode = stageCode,
-                    AffectedQuantity = position.Quantity
-                });
-                contexts.Add(CreateNextOperationContext(
-                    input, position, stageCode, null, false, position.Quantity,
-                    "NEXT_OPERATION_NO_SUCCESSOR",
-                    $"Stage {stageCode}: 末道真空，无后继工序"));
-            }
-            else
-            {
-                contexts.Add(CreateNextOperationContext(
-                    input, position, stageCode, form2Name, false, position.Quantity));
             }
             return contexts;
         }
 
-        // 备用：中间态三档降级（无 Routing 数据或 DAG 无结果时）
-        var remainingOps = operations.Where(op => op.RemainingQty > 0).ToList();
-
-        if (remainingOps.Count == 0)
-        {
-            // 全部完成，整体作为一个切片（无 StartOperationCode）
-            contexts.Add(CreateNextOperationContext(
-                input, position, stageCode, null, false));
-            return contexts;
-        }
-
-        if (remainingOps.Count == 1)
-        {
-            // 唯一一道有剩余的工序 → 唯一 frontier
-            contexts.Add(CreateNextOperationContext(
-                input, position, stageCode, remainingOps[0].OperationName, false, position.Quantity));
-            return contexts;
-        }
-
-        // 多道工序有剩余 → 检查已开工未完成的 frontier 候选（GoodQty > 0）
-        var frontierCandidates = remainingOps.Where(op => op.GoodQty > 0).ToList();
-
-        if (frontierCandidates.Count == 1)
-        {
-            // 唯一一个已开工未完成 → 当前执行前沿
-            contexts.Add(CreateNextOperationContext(
-                input, position, stageCode, frontierCandidates[0].OperationName, false, position.Quantity));
-            return contexts;
-        }
-
-        // 无法唯一确定 frontier → NEXT_OPERATION_AMBIGUOUS，降级到 Stage 级
-        // 39-0 §四.2 / §五：不得重新线性化
-        issues.Add(new PositionIssue
-        {
-            IssueType = "NEXT_OPERATION_AMBIGUOUS",
-            Level = PositionIssueLevel.WARN,
-            Description = $"Stage {stageCode} 有 {remainingOps.Count} 道未完成工序, {frontierCandidates.Count} 道已开工, 无法唯一定位执行前沿",
-            ProductionInstructionNo = input.ProductionInstructionNo,
-            StageCode = stageCode,
-            AffectedQuantity = position.Quantity
-        });
-
+        // c04e9c9函5-01/5-02：无本 Stage 路由行 ⇒ 无必经链可言——**取消旧"三档降级/Remaining回退"正式计算**：
+        //   整片 Stage 级 null（不臆造OP、不套串行式）；合法纯LT由 2 按既冻 TimingNode 合同消费，
+        //   IssueCode 保持 null=无直接OP证据（与"未知受控"AMBIGUOUS、"末节点已过"NO_SUCCESSOR 三态可辨）。
+        LogStep(input.ProductionInstructionNo, "NEXT_NO_CHAIN", stageCode, position.Quantity, 0m, position.Quantity, 0m,
+            "本Stage无路由OP行——整片Stage级null（函5-02：合法无OP的LT单独分类，不造码）", null);
         contexts.Add(CreateNextOperationContext(
-            input, position, stageCode, null, false, position.Quantity,
-            "NEXT_OPERATION_AMBIGUOUS",
-            $"Stage {stageCode}: {remainingOps.Count}道未完成, {frontierCandidates.Count}道已开工"));
-
+            input, position, stageCode, null, false));
         return contexts;
     }
+
+    // c04e9c9函5-04：可证源切面=输入工单快照的最早 DataCutoffTime；缺省/无单⇒null（保留未知），
+    //   不新增时间体系，不拿 UtcNow 冒充。
+    private static DateTime? ProvableSourceCutoff(ProductionInstructionPositionInput input)
+    {
+        var w = input.WorkOrders;
+        if (w == null || w.Count == 0) return null;
+        // c04e9c9回函§2C：同Run同源**一致**才取可证源时间；不同源切面不能靠取最早值证明一致
+        //   ⇒ 多个不同非缺省切面=无法证明同源一致=未知null（不当确定时点）。
+        var times = w.Select(x => x.DataCutoffTime).Where(t => t != default(DateTime)).Distinct().ToList();
+        return times.Count == 1 ? times[0] : (DateTime?)null;
+    }
+    // 函5-05：在途下一执行=唯一 (源厂,目标厂,源Stage) 边的目标Stage；不唯一/无 ⇒ null（调用侧保留）。
+    private static string? ResolveTransitTarget(ProductionInstructionPositionInput input, PositionSlice position)
+    {
+        if (string.IsNullOrEmpty(position.StageCode) || input.CrossFactoryEdges == null) return null;
+        var parts = (position.LocationKey ?? "").Split('→');
+        var src = parts.Length == 2 ? parts[0] : "";
+        var tgt = parts.Length == 2 ? parts[1] : "";
+        var cand = input.CrossFactoryEdges
+            .Where(e => string.Equals(e.FromStageCode, position.StageCode, StringComparison.Ordinal)
+                     && (string.IsNullOrEmpty(src) || e.FromFactoryCode == src)
+                     && (string.IsNullOrEmpty(tgt) || e.ToFactoryCode == tgt))
+            .Select(e => e.ToStageCode).Distinct(StringComparer.Ordinal).ToList();
+        return cand.Count == 1 ? cand[0] : null;
+    }
+
+
+
 
     /// <summary>
     /// 创建NextOperationContextDto
@@ -1821,7 +1751,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             StartOperationCode = startOperationCode,
             RoutingKey = null,
             IsUnlocated = isUnlocated,
-            DataCutoffTime = DateTime.UtcNow,
+            DataCutoffTime = ProvableSourceCutoff(input),   // 函5-04：不以计算时钟冒充源切面
             SourcePositionId = null,
             IssueCode = issueCode ?? (isUnlocated ? "UNLOCATED_CONSERVATIVE" : null),
             IssueMessage = issueMessage ?? (isUnlocated ? "UNLOCATED位置，按保守规则返回最早Stage" : null)
@@ -2018,14 +1948,39 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         return (null, null, false); // 零候选：末工序真空
     }
 
+    // 旧doc归位注：上述"未完后继"寻起点语义（ResolveImmediateSuccessorFromRouting）仅服务旧合法业务，
+    //   方案B链构建一律走 PlanBSuccessorPure（c04e9c9函5-02补充：不得复用未完过滤）。
     /// <summary>
-    /// 解析指定工序的**直接路由后继**（同 Stage 内，唯一才返回；不猜）。
-    ///
-    /// 用途（2026-11-26 D05-C13 修正）：前沿工序之后的残差份额（已过前沿、尚未到达的下游份额）
-    /// 应归「下一道未完工工序」；仅当直接后继唯一且未完工时给出，多后继/无后继 ⇒ (null, null, ambiguous/真空)。
-    /// 与 <see cref="ResolveNextOperationFromRouting"/>（按完成集推首个可开工节点）不同：
-    /// 本方法只认 **fromOpCode 的直接出边**，避免跨工序跳跃改变归属。
+    /// c04e9c9函5-02补充：方案B专用**纯拓扑**直接后继——仅按本Stage合法节点集与内部边推下一必经工序。
+    /// 不得使用 MES RemainingQty&lt;=0、已完成状态、无行、零差分或报工量筛掉后继（旧寻起点函数语义
+    /// 会把"已完后继"截掉、当前节点误当末节点，后继可信累计无法反推前序——本次修正的根错误）。
+    /// 后继 0⇒链尾；1⇒唯一；&gt;1⇒分支不套串行式。自环排除（visited 防环兜底仍在调用侧）。
     /// </summary>
+    private static (string? Code, string? Name, bool Branch) PlanBSuccessorPure(
+        IReadOnlyList<RoutingOperationFact> routingOps,
+        IReadOnlyList<RoutingDependencyFact> routingDeps,
+        string stageCode,
+        string fromOpCode)
+    {
+        var stageOps = routingOps.Where(o => string.Equals(o.StageCode, stageCode, StringComparison.Ordinal)).ToList();
+        var nodeSet = new HashSet<string>(stageOps.Select(o => o.OperationCode), StringComparer.Ordinal);
+        var succ = routingDeps
+            .Where(d => string.Equals(d.FromOperationCode, fromOpCode, StringComparison.Ordinal)
+                        && nodeSet.Contains(d.FromOperationCode)
+                        && nodeSet.Contains(d.ToOperationCode)
+                        && !string.Equals(d.ToOperationCode, fromOpCode, StringComparison.Ordinal))
+            .Select(d => d.ToOperationCode)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (succ.Count != 1) return (null, null, succ.Count > 1);
+        var op = stageOps.First(o => string.Equals(o.OperationCode, succ[0], StringComparison.Ordinal));
+        return (op.OperationCode, op.OperationName, false);
+    }
+
+    private static bool routingOpsAny(ProductionInstructionPositionInput input, string stageCode)
+        => input.RoutingOperations != null && input.RoutingOperations.Any(o => string.Equals(o.StageCode, stageCode, StringComparison.Ordinal));
+
+    // 旧门函数保留（诊断/兼容）：正式路径已改 routingOpsAny——单OP零边必经链同样适用（c04e9c9函5-02）。
     private static bool routingDepsAny(ProductionInstructionPositionInput input, string stageCode)
     {
         var codes = new HashSet<string>(input.RoutingOperations
@@ -2045,8 +2000,11 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         string stageCode)
     {
         var ops = routingOps.Where(o => string.Equals(o.StageCode, stageCode, StringComparison.Ordinal)).ToList();
+        // c04e9c9函5-02：链首入度只使用**两端同属本片当前Stage合法节点集**的依赖——跨Stage交接边
+        //   交给原计划链，不计内部入边（否则跨Stage入边把本段首节点误当非链首）。
+        var opCodesIn = new HashSet<string>(ops.Select(o => o.OperationCode), StringComparer.Ordinal);
         var hasIn = new HashSet<string>(routingDeps
-            .Where(d => ops.Any(o => string.Equals(o.OperationCode, d.ToOperationCode, StringComparison.Ordinal)))
+            .Where(d => opCodesIn.Contains(d.FromOperationCode) && opCodesIn.Contains(d.ToOperationCode))
             .Select(d => d.ToOperationCode), StringComparer.Ordinal);
         var heads = ops.Where(o => !hasIn.Contains(o.OperationCode)).ToList();
         return heads.Count == 1 ? (heads[0].OperationCode, heads[0].OperationName) : null;
@@ -2057,7 +2015,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     /// b_i=max(0, g_i−H重叠)（g=null无行⇒b=0且标"无直接证据"，非真0）；逆序 e_i=max(b_i..b_k)；
     /// s_1=M−e_1，s_i=e_{i−1}−e_i（e 沿链单调不增 ⇒ s≥0）；completedLast=e_k（仅末节点已过，
     /// **不等于 Stage 完工**，§3.3-5）；零差 s_i=0 跳过**不停链**。
-    /// 链收集用真实 OperationCode 键（§4 禁同名 FirstOrDefault）；防环；多后继=不套串行式（B10）。
+    /// 链收集用真实 OperationCode 键＋**纯拓扑遍历**（c04e9c9函5-02：禁按MES剩余/完成筛节点）；防环；多后继=不套串行式（B10）。
     /// 不相容（e_1&gt;M、环、多后继分支、链不唯一）⇒ IncompatReason 给出；调用方按 v1.6 §0.2-2 受控保留
     /// （Stage 级 null＋Issue），**不再回退旧 rem 差分**。D 分量载体=ErpReceivedQty（r14989 起；NULL=未知≠0，
     /// 未知时整片保留不套公式）。
@@ -2099,7 +2057,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                     return (nodes, System.Array.Empty<decimal>(), 0m, "DUP_ROWS");
                 decimal? gNode = matched.Count == 0 ? (decimal?)null : matched.Sum(m => m.GoodQty);
                 nodes.Add((cCode, cName ?? cCode, gNode));
-            var (nc, nn, amb) = ResolveImmediateSuccessorFromRouting(routingOps, routingDeps, stageCode, cCode, stageRows);
+            var (nc, nn, amb) = PlanBSuccessorPure(routingOps, routingDeps, stageCode, cCode);   // c04e9c9函5-02：纯拓扑，不按剩余/完成筛
             if (amb) return (nodes, System.Array.Empty<decimal>(), 0m, "INCOMPAT");                   // 多后继/分支：B10 不套串行式
             cCode = nc; cName = nn;
         }
@@ -2131,6 +2089,149 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         return (nodes, s, e[nodes.Count - 1], null);
     }
 
+    // ═════════════════ c04e9c9函5-03：统一一次计算（Next 与 Existing 同基数、同净化、同路径视图）═════════════════
+    /// <summary>统一计算的分桶结果：一个可承接范围桶 =（真实 WO | 未建单范围）在批准原计划权重下的
+    /// M_j/H_j 与方案B切片；Incompat≠null 时整桶量受控保留（不 clamp、不回退）。</summary>
+    private sealed class PlanBBucket
+    {
+        public string? Wo;                                        // null=未建单范围桶（不得进 Existing）
+        public decimal Mj, Hj;
+        public readonly List<(string Code, string Name, decimal Qty)> Slices = new();
+        public decimal Tail;                                      // 末节点有效完成（NO_SUCCESSOR，≠Stage完工）
+        public string? Incompat;
+    }
+
+    /// <summary>
+    /// c04e9c9函5-03：互斥位置确定后，同一可承接范围建立〔真实工单组＋未建单范围〕统一分桶：
+    /// ·真实归属优先——本 Stage 有报工行或 IN_PROGRESS 快照者按各自 OP 行独立算（绝不跨 WO 求和再反推）；
+    /// ·其余按**0批准的原计划比例** w_j=P_j/ΣP 一次性估算 M_j、H_j=D_j∪X_j（同比例，不再每 WO 重复扣全 PI D/X）；
+    /// ·计划合计无效不猜均分（整组单桶保留）；工单覆盖之外的自由范围不归任何 Existing；
+    /// ·尾差按稳定 WO 键并入末桶，ΣM_j=M 严格闭合；每桶 Σs+tail=M_j 不闭合即整桶阻断（不逐片假闭合）。
+    /// D=NULL 为异常（§0.2）：全部桶 Incompat=D_UNKNOWN——**不得回退自身行假装已净化**。
+    /// </summary>
+    private List<PlanBBucket> ComputeUnifiedStagePlanB(
+        ProductionInstructionPositionInput input,
+        IReadOnlyList<RoutingOperationFact> routingOps,
+        IReadOnlyList<RoutingDependencyFact> routingDeps,
+        string stageCode,
+        decimal M,
+        List<PositionIssue> issues,
+        IReadOnlyList<PositionSlice> xcPositions)
+    {
+        var buckets = new List<PlanBBucket>();
+        if (M <= 0.0001m) return buckets;
+
+        var rows = input.OperationProgress?.Where(op => string.Equals(op.StageCode, stageCode, StringComparison.Ordinal)).ToList()
+                   ?? new List<OperationProgressFact>();
+        var inprog = (input.WorkOrders ?? Array.Empty<WorkOrderSnapshotFact>())
+            .Where(w => string.Equals(w.WorkOrderStatus, "IN_PROGRESS", StringComparison.Ordinal)).ToList();
+
+        List<string> woKeys = rows.Where(r2 => !string.IsNullOrEmpty(r2.MESWorkOrderNo))
+            .Select(r2 => r2.MESWorkOrderNo!).Concat(inprog.Select(w2 => w2.MESWorkOrderNo))
+            .Where(w2 => !string.IsNullOrEmpty(w2)).Distinct(StringComparer.Ordinal)
+            .OrderBy(w2 => w2, StringComparer.Ordinal).ToList();
+
+        decimal PlanOf(string wo)
+        {
+            var s = inprog.FirstOrDefault(w2 => string.Equals(w2.MESWorkOrderNo, wo, StringComparison.Ordinal));
+            if (s != null && s.PlannedQty > 0m) return s.PlannedQty;
+            return rows.Where(r2 => string.Equals(r2.MESWorkOrderNo, wo, StringComparison.Ordinal) && r2.PlannedQty > 0m)
+                .Select(r2 => r2.PlannedQty).DefaultIfEmpty(0m).Max();
+        }
+
+        // D 异常：按权重分桶留痕；权重不可证则整片单桶（不猜均分）
+        if (input.ErpReceivedQty == null)
+        {
+            var sp0 = woKeys.Sum(PlanOf);
+            if (woKeys.Count == 0 || sp0 <= 0.0001m)
+            {
+                buckets.Add(new PlanBBucket { Wo = null, Mj = M, Hj = 0m, Incompat = "D_UNKNOWN" });
+                return buckets;
+            }
+            decimal acc0 = 0m;
+            for (int z = 0; z < woKeys.Count; z++)
+            {
+                var mj0 = z == woKeys.Count - 1 ? M - acc0 : M * PlanOf(woKeys[z]) / sp0;
+                if (z == woKeys.Count - 1 && M - acc0 <= 0.0001m) continue;
+                acc0 += mj0;
+                buckets.Add(new PlanBBucket { Wo = woKeys[z], Mj = mj0, Hj = 0m, Incompat = "D_UNKNOWN" });
+            }
+            var free0 = M - acc0;
+            if (free0 > 0.0001m) buckets.Add(new PlanBBucket { Wo = null, Mj = free0, Hj = 0m, Incompat = "D_UNKNOWN" });
+            return buckets;
+        }
+
+        var hTot = ComputeDownstreamPassedH(input, stageCode, xcPositions);
+        var weights = woKeys.Where(w2 => PlanOf(w2) > 0m)
+            .Select(w2 => ((string?)w2, PlanOf(w2))).ToList();          // 计划可证的真实工单
+        decimal planSum = weights.Sum(x => x.Item2);
+        decimal pFree;
+        if (planSum <= 0.0001m)
+        {
+            // 函5-03：无计划可证时——单一真实WO（范围唯一归属＋行存在）整桶归它（非均分猜测）；
+            //   无工单事实⇒纯未建单单桶；**多WO且计划合计无效不猜均分**，整片单桶受控保留。
+            if (woKeys.Count == 1) weights.Add(((string?)woKeys[0], 1m));
+            else if (woKeys.Count == 0) weights.Add(((string?)null, 1m));
+            else
+            {
+                buckets.Add(new PlanBBucket { Wo = null, Mj = M, Hj = hTot, Incompat = "NO_PLAN_WEIGHT" });
+                return buckets;
+            }
+            pFree = 0m;
+        }
+        else pFree = Math.Max(M - planSum, 0m);                          // 未建单范围桶（不进任何 Existing）
+        var totalW = weights.Sum(x => x.Item2) + pFree;
+        var allKeys = weights.Concat(pFree > 0.0001m ? new[] { ((string?)null, pFree) } : Array.Empty<(string?, decimal)>()).ToList();
+        decimal accM = 0m, accH = 0m;
+        for (int z = 0; z < allKeys.Count; z++)
+        {
+            var (wkey, pj) = allKeys[z];
+            if (pj <= 0.0001m) continue;
+            decimal mj, hj;
+            bool last = z == allKeys.Count - 1 || allKeys.Skip(z + 1).All(k2 => k2.Item2 <= 0.0001m);
+            if (last) { mj = M - accM; hj = hTot - accH; }         // 稳定键尾差并入末桶，Σ闭合
+            else { mj = M * pj / totalW; hj = hTot * pj / totalW; }
+            if (mj <= 0.0001m) continue;
+            accM += mj; accH += hj;
+
+            var rowsJ = wkey == null
+                ? rows.Where(r2 => string.IsNullOrEmpty(r2.MESWorkOrderNo)).ToList()
+                : rows.Where(r2 => string.Equals(r2.MESWorkOrderNo, wkey, StringComparison.Ordinal)).ToList();
+            IReadOnlyList<RoutingOperationFact> opsJ = routingOps;
+            IReadOnlyList<RoutingDependencyFact> depsJ = routingDeps;
+            var pathsJ = rowsJ.Select(r2 => r2.ResolvedPathId).Where(v2 => v2.HasValue).Select(v2 => v2!.Value).Distinct().ToList();
+            if (pathsJ.Count == 1)
+            {
+                opsJ = routingOps.Where(o2 => o2.PathId == pathsJ[0]).ToList();
+                depsJ = routingDeps.Where(d2 => d2.PathId == pathsJ[0]).ToList();
+            }
+            var headJ = InputRoutingChainHead(opsJ, depsJ, stageCode);
+            var bu = new PlanBBucket { Wo = wkey, Mj = mj, Hj = hj };
+            if (headJ == null) bu.Incompat = "HEAD_MISSING_OR_AMBIGUOUS";
+            else
+            {
+                var pb = ComputePlanB(opsJ, depsJ, stageCode, headJ.Value.Code, headJ.Value.Name, rowsJ, mj, hj, input.ProductionInstructionNo);
+                if (pb == null) bu.Incompat = "EMPTY_ENGINE";
+                else if (pb.Value.IncompatReason != null) bu.Incompat = pb.Value.IncompatReason;
+                else
+                {
+                    for (int i2 = 0; i2 < pb.Value.Nodes.Count; i2++)
+                        if (pb.Value.S[i2] > 0m)   // review#9：仅跳过真零差；亚阈值正量仍输出，避免累计漏量触发 TAIL_UNCLOSED 误阻断
+                            bu.Slices.Add((pb.Value.Nodes[i2].Code, pb.Value.Nodes[i2].Name, pb.Value.S[i2]));
+                    bu.Tail = pb.Value.CompletedLast;
+                    var consumed = bu.Slices.Sum(s3 => s3.Qty) + bu.Tail;
+                    if (Math.Abs(consumed - mj) > 0.0001m) { bu.Incompat = "TAIL_UNCLOSED:" + consumed; bu.Slices.Clear(); bu.Tail = 0m; }
+                }
+            }
+            LogStep(input.ProductionInstructionNo, "UNIFY_BUCKET", $"{stageCode}|{wkey ?? "FREE"}", M, pj, mj, hj,
+                "P=" + pj + " slices=[" + string.Join("/", bu.Slices.Select(s3 => s3.Name + ":" + s3.Qty)) + "]"
+                + " tail=" + bu.Tail + (bu.Incompat != null ? " blocked=" + bu.Incompat : " closed"), null);
+            buckets.Add(bu);
+        }
+        return buckets;
+    }
+
+
     /// <summary>
     /// v1.3 §11.1/§11.3.2：H＝已过本Stage互斥强事实并集 = D ∪ X。
     /// D：ErpReceivedQty（NULL=源缺失，不计且留痕；0＝有事实支持方可计）。
@@ -2139,28 +2240,23 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     ///   同 Stage 线边（W08"仍需本段"）不计；源不可用闸门下 X=0。D 与 X 的单据级交叉现无凭证可判，
     ///   H 组成逐类入 07 台账供核（若证实重叠再报最小缺口）。
     /// </summary>
-    private static decimal ComputeDownstreamPassedH(ProductionInstructionPositionInput input, string stageCode)
+    // c04e9c9回函§2B：H 只消费**位置层同一次合法聚合结果**（xcPositions 已身份过滤＋按 PI/物料/厂/仓/Stage 累加），
+    //   不另读原始 XcFacts 重算、不二次消重、不将 XC 当额外 Supply。D 与当前余额互斥（装载口径声明）。
+    private static decimal ComputeDownstreamPassedH(ProductionInstructionPositionInput input, string stageCode, IReadOnlyList<PositionSlice> xcPositions)
     {
         decimal h = 0m;
         if (input.ErpReceivedQty is decimal dRecv && dRecv > 0m) h += dRecv;   // D（NULL 不计=源缺失≠0）
-        if (input.PiXcSourceUnavailable) return h;
-        if (input.XcFacts == null || input.XcFacts.Count == 0) return h;
+        if (input.PiXcSourceUnavailable) return h;                              // 源缺失仍未知，X 不计
         var seqOf = (input.StagePath ?? System.Array.Empty<StagePathFact>())
             .Where(sp => !string.IsNullOrWhiteSpace(sp.StageCode))
             .GroupBy(sp => sp.StageCode!)
             .ToDictionary(g => g.Key, g => g.Min(sp => sp.StageSequence), StringComparer.Ordinal);
         if (!seqOf.TryGetValue(stageCode, out var mySeq)) return h;
-        var down = input.XcFacts
-            .Where(x => (x.ProductionInstructionNo == null || x.ProductionInstructionNo == input.ProductionInstructionNo)
-                        && (string.IsNullOrEmpty(x.MaterialCode) || string.Equals(x.MaterialCode, input.MaterialCode, StringComparison.Ordinal))
-                        && x.RelatedStageCode != null
-                        && seqOf.TryGetValue(x.RelatedStageCode, out var xs) && xs > mySeq)
-            .ToList();
-        // 单据级互斥：同 SourceDocument 取 MAX（双来源同批不翻倍）；无单据行各自保留
-        h += down.Where(x => x.SourceDocument != null)
-                    .GroupBy(x => (x.SourceDocument!, x.XcWarehouseCode, x.Quantity))  // v1.6 §0.3.C：单据级Max吞同单合法分支行(60/40)→改完全同元组折叠
-                 .Select(g => g.First().Quantity).Sum()
-             + down.Where(x => x.SourceDocument == null).Sum(x => x.Quantity);
+        h += xcPositions
+            .Where(p => p.PositionType == PositionType.XC
+                        && p.StageCode != null
+                        && seqOf.TryGetValue(p.StageCode, out var xs) && xs > mySeq)
+            .Sum(p => p.Quantity);
         return h;
     }
 
@@ -2171,6 +2267,8 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     /// 多后继/非单调冲突→NEXT_OPERATION_AMBIGUOUS；走到末工序仍有余额→NEXT_OPERATION_NO_SUCCESSOR；
     /// 停止时余额作为独立步返回（IssueCode 非空），由调用方落成 Stage 级 null 片。
     /// </summary>
+    // ⚠ c04e9c9函5-01/5-02：正式串行计算已废止本阶梯（统一引擎 PlanBSuccessorPure 取代）。
+    //   保留仅为旧合法业务备查，无正式调用方；勿在新路径复用（review#5）。
     private static List<(string? Code, string? Name, decimal Qty, string? IssueCode)> WalkDownstreamLadder(
         IReadOnlyList<RoutingOperationFact> routingOps,
         IReadOnlyList<RoutingDependencyFact> routingDeps,
@@ -2207,6 +2305,9 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         return steps;
     }
 
+    // ⚠ c04e9c9函5-02补充：本函数按 MES Remaining≤0 过滤"未完后继"，属旧寻起点语义——
+    //   **不得用于方案B完整链构建**（会截断已完后继、无法反推前序）。正式链遍历走 PlanBSuccessorPure。
+    //   保留仅为旧合法业务备查，无正式调用方（review#5）。
     private static (string? OpCode, string? OpName, bool Ambiguous) ResolveImmediateSuccessorFromRouting(
         IReadOnlyList<RoutingOperationFact> routingOps,
         IReadOnlyList<RoutingDependencyFact> routingDeps,
@@ -2267,7 +2368,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     private List<ExistingExecutionContextDto> BuildExistingExecutionContexts(
         ProductionInstructionPositionInput input,
         List<PositionSlice> finalPositions,
-        List<PositionIssue> issues)
+        List<PositionIssue> issues, Dictionary<string, List<PlanBBucket>> stagePlanB)
     {
         var contexts = new List<ExistingExecutionContextDto>();
 
@@ -2309,6 +2410,18 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             erpFallbackTotal >= 0m && erpFallbackTotal <= input.ErpRemainingQty,
             $"[EECTX] PI={input.ProductionInstructionNo}: ERP兜底总量{erpFallbackTotal}越界(ErpRemainingQty={input.ErpRemainingQty})");
 
+        // c04e9c9函5-03：与 Next 共用同一次计算（stagePlanB）；起点Stage不在图内时按同基数局部补算
+        var scopeE0 = finalPositions.Where(pp => !string.IsNullOrEmpty(startStageCode)
+            && string.Equals(pp.StageCode, startStageCode, StringComparison.Ordinal)
+            && (pp.SourceKey == "FIRST_STAGE_RESIDUAL" || pp.SourceKey == "FIRST_STAGE_FALLBACK"))
+            .Sum(pp => pp.Quantity);
+
+        // review#5：统一桶仅来自 step-8 缓存（其建桶守卫与本处原局部重算守卫完全相同——
+        //   缓存未命中即重算守卫亦假，局部重算为死分支，已删除以免日后守卫漂移造成假兜底）。
+        List<PlanBBucket>? unifiedE = null;
+        if (!string.IsNullOrEmpty(startStageCode))
+            stagePlanB.TryGetValue(startStageCode, out unifiedE);
+
         foreach (var wo in inProgressWorkOrders)
         {
             // 39-0 裁决 §四/§八：退出 OrderBy(OperationSequence)，改用三档降级判定
@@ -2333,189 +2446,132 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             bool hasIssue = string.IsNullOrEmpty(startStageCode);
             string? issueDesc = hasIssue ? "无法确定有效执行起点Stage" : null;
 
-            if (operations.Count > 0)
+            // c04e9c9函5-03：Existing=统一计算的**真实WO子集投影**——同 M/H 基数、真实码优先、
+            //   无二次分摊、无 Stage 派生量、无旧前沿/阶梯回退；D 异常不得回退自身行假装已净化。
+            PlanBBucket? buE = unifiedE?.FirstOrDefault(bx =>
+                string.Equals(bx.Wo ?? "", wo.MESWorkOrderNo, StringComparison.Ordinal));
+
+            if (buE != null)
             {
-                // 优先：DAG 拓扑前沿（Routing 数据可用时，39-0 §二/§五）
-                if (input.RoutingDependencies.Count > 0)
+                if (buE.Incompat != null)
                 {
-                    var frontier = FindTopologicalFrontierList(
-                        input.RoutingOperations, input.RoutingDependencies, operations, startStageCode);
-
-                    if (frontier.Count > 0 || input.ErpReceivedQty != null)
+                    slices.Add(new ExistingExecutionSliceDto
                     {
-                        // v1.3 §11.3.1：Existing 与 Next 共用同一引擎与同一 H（同范围同净化，末节点同 null 片）
-                        bool pbExistingDone = false;
-                        var headE = InputRoutingChainHead(input, startStageCode);
-                        // v1.6 §0.3.A：仅单活 WO（归属可证：该 WO=本 Stage 残差全量）才套 PlanB；
-                        //   多 WO 时 PI 级 H 与残差范围不可按工单归属证明——不套公式、不分摊，退工单自身行事实轨。
-                        if (headE != null && input.ErpReceivedQty != null && inProgressWorkOrders.Count == 1)
+                        StartStageCode = startStageCode ?? string.Empty,
+                        SliceQty = buE.Mj,
+                        IssueCode = "NEXT_OPERATION_AMBIGUOUS"
+                    });
+                    hasIssue = true;
+                    issueDesc = $"Stage {startStageCode}: Existing 桶 {wo.MESWorkOrderNo} 阻断/保留（{buE.Incompat}）——与 Next 同判（函5-03）";
+                }
+                else
+                {
+                    foreach (var slE in buE.Slices)
+                    {
+                        var rowE = operations.FirstOrDefault(r => string.Equals(r.OperationCode, slE.Code, StringComparison.Ordinal)
+                                     || string.Equals(r.OperationName, slE.Name, StringComparison.Ordinal));
+                        slices.Add(new ExistingExecutionSliceDto
                         {
-                            var hE = ComputeDownstreamPassedH(input, startStageCode);
-                            var stageFactE = input.StageProgress.Where(sp => sp.StageCode == startStageCode).FirstOrDefault();
-                            // 与 Next 同范围：优先取本 Stage 残差位（M 与 Next 引擎同一 scope，v1.3 §11.3.1）
-                            var residScopeE = finalPositions.Where(pp => string.Equals(pp.StageCode, startStageCode, StringComparison.Ordinal)
-                                          && pp.SourceKey == "FIRST_STAGE_RESIDUAL").Sum(pp => pp.Quantity);
-                            var scopeE = residScopeE > 0.0001m   // v1.6 §0.3.A：单WO残差即本WO份额；比例分摊（×Planned/total）废除
-                                ? residScopeE
-                                : AllocateStageRemaining(stageFactE, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal);
-                            var pbE = ComputePlanB(input.RoutingOperations, input.RoutingDependencies, startStageCode,
-                                                   headE.Value.Code, headE.Value.Name, operations, scopeE, hE,
-                                                   input.ProductionInstructionNo);
-                            if (pbE != null && pbE.Value.IncompatReason == null)
-                            {
-                                for (int z = 0; z < pbE.Value.Nodes.Count; z++)
-                                {
-                                    if (pbE.Value.S[z] <= 0.0001m) continue;   // 零差不产片不停链
-                                    var ndE = pbE.Value.Nodes[z];
-                                    var rowE = operations.FirstOrDefault(r => string.Equals(r.OperationCode, ndE.Code, StringComparison.Ordinal));
-                                    slices.Add(new ExistingExecutionSliceDto
-                                    {
-                                        StartStageCode = startStageCode,
-                                        StartOperationCode = ndE.Code,
-                                        StartOperationName = ndE.Name,
-                                        SliceQty = pbE.Value.S[z],
-                                        LastReportResourceCode = rowE?.LastReportResourceCode,
-                                    });
-                                }
-                                if (pbE.Value.CompletedLast > 0.0001m)
-                                    slices.Add(new ExistingExecutionSliceDto
-                                    {
-                                        StartStageCode = startStageCode,
-                                        SliceQty = pbE.Value.CompletedLast,
-                                        IssueCode = "NEXT_OPERATION_NO_SUCCESSOR",
-                                    });
-                                pbExistingDone = true;
-                            }
-                            else if (pbE != null)
-                            {
-                                // 有 D 仍不相容＝真冲突：整份额 Stage级留痕，不回退旧差分（§11.3.2）
-                                slices.Add(new ExistingExecutionSliceDto
-                                {
-                                    StartStageCode = startStageCode,
-                                    SliceQty = scopeE,   // v1.6 §0.3.A：阻断留痕取已证 scopeE，不再静默换分摊量
-                                    IssueCode = "NEXT_OPERATION_AMBIGUOUS",
-                                });
-                                hasIssue = true;
-                                issueDesc = $"Stage {startStageCode}: Existing 份额阻断（{pbE.Value.IncompatReason}，v1.3 §11.3.1 与 Next 同判）";
-                                pbExistingDone = true;
-                            }
-                        }
-                        if (!pbExistingDone)
-                        {
-                        foreach (var f in frontier)
-                        {
-                            var progressOp = operations.FirstOrDefault(op =>
-                                string.Equals(op.OperationName, f.OpName, StringComparison.Ordinal));
-                            if (progressOp == null)
-                                continue;
-                            slices.Add(new ExistingExecutionSliceDto
-                            {
-                                StartStageCode = startStageCode,
-                                StartOperationCode = f.OpCode,
-                                StartOperationName = f.OpName,
-                                SliceQty = progressOp.RemainingQty,
-                                LastReportResourceCode = progressOp.LastReportResourceCode
-                            });
-                        }
-
-                        // ── 2026-11-26 D05-C13 修正：下游残差片 ──
-                        // 单前沿时，WA 分配的份额可能大于前沿工序自身剩余（差额＝已过前沿、下一道未完成的份额）。
-                        // 该差额按「直接路由后继（唯一才给）」补一片连续份额，避免被 2号位 当 FREE 并沿用前沿起点而重排前沿工序。
-                        if (frontier.Count == 1)
-                        {
-                            var progressOpF = operations.FirstOrDefault(op =>
-                                string.Equals(op.OperationName, frontier[0].OpName, StringComparison.Ordinal));
-                            var stageFactR = input.StageProgress
-                                .Where(sp => sp.StageCode == startStageCode)
-                                .FirstOrDefault();
-                            var stageSliceQtyR = AllocateStageRemaining(
-                                stageFactR, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal);
-                            var allocated = slices.Sum(s => s.SliceQty);
-                            var residualR = stageSliceQtyR - allocated;
-                            if (residualR > 0.0001m)
-                            {
-                                // 2026-12-10 v1.4 W13/D-5E：同 NextContext 口径的逐级阶梯（同WO各片同续作身份不变）
-                                foreach (var (cR, nR, qR, issR) in WalkDownstreamLadder(
-                                    input.RoutingOperations, input.RoutingDependencies, startStageCode,
-                                    frontier[0].OpCode, progressOpF?.GoodQty ?? 0m, residualR, operations))
-                                {
-                                    slices.Add(new ExistingExecutionSliceDto
-                                    {
-                                        StartStageCode = startStageCode,
-                                        StartOperationCode = issR == null ? cR : null,
-                                        StartOperationName = issR == null ? nR : null,
-                                        SliceQty = qR,
-                                        LastReportResourceCode = null,
-                                        // 2026-11-26 P2 语义保留：多后继/冲突=AMBIGUOUS；末工序余额=NO_SUCCESSOR
-                                        IssueCode = issR
-                                    });
-                                    if (issR != null)
-                                    {
-                                        hasIssue = true;
-                                        issueDesc = $"Stage {startStageCode}: 前沿 {frontier[0].OpName} 下游残差阶梯停止于 {qR}（{issR}）";
-                                    }
-                                }
-                            }
-                        }
+                            StartStageCode = startStageCode ?? string.Empty,
+                            StartOperationCode = slE.Code,
+                            StartOperationName = slE.Name,
+                            SliceQty = slE.Qty,
+                            LastReportResourceCode = rowE?.LastReportResourceCode,
+                        });
                     }
-                        if (!pbExistingDone && frontier.Count == 0)
-                            slices = BuildIntermediateSlices(operations, startStageCode, input, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal, ref hasIssue, ref issueDesc);
-                        }
-                    else
+                    if (buE.Tail > 0.0001m)
+                        slices.Add(new ExistingExecutionSliceDto
+                        {
+                            StartStageCode = startStageCode ?? string.Empty,
+                            SliceQty = buE.Tail,
+                            LastReportResourceCode = operations.LastOrDefault()?.LastReportResourceCode,
+                            IssueCode = "NEXT_OPERATION_NO_SUCCESSOR"
+                        });
+                }
+            }
+            else if (operations.Count > 0)
+            {
+                // c04e9c9回函§2A：统一桶未命中≠工单自身行自动具备合法物理量。原始 Remaining 不得
+                //   另造可加工份额（例 N100/D60/R40 全在SURF XC、MACH M=0、NC报工60/计划100，
+                //   原始Remaining40 不能作为仍需NC的Existing40）。
+                //   有已证独立剩余范围（scopeE0>0，如无路由链）⇒ 保留合法数量（行事实，按范围份额封顶）；
+                //   无已证范围（M=0/源不可用/缺口被占满）⇒ 保留WO身份/事实/量但受控标记（U15），
+                //   不进正常G/O、不凭零值抹去现实执行、不另造可加工份额。
+                var provenShare = scopeE0 > 0.0001m ? AllocateByPlanWeight(scopeE0, wo, totalPlannedQty) : 0m;
+                if (provenShare > 0.0001m)
+                {
+                    slices = BuildIntermediateSlices(operations, startStageCode, input, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal, ref hasIssue, ref issueDesc);
+                    var sumE = slices.Sum(s => s.SliceQty);
+                    if (sumE > provenShare + 0.0001m && slices.Count > 0)
                     {
-                        // DAG 无结果（无匹配/前驱条件不满足）→ 降级到中间态
-                        slices = BuildIntermediateSlices(operations, startStageCode, input, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal, ref hasIssue, ref issueDesc);
+                        var last = slices[slices.Count - 1];
+                        slices[slices.Count - 1] = new ExistingExecutionSliceDto
+                        {
+                            StartStageCode = last.StartStageCode, StartOperationCode = last.StartOperationCode,
+                            StartOperationName = last.StartOperationName, SliceQty = Math.Max(0m, last.SliceQty - (sumE - provenShare)),
+                            LastReportResourceCode = last.LastReportResourceCode, IssueCode = last.IssueCode
+                        };
+                        hasIssue = true;
+                        issueDesc = $"Stage {startStageCode}: WO {wo.MESWorkOrderNo} 行剩余超已证范围份额，按 {provenShare} 封顶（函§2A）";
                     }
                 }
                 else
                 {
-                    // 无 Routing 数据 → 中间态
-                    slices = BuildIntermediateSlices(operations, startStageCode, input, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal, ref hasIssue, ref issueDesc);
+                    foreach (var rOp in operations.Where(o => o.RemainingQty > 0.0001m))
+                        slices.Add(new ExistingExecutionSliceDto
+                        {
+                            StartStageCode = startStageCode ?? string.Empty,
+                            StartOperationName = rOp.OperationName,
+                            SliceQty = rOp.RemainingQty,
+                            LastReportResourceCode = rOp.LastReportResourceCode,
+                            IssueCode = "NEXT_OPERATION_AMBIGUOUS"
+                        });
+                    if (slices.Count == 0)
+                        slices.Add(new ExistingExecutionSliceDto { StartStageCode = startStageCode ?? string.Empty, SliceQty = 0m, IssueCode = "NEXT_OPERATION_AMBIGUOUS" });
+                    hasIssue = true;
+                    issueDesc = $"Stage {startStageCode}: WO {wo.MESWorkOrderNo} 无已证剩余范围（M=0/源不可用）——原始剩余受控保留，不造可加工份额、不抹执行身份（函§2A/U15）";
                 }
+            }
+            else if (!string.IsNullOrEmpty(startStageCode)
+                     && input.RoutingOperations != null
+                     && input.RoutingOperations.Any(o => string.Equals(o.StageCode, startStageCode, StringComparison.Ordinal)))
+            {
+                // 无OP行＋有路由但无统一桶（范围位缺席/计划不可证）：不臆造量，Stage级0+留痕
+                slices.Add(new ExistingExecutionSliceDto
+                {
+                    StartStageCode = startStageCode ?? string.Empty,
+                    SliceQty = 0m,
+                    IssueCode = "STAGE_ONLY"
+                });
+                hasIssue = true;
+                issueDesc = $"Stage {startStageCode}: WO {wo.MESWorkOrderNo} 无OP行且未入统一分桶——不分摊不臆造（函5-03）";
             }
             else
             {
-                // 无该工单工序进度数据 → 有 Routing 时从 DAG 推起点（形态②），否则 Stage 级兜底
-                var stageFact = input.StageProgress
-                    .Where(sp => sp.StageCode == startStageCode)
-                    .FirstOrDefault();
-
-                string? nextOpCode = null, nextOpName = null;
-                if (input.RoutingDependencies.Count > 0)
-                {
-                    // 2026-12-04 A1-a 注：既存执行上下文（Continuation 片消费链）本轮**不按 ResolvedPathId 过滤**，
-                    //   逐字保持现状（Owner 最小改动 + 1号位/2号位消费未会签）；A1-a 只落 NextContext。
-                    var (c, n, _) = ResolveNextOperationFromRouting(input.RoutingOperations, input.RoutingDependencies, startStageCode, Array.Empty<OperationProgressFact>());
-                    nextOpCode = c;
-                    nextOpName = n;
-                }
-
-                var stageSliceQty = AllocateStageRemaining(stageFact, wo, totalPlannedQty, inProgressWorkOrders.Count, erpFallbackTotal);
-                stageSliceQty = Math.Min(stageSliceQty, wo.PlannedQty);
-                stageSliceQty = Math.Max(stageSliceQty, 0);
+                // 无行无桶：批准 ERP 兜底 × 计划权重 的 Stage级 null（StageRemainingQty 读取废止）
+                var basisE = scopeE0 > 0.0001m ? scopeE0 : erpFallbackTotal;   // 范围位规模优先（Stage派生已废止）
+                var qtyW = AllocateByPlanWeight(basisE, wo, totalPlannedQty);
                 slices.Add(new ExistingExecutionSliceDto
                 {
-                    StartStageCode = startStageCode,
-                    StartOperationCode = nextOpCode,
-                    StartOperationName = nextOpName,
-                    SliceQty = stageSliceQty,
-                    LastReportResourceCode = null,
-                    IssueCode = stageFact == null ? "UNLOCATED_STAGE" : (hasIssue ? "STAGE_ONLY" : null)
+                    StartStageCode = startStageCode ?? string.Empty,
+                    SliceQty = qtyW,
+                    IssueCode = string.IsNullOrEmpty(startStageCode) ? "UNLOCATED_STAGE" : "STAGE_ONLY"
                 });
+                issueDesc ??= $"Stage {startStageCode}: WO {wo.MESWorkOrderNo} 无OP行且路由链不可用——Stage级保留（函5-02/5-03）";
+                if (qtyW <= 0.0001m) hasIssue = true;
             }
 
-            // 数量上限：各 Slice 不超工单计划数量（Stage 兜底分支已 cap，此处对 DAG/中间态再 cap）
-            for (int i = 0; i < slices.Count; i++)
+            // 负值守卫（PlanB 结构闭合；仅防异常入参破坏Σ；旧的逐片 cap×PlannedQty 废止）
+            for (int ci = 0; ci < slices.Count; ci++)
             {
-                var s = slices[i];
-                var capped = Math.Min(Math.Max(s.SliceQty, 0), wo.PlannedQty);
-                if (capped != s.SliceQty)
-                    slices[i] = new ExistingExecutionSliceDto
+                var s = slices[ci];
+                if (s.SliceQty < 0m)
+                    slices[ci] = new ExistingExecutionSliceDto
                     {
                         StartStageCode = s.StartStageCode,
                         StartOperationCode = s.StartOperationCode,
                         StartOperationName = s.StartOperationName,
-                        SliceQty = capped,
+                        SliceQty = 0m,
                         LastReportResourceCode = s.LastReportResourceCode,
                         IssueCode = s.IssueCode
                     };
@@ -2648,9 +2704,9 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                 StartStageCode = startStageCode ?? string.Empty,
                 StartOperationCode = nextOpCode,
                 StartOperationName = nextOpName,
-                SliceQty = AllocateStageRemaining(stageFact, wo, totalPlannedQty, workOrderCount, erpFallbackTotal),
+                SliceQty = AllocateByPlanWeight(erpFallbackTotal, wo, totalPlannedQty),
                 LastReportResourceCode = operations.LastOrDefault()?.LastReportResourceCode,
-                IssueCode = fallbackIssue ?? (stageFact == null ? "UNLOCATED_STAGE" : null)
+                IssueCode = fallbackIssue ?? (string.IsNullOrEmpty(startStageCode) ? "UNLOCATED_STAGE" : null)
             });
             return slices;
         }
@@ -2736,7 +2792,11 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
     /// - totalPlannedQty = 0（异常）→ 均分
     ///
     /// 两处调用（「全部完成」分支 + 「无工序数据」分支）共用同一口径，保证混现时 ΣE 闭合。
-    /// </summary>
+    /// <summary>函5-01：正式路径已废止（Stage 派生 Remaining 不读）——仅存诊断兼容。</summary>
+    // c04e9c9函5-01：兜底片数量=已扣定位量的ERP兜底总量 × 批准计划权重；计划合计无效→0（不猜均分）。
+    private static decimal AllocateByPlanWeight(decimal scopeQty, WorkOrderSnapshotFact wo, decimal totalPlannedQty)
+        => totalPlannedQty > 0m && scopeQty > 0m ? Math.Floor(scopeQty * wo.PlannedQty / totalPlannedQty) : 0m;
+
     private static decimal AllocateStageRemaining(
         StageProgressFact? stageFact,
         WorkOrderSnapshotFact wo,

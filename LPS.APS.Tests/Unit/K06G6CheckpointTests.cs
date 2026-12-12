@@ -76,7 +76,13 @@ public sealed class K06G6CheckpointTests
 
             var written = SolveCheckpoint.TryWriteStageTo(
                 dir, "Phase2", Request(), constraints, tasks, new[] { "D9" },
-                piCommitted, shares, nowUtc: FixedNow);
+                piCommitted, shares,
+                batchPolicyRejections: new[]
+                {
+                    "MISSING|[D9] BATCH_POLICY_MISSING",
+                    "CONFLICT|[D9] BATCH_POLICY_CONFLICT"
+                },
+                nowUtc: FixedNow);
 
             Assert.NotNull(written);
             Assert.Equal(SolveCheckpoint.SchemaVersion, written!.SchemaVersion);
@@ -134,6 +140,11 @@ public sealed class K06G6CheckpointTests
             Assert.Equal(901, pi.MaterialId);
             Assert.Equal("S10", pi.Stage);
             Assert.Equal(30m, pi.Qty);
+
+            // 2026-12-12（0号位 v1.9 I-4）：三分类 Batch 逐需求**真的落盘并读回**（非只改签名）。
+            Assert.Equal(2, state!.BatchPolicyRejections.Count);
+            Assert.Contains("MISSING|[D9] BATCH_POLICY_MISSING", state.BatchPolicyRejections);
+            Assert.Contains("CONFLICT|[D9] BATCH_POLICY_CONFLICT", state.BatchPolicyRejections);
 
             // 份额
             Assert.Equal(2, state.Shares.Count);
