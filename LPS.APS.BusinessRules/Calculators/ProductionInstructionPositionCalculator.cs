@@ -2317,8 +2317,14 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             //   无法归类的余额只进受控账（一次），绝不反推为待交接或自由量。
             var ownerH = histUnrec;                        // 历史已产未收（已证）
             var tailCur = accTailCur;                      // 当前各WO已产未收（已证末节点量）
-            var freeH = freeProducedH ? 0m : Math.Max(M - accS - tailCur - ownerH - accManaged, 0m);
-            var resid = M - accS - tailCur - ownerH - accManaged - freeH;
+            // v1.11收口2：freeH 不得仅凭"无null-WO生产证据"就把差额认作合法FREE——
+            //   复用原已证范围条件：FREE上限= M − 当前计划覆盖pSumC − 已证入账(尾/受控/尚需)；
+            //   且历史存在**部分加工证据**(某节点histG>完整链min_n)时，未知余额一律不转从头生产。
+            var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m);
+            var freeCap = histPartial || freeProducedH ? 0m : Math.Max(M - pSumC - accS - tailCur - ownerH - accManaged, 0m);
+            var freeRaw = Math.Max(M - accS - tailCur - ownerH - accManaged, 0m);
+            var freeH = System.Math.Min(freeRaw, freeCap);
+            var resid = freeRaw - freeH;
             if (resid > 0.0001m)
                 buckets.Add(new PlanBBucket { Wo = null, Mj = resid, Hj = 0m, Incompat = "HIST_RESIDUAL_UNPROVEN" });  // 余额只入受控
             if (ownerH > 0.0001m)
@@ -2429,6 +2435,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                         if (pb.Value.S[i2] > 0m)   // review#9：仅跳过真零差；亚阈值正量仍输出，避免累计漏量触发 TAIL_UNCLOSED 误阻断
                             bu.Slices.Add((pb.Value.Nodes[i2].Code, pb.Value.Nodes[i2].Name, pb.Value.S[i2]));
                     bu.Tail = pb.Value.CompletedLast;
+                    bu.TailHandoverOnly = true;   // v1.11收口1：Tail出口统一——待交接量仅Next留痕，正常/历史分支一致，不入Existing
                     var consumed = bu.Slices.Sum(s3 => s3.Qty) + bu.Tail;
                     if (Math.Abs(consumed - mj) > 0.0001m) { bu.Incompat = "TAIL_UNCLOSED:" + consumed; bu.Slices.Clear(); bu.Tail = 0m; }
                 }

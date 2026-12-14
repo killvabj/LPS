@@ -366,12 +366,14 @@ public class V12BPlanBTests
         Assert.Contains(r.NextOperationContexts, c =>
             string.IsNullOrEmpty(c.StartOperationCode) && c.SliceQty == 100m && c.IssueCode == null);
         Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 100m);
-        // Σ=120 闭合；Existing=WO 子集（只末片20，无 FREE）
+        // v1.11收口1：Tail出口统一——待交接20仅Next留痕，不入Existing；
+        //   B19=自由100＋待交接20＋已有WO实际尚需0；零执行量WO身份上下文保留（Slices空）。
         Assert.Equal(120m, r.NextOperationContexts.Sum(c => c.SliceQty));
+        var tail19 = Assert.Single(r.NextOperationContexts, c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR");
+        Assert.Equal(20m, tail19.SliceQty);
         var ctx = Assert.Single(r.ExistingExecutionContexts);
-        var sl = Assert.Single(ctx.Slices);
-        Assert.Equal(20m, sl.SliceQty);
-        Assert.Equal("NEXT_OPERATION_NO_SUCCESSOR", sl.IssueCode);
+        Assert.Empty(ctx.Slices);
+        Assert.Equal(0m, ctx.DerivedRemainingQty);
     }
 
     // B21（v1.9函§2.1 反例自证）：历史A计划100/g100退出；当前B/C各计划100、g=80/20；D100、R=M200、X0，
