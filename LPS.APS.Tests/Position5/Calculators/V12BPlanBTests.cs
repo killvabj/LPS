@@ -327,6 +327,95 @@ public class V12BPlanBTests
         Assert.DoesNotContain(ctx.Slices, s => s.SliceQty == 900m);   // 不再出现旧口径把 XC 吞进 Existing 的形态
     }
 
+    // B19（v1.4函§2.2 原反例自证）：部分建单——N范围200、唯一已建WO计划100、明确100未建单、
+    //   D80已证属已建范围、R=M120、单OP g100。
+    //   旧按净M分权重（WO 100/FREE 20、H 66.67/13.33）错误；正确=先划真实范围：
+    //   已建组 M_group=min(120,100−80)=20（H 全归已建）、FREE=100 且不分摊历史 D/X。
+    [Fact]
+    public async Task B19_PartialDiscoveredScope_FreeNeverSharesHistoricalH()
+    {
+        var input = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = "B19", MaterialId = 8001, MaterialCode = "WIP-FT-B",
+            FactoryId = 1, FactoryCode = "CN",
+            ErpRemainingQty = 120m, ErpReceivedQty = 80m,
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+            },
+            StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = 200m, GoodCompletedQty = 0m, RemainingQty = 200m } },
+            OperationProgress = new[]
+            {
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-C1", PlannedQty = 100m, GoodQty = 100m, RemainingQty = 0m, ResolvedPathId = 1 },
+            },
+            XcFacts = Array.Empty<XcFact>(), TransitFacts = Array.Empty<InterplantTransitFact>(), PiInventories = Array.Empty<PiInventoryFact>(),
+            RoutingOperations = new[] { new RoutingOperationFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", PathId = 1 } },
+            RoutingDependencies = Array.Empty<RoutingDependencyFact>(),
+            WorkOrders = new[] { new WorkOrderSnapshotFact { ProductionInstructionNo = "B19", MESWorkOrderNo = "WO-C1", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) } },
+        };
+        var r = await Run(input, "B19");
+        // 范围闭合：残差位=min(Planned200,R120)=120
+        Assert.Equal(120m, r.Positions.Sum(p => p.Quantity));
+        // 已建组：M20/H80 ⇒ b=20、e=20 ⇒ s=0（不再"尚需66.67"），末节点有效完成20（NO_SUCCESSOR，≠尚需）
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 66.6667m);
+        var tailB19 = Assert.Single(r.NextOperationContexts, c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR");
+        Assert.Equal(20m, tailB19.SliceQty);
+        // FREE 桶：M100/H0 ⇒ 全量链首 NC@100（未建单从不摊历史D/X）
+        Assert.Contains(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 100m);
+        // Σ=120 闭合；Existing=WO 子集（只末片20，无 FREE）
+        Assert.Equal(120m, r.NextOperationContexts.Sum(c => c.SliceQty));
+        var ctx = Assert.Single(r.ExistingExecutionContexts);
+        var sl = Assert.Single(ctx.Slices);
+        Assert.Equal(20m, sl.SliceQty);
+        Assert.Equal("NEXT_OPERATION_NO_SUCCESSOR", sl.IssueCode);
+    }
+
+    // B20（v1.6函§2.3 反例自证）：A计划100已完成退出（无IN_PROGRESS快照=历史证据）、B计划100当前在制
+    //   同一必经单OP、物理互斥；A累计100、B累计40、D100、R=M100、X0。
+    //   合并净化：b=max(0,140−100)=40 ⇒ s_comb=60（尚需，归B）、tail_comb=40（**无主待交接**——
+    //   D_A/D_B 两种归属下尚需恒60，尾片逐WO归属未证：不复活A、不伪造B尾部、不入Existing）。
+    [Fact]
+    public async Task B20_HistoricalEvidenceSeparated_CurrentStillNeededInvariant()
+    {
+        var input = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = "B20", MaterialId = 8001, MaterialCode = "WIP-FT-B",
+            FactoryId = 1, FactoryCode = "CN",
+            ErpRemainingQty = 100m, ErpReceivedQty = 100m,
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+            },
+            StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = 200m, GoodCompletedQty = 0m, RemainingQty = 200m } },
+            OperationProgress = new[]
+            {
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-A", PlannedQty = 100m, GoodQty = 100m, RemainingQty = 0m, ResolvedPathId = 1 },
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-B", PlannedQty = 100m, GoodQty = 40m, RemainingQty = 60m, ResolvedPathId = 1 },
+            },
+            XcFacts = Array.Empty<XcFact>(), TransitFacts = Array.Empty<InterplantTransitFact>(), PiInventories = Array.Empty<PiInventoryFact>(),
+            RoutingOperations = new[] { new RoutingOperationFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", PathId = 1 } },
+            RoutingDependencies = Array.Empty<RoutingDependencyFact>(),
+            WorkOrders = new[] { new WorkOrderSnapshotFact { ProductionInstructionNo = "B20", MESWorkOrderNo = "WO-B", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) } },
+        };
+        var r = await Run(input, "B20");
+        Assert.Equal(100m, r.Positions.Sum(p => p.Quantity));
+        // 当前组 B：尚需 60（两归属假设下不变量）；不出现 A 复活
+        Assert.Contains(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 60m);
+        // 净尾 40：无主 NO_SUCCESSOR 待交接片
+        var tail = Assert.Single(r.NextOperationContexts, c => string.IsNullOrEmpty(c.StartOperationCode));
+        Assert.Equal(40m, tail.SliceQty);
+        Assert.Equal("NEXT_OPERATION_NO_SUCCESSOR", tail.IssueCode);
+        // 历史行留痕 Issue（不判完成、不机械分摊）
+        Assert.Contains(r.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS" && i.Description.Contains("非当前工单"));
+        // Existing 仅当前 WO-B，且只有尚需60、无伪造尾部；A 不产 Existing
+        var ctx = Assert.Single(r.ExistingExecutionContexts);
+        Assert.Equal("WO-B", ctx.MESWorkOrderNo);
+        Assert.DoesNotContain(ctx.Slices, s => s.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR");
+        Assert.Equal(60m, ctx.Slices.Sum(s => s.SliceQty));
+    }
+
     // B18（v1.6 §0.2-2/§0.2-5）：D 未知（NULL=源缺失≠0）且路由在 ⇒ 不套公式、不回退 rem——整片受控保留
     [Fact]
     public async Task B18_ReceivedUnknown_HoldsSlice_NoFallback()

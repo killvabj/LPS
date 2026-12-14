@@ -46,7 +46,7 @@ public class V14W07TraceTests
     private static ProductionInstructionPositionInput Inp(
         decimal r, StagePathFact[] path, StageProgressFact[] sp, OperationProgressFact[] ops,
         XcFact[]? xc = null, InterplantTransitFact[]? tr = null, bool xcUnavailable = false,
-        decimal? received = 0m) =>   // v1.6 §0.2-5：D 显式声明（0=未收讫事实；null=D未知→保留态）
+        decimal? received = 0m, bool woSnapshot = true) =>   // v1.6 §0.2-5：D 显式；woSnapshot=false=S3 零事实裸态
         new()
         {
             ProductionInstructionNo = "T07_" + Guid.Empty.ToString("N")[..6],
@@ -58,7 +58,13 @@ public class V14W07TraceTests
             PiInventories = Array.Empty<PiInventoryFact>(),
             RoutingOperations = new[] { RO("J101", "NC", 1), RO("J102", "研磨", 2), RO("J103", "外观", 3) },
             RoutingDependencies = new[] { RD("J101", "J102"), RD("J102", "J103") },
-            WorkOrders = Array.Empty<WorkOrderSnapshotFact>(),
+            // v1.6函§2.2.1：默认带 WO-T07 IN_PROGRESS 快照（有报工行=现行装载形态）；S3 传 woSnapshot:false 保持零事实
+            WorkOrders = woSnapshot ? new[]
+            {
+                new WorkOrderSnapshotFact { ProductionInstructionNo = "T07", MESWorkOrderNo = "WO-T07",
+                    MaterialCode = "WIP-FT-T07", PlannedQty = 1000m, WorkOrderStatus = "IN_PROGRESS",
+                    DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) }
+            } : Array.Empty<WorkOrderSnapshotFact>(),
             PiXcSourceUnavailable = xcUnavailable,
         };
 
@@ -158,7 +164,7 @@ public class V14W07TraceTests
     public async Task T07_S3_TrustworthyNotStarted_FallbackRow()
     {
         var input = Inp(1000m, new[] { P("CN_MACH", 1, true) }, Array.Empty<StageProgressFact>(),
-            Array.Empty<OperationProgressFact>());
+            Array.Empty<OperationProgressFact>(), woSnapshot: false);   // S3=零事实+无工单：§4.1 可信首段兜底本尊
         var (r, lines) = await Run(input, "S3");
 
         Assert.Equal(1000m, r.Positions.Sum(p => p.Quantity));

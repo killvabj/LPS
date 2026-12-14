@@ -728,6 +728,14 @@ public class NextOperationContextTests
                 new RoutingDependencyFact { FromOperationCode = "OP-J101", ToOperationCode = "OP-J102", PathId = 1 },
                 new RoutingDependencyFact { FromOperationCode = "OP-J201", ToOperationCode = "OP-J202", PathId = 2 }
             },
+            // v1.6函§2.2.1：当前执行成员=IN_PROGRESS 集合——有报工行的现行工单必须带快照（真实装载形态）；
+            //   WO-A1A-2（多值用例）无快照=非当前，仅作历史证据不入当前桶。
+            WorkOrders = new[]
+            {
+                new WorkOrderSnapshotFact { ProductionInstructionNo = "PI-A1A-001", MESWorkOrderNo = "WO-A1A-1",
+                    MaterialCode = "MAT-001", PlannedQty = 1000m, WorkOrderStatus = "IN_PROGRESS",
+                    DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) }
+            },
             StagePath = new[]
             {
                 new StagePathFact { StageCode = "CN_MACHINING", StageSequence = 1, IsStartStage = true }
@@ -774,8 +782,10 @@ public class NextOperationContextTests
     }
 
     /// <summary>
-    /// 多值（同 Stage 两工单解析出 Path1/Path2）：按 §二.3 记 RESOLVED_PATHID_MULTI、**不抹平**，
-    /// 行为退回现状路径（AMBIGUOUS 保持），不得静默择一。
+    /// 多值（同 Stage 两工单解析出 Path1/Path2）：RESOLVED_PATHID_MULTI 记 Issue（§二.3 不抹平）保留；
+    /// v1.6函§2.2.2 后语义精化——当前成员仅 IN_PROGRESS(WO-A1A-1)，A1A-2 无快照=非当前历史证据：
+    /// 方法级视图不收窄（Issue 在）、桶级按**相容范围**各算——A1A-1 沿 Path1 得确性起点 挤丝@1000，
+    /// 不再因异 Path 并坐整体 AMBIGUOUS（"仅在相容范围内计算，不跨路径合并"）。
     /// </summary>
     [Fact]
     public async Task A1a_MultiPathValues_IssueWithoutFlattening()
@@ -785,9 +795,11 @@ public class NextOperationContextTests
         var result = results.First();
 
         Assert.Contains(result.Issues, i => i.IssueType == "RESOLVED_PATHID_MULTI");
+        Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS"
+            && i.Description.Contains("非当前工单"));                     // A1A-2 历史证据留痕
         var ctx = Assert.Single(result.NextOperationContexts);
-        Assert.Null(ctx.StartOperationCode);
-        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", ctx.IssueCode);
+        Assert.Equal("挤丝", ctx.StartOperationCode);
+        Assert.Equal(1000m, ctx.SliceQty);
     }
 
     /// <summary>

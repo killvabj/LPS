@@ -195,9 +195,9 @@ public class ExistingExecutionContextStageFallbackTests
         var woB = contexts.Single(c => c.MESWorkOrderNo == "WO-B");
 
         // 函5-01/5-03：基数改「范围位规模」（残差=min(Planned2300,R300)=300），非 Stage 派生 1000；
-        //   WO-A 自身行已完工 ⇒ 0；WO-B 无行 ⇒ 300 × 2000/2300 下取整 = 260（不放大）。
+        //   WO-A 自身行已完工 ⇒ 0；WO-B 无行 ⇒ 300 × 2000/2300 精确值（v1.4函§2.3：去Floor，尾差不丢）。
         Assert.Equal(0m, woA.DerivedRemainingQty);
-        Assert.Equal(260m, woB.DerivedRemainingQty);
+        Assert.Equal(300m * 2000m / 2300m, woB.DerivedRemainingQty);
 
         // 核心断言1：WO-B 不再取 Stage 全量（旧分支会给 1000）
         Assert.True(woB.DerivedRemainingQty < 1000m);
@@ -399,10 +399,9 @@ public class ExistingExecutionContextStageFallbackTests
     }
 
     /// <summary>
-    /// 诉求2 §四③/④：双工单、无 Stage 行、ErpRemainingQty=1999（不可整除）→ 向下取整不放大
-    /// WO-A PlannedQty=1000, WO-B PlannedQty=1000 → 各 floor(1999×1000/2000)=floor(999.5)=999
-    /// （PlannedQty=1000 > 999，故工单上限不截断）
-    /// 期望：ΣE = 1998 ≤ ErpRemainingQty(1999)，不放大
+    /// 诉求2 §四③/④＋v1.4函§2.3 修订：双工单、无 Stage 行、ErpRemainingQty=1999（不可整除）
+    /// 旧口径 floor(999.5)=999×2=1998——"同组尾差丢 1"被 v1.4 明令禁止 ⇒ 现各 999.5 精确值，ΣE=1999 闭合。
+    /// 不放大仍由"范围位规模+单WO自身计划上限"双 cap 保证（999.5 < PlannedQty 1000，不触发截断）。
     /// </summary>
     [Fact]
     public async Task ErpFallback_NoStageRow_TwoWorkOrders_FloorNotAmplify()
@@ -445,11 +444,10 @@ public class ExistingExecutionContextStageFallbackTests
         var woA = contexts.Single(c => c.MESWorkOrderNo == "WO-A");
         var woB = contexts.Single(c => c.MESWorkOrderNo == "WO-B");
 
-        Assert.Equal(999m, woA.DerivedRemainingQty);
-        Assert.Equal(999m, woB.DerivedRemainingQty);
-        // §四④：ΣE ≤ ErpRemainingQty，向下取整不放大
-        Assert.Equal(1998m, woA.DerivedRemainingQty + woB.DerivedRemainingQty);
-        Assert.True(woA.DerivedRemainingQty + woB.DerivedRemainingQty <= 1999m);
+        Assert.Equal(999.5m, woA.DerivedRemainingQty);
+        Assert.Equal(999.5m, woB.DerivedRemainingQty);
+        // v1.4§2.3：精确分摊 ΣE=1999 与范围闭合，不丢尾、不放大
+        Assert.Equal(1999m, woA.DerivedRemainingQty + woB.DerivedRemainingQty);
     }
 
     /// <summary>
