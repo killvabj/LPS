@@ -783,9 +783,8 @@ public class NextOperationContextTests
 
     /// <summary>
     /// 多值（同 Stage 两工单解析出 Path1/Path2）：RESOLVED_PATHID_MULTI 记 Issue（§二.3 不抹平）保留；
-    /// v1.6函§2.2.2 后语义精化——当前成员仅 IN_PROGRESS(WO-A1A-1)，A1A-2 无快照=非当前历史证据：
-    /// 方法级视图不收窄（Issue 在）、桶级按**相容范围**各算——A1A-1 沿 Path1 得确性起点 挤丝@1000，
-    /// 不再因异 Path 并坐整体 AMBIGUOUS（"仅在相容范围内计算，不跨路径合并"）。
+    /// v1.9函§2.3 终局——已证不同路径的"历史行 vs 当前行"互斥实物未积极证明 ⇒ 不合并、不推H归属、
+    /// 不按净解释力照算（r15022 该分支被撤）：整桶 HIST_ATTRIBUTION_UNPROVEN 受控，量以 AMBIGUOUS 保留。
     /// </summary>
     [Fact]
     public async Task A1a_MultiPathValues_IssueWithoutFlattening()
@@ -794,12 +793,16 @@ public class NextOperationContextTests
             new[] { BuildA1aInput(1, 2) }, new FrozenFactParameters(), CancellationToken.None);
         var result = results.First();
 
+        // v1.9函§2.3 再收紧：cur=Path1、hist=Path2 属**已证不同路径**——互斥实物未积极证明，
+        //   不再"扣历史解释力后照常算"，而是整桶受控（HIST_ATTRIBUTION_UNPROVEN）：不推H归属、
+        //   差额不认FREE——量1000以 AMBIGUOUS 留痕保留。
         Assert.Contains(result.Issues, i => i.IssueType == "RESOLVED_PATHID_MULTI");
         Assert.Contains(result.Issues, i => i.IssueType == "NEXT_OPERATION_AMBIGUOUS"
             && i.Description.Contains("非当前工单"));                     // A1A-2 历史证据留痕
         var ctx = Assert.Single(result.NextOperationContexts);
-        Assert.Equal("挤丝", ctx.StartOperationCode);
+        Assert.True(string.IsNullOrEmpty(ctx.StartOperationCode));
         Assert.Equal(1000m, ctx.SliceQty);
+        Assert.Equal("NEXT_OPERATION_AMBIGUOUS", ctx.IssueCode);
     }
 
     /// <summary>

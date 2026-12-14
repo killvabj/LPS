@@ -361,14 +361,115 @@ public class V12BPlanBTests
         Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 66.6667m);
         var tailB19 = Assert.Single(r.NextOperationContexts, c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR");
         Assert.Equal(20m, tailB19.SliceQty);
-        // FREE 桶：M100/H0 ⇒ 全量链首 NC@100（未建单从不摊历史D/X）
-        Assert.Contains(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 100m);
+        // FREE 桶：M100/H0 ⇒ v1.9函§3.2/§3.3——"B19原100件自由尚需量保持100，仅改为本大工艺级
+        //   从头生产输出"：Stage级 null 起点、无 IssueCode、不指定 NC。
+        Assert.Contains(r.NextOperationContexts, c =>
+            string.IsNullOrEmpty(c.StartOperationCode) && c.SliceQty == 100m && c.IssueCode == null);
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.StartOperationCode == "NC" && c.SliceQty == 100m);
         // Σ=120 闭合；Existing=WO 子集（只末片20，无 FREE）
         Assert.Equal(120m, r.NextOperationContexts.Sum(c => c.SliceQty));
         var ctx = Assert.Single(r.ExistingExecutionContexts);
         var sl = Assert.Single(ctx.Slices);
         Assert.Equal(20m, sl.SliceQty);
         Assert.Equal("NEXT_OPERATION_NO_SUCCESSOR", sl.IssueCode);
+    }
+
+    // B21（v1.9函§2.1 反例自证）：历史A计划100/g100退出；当前B/C各计划100、g=80/20；D100、R=M200、X0，
+    //   同一必经单OP三范围互斥。r15022合并均摊错发 B50/C50（B过排30、C少排30）；
+    //   正确=各用自身OP行算尚需：B20/C80；净尾100归无主待交接（D归属两种假设下 s 不变）。
+    [Fact]
+    public async Task B21_PerWoProgressNotMergedAverage()
+    {
+        var input = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = "B21", MaterialId = 8001, MaterialCode = "WIP-FT-B",
+            FactoryId = 1, FactoryCode = "CN",
+            ErpRemainingQty = 200m, ErpReceivedQty = 100m,
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+            },
+            StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = 300m, GoodCompletedQty = 0m, RemainingQty = 300m } },
+            OperationProgress = new[]
+            {
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-A", PlannedQty = 100m, GoodQty = 100m, RemainingQty = 0m, ResolvedPathId = 1 },
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-B", PlannedQty = 100m, GoodQty = 80m, RemainingQty = 20m, ResolvedPathId = 1 },
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-C", PlannedQty = 100m, GoodQty = 20m, RemainingQty = 80m, ResolvedPathId = 1 },
+            },
+            XcFacts = Array.Empty<XcFact>(), TransitFacts = Array.Empty<InterplantTransitFact>(), PiInventories = Array.Empty<PiInventoryFact>(),
+            RoutingOperations = new[] { new RoutingOperationFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", PathId = 1 } },
+            RoutingDependencies = Array.Empty<RoutingDependencyFact>(),
+            WorkOrders = new[]
+            {
+                new WorkOrderSnapshotFact { ProductionInstructionNo = "B21", MESWorkOrderNo = "WO-B", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) },
+                new WorkOrderSnapshotFact { ProductionInstructionNo = "B21", MESWorkOrderNo = "WO-C", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) },
+            },
+        };
+        var r = await Run(input, "B21");
+        Assert.Equal(200m, r.Positions.Sum(p => p.Quantity));
+        // 各WO自身尚需：NC@20（B）＋NC@80（C）——合并均摊的 50/50 被禁
+        var ncSlices = r.NextOperationContexts.Where(c => c.StartOperationCode == "NC").Select(c => c.SliceQty).OrderBy(q => q).ToList();
+        Assert.Equal(new decimal[] { 20m, 80m }, ncSlices);
+        Assert.DoesNotContain(r.NextOperationContexts, c => c.SliceQty == 50m);
+        // v1.9末轮§1：当前WO已产未收按**各自CompletedLast归属化**（B尾80、C尾20，不再混一"无主片"）——
+        //   仍非ΣGood重复计量（每单尾=自身链末节点量），不入Existing、不作尚需；Σ闭合。
+        var owners21 = r.NextOperationContexts
+            .Where(c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR").ToList();
+        Assert.Equal(2, owners21.Count);
+        Assert.Equal(100m, owners21.Sum(c => c.SliceQty));
+        Assert.Equal(200m, r.NextOperationContexts.Sum(c => c.SliceQty));
+        // Existing：WO-B=20、WO-C=80——只含尚需加工份额，待交接尾不入
+        var ctxs = r.ExistingExecutionContexts.OrderBy(c => c.MESWorkOrderNo).ToList();
+        Assert.Equal(2, ctxs.Count);
+        Assert.Equal(20m, ctxs[0].Slices.Sum(s => s.SliceQty));
+        Assert.Equal(80m, ctxs[1].Slices.Sum(s => s.SliceQty));
+        Assert.All(ctxs, c => Assert.DoesNotContain(c.Slices, s => s.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR"));
+    }
+
+    // B22（v1.9末轮§2 自证）：两条候选链首并存（路由两节点零依赖⇒head不唯一）时——
+    //   当前WO桶无唯一链首→受控 null@100 AMBIGUOUS（只入受控账一次）；已证独立未建余量50
+    //   **不再被链首歧义拖成异常**：直接 Stage级 null@50、无IssueCode、无Slices/Tail也不吞量。
+    [Fact]
+    public async Task B22_FreeBypassesUniqueHeadGate()
+    {
+        var input = new ProductionInstructionPositionInput
+        {
+            ProductionInstructionNo = "B22", MaterialId = 8001, MaterialCode = "WIP-FT-B",
+            FactoryId = 1, FactoryCode = "CN",
+            ErpRemainingQty = 150m, ErpReceivedQty = 0m,
+            StagePath = new[]
+            {
+                new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+            },
+            StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = 150m, GoodCompletedQty = 0m, RemainingQty = 150m } },
+            OperationProgress = new[]
+            {
+                new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-K", PlannedQty = 100m, GoodQty = 50m, RemainingQty = 50m, ResolvedPathId = 1 },
+            },
+            XcFacts = Array.Empty<XcFact>(), TransitFacts = Array.Empty<InterplantTransitFact>(), PiInventories = Array.Empty<PiInventoryFact>(),
+            RoutingOperations = new[]
+            {
+                new RoutingOperationFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", PathId = 1 },
+                new RoutingOperationFact { OperationCode = "J199", OperationName = "备料", StageCode = "CN_MACH", RouteCode = "NC2", PathId = 1 },
+            },
+            RoutingDependencies = Array.Empty<RoutingDependencyFact>(),   // 零依赖两节点 ⇒ 链首不唯一
+            WorkOrders = new[] { new WorkOrderSnapshotFact { ProductionInstructionNo = "B22", MESWorkOrderNo = "WO-K", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) } },
+        };
+        var r = await Run(input, "B22");
+        Assert.Equal(150m, r.Positions.Sum(p => p.Quantity));
+        // 自由50：Stage级、无IssueCode（多条合法候选链首并存时仍成立）
+        var free = Assert.Single(r.NextOperationContexts, c => c.SliceQty == 50m && string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == null);
+        Assert.Null(free.RoutingKey);
+        // WO-K 受控100：AMBIGUOUS 留痕一次
+        var mg = Assert.Single(r.NextOperationContexts, c => c.IssueCode == "NEXT_OPERATION_AMBIGUOUS");
+        Assert.Equal(100m, mg.SliceQty);
+        // 闭合 100+50=150；受控量未混入尾/自由；Existing 只有 WO-K 受控片、无自由份额
+        Assert.Equal(150m, r.NextOperationContexts.Sum(c => c.SliceQty));
+        var ctx = Assert.Single(r.ExistingExecutionContexts);
+        Assert.Equal("WO-K", ctx.MESWorkOrderNo);
+        Assert.Equal(100m, ctx.Slices.Sum(s => s.SliceQty));
     }
 
     // B20（v1.6函§2.3 反例自证）：A计划100已完成退出（无IN_PROGRESS快照=历史证据）、B计划100当前在制
