@@ -429,6 +429,50 @@ public class V12BPlanBTests
         Assert.All(ctxs, c => Assert.DoesNotContain(c.Slices, s => s.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR"));
     }
 
+    // B23（v1.12指定算例自证）：历史完整加工100退场、当前WO计划100/末工序完成80、独立未建100——
+    //   三组(M,H)=(200,100)/(180,120)/(240,60)必得 尚需20、待交接80/60/120、自由100。
+    [Fact]
+    public async Task B23_FreeCapFormulaDesignatedTriples()
+    {
+        foreach (var (m, hTotRecv, expTail, expFree) in new[] { (200m, 100m, 80m, 100m), (180m, 120m, 60m, 100m), (240m, 60m, 120m, 100m) })
+        {
+            var input = new ProductionInstructionPositionInput
+            {
+                ProductionInstructionNo = $"B23-{m}", MaterialId = 8001, MaterialCode = "WIP-FT-B",
+                FactoryId = 1, FactoryCode = "CN",
+                ErpRemainingQty = m, ErpReceivedQty = hTotRecv,
+                StagePath = new[]
+                {
+                    new StagePathFact { StageCode = "CN_MACH", StageSequence = 1, IsStartStage = true },
+                    new StagePathFact { StageCode = "CN_SURF", StageSequence = 2 },
+                },
+                StageProgress = new[] { new StageProgressFact { StageCode = "CN_MACH", StageSequence = 1, PlannedQty = 300m, GoodCompletedQty = 0m, RemainingQty = 300m } },
+                OperationProgress = new[]
+                {
+                    new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-H", PlannedQty = 100m, GoodQty = 100m, RemainingQty = 0m, ResolvedPathId = 1 },
+                    new OperationProgressFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", MESWorkOrderNo = "WO-CUR", PlannedQty = 100m, GoodQty = 80m, RemainingQty = 20m, ResolvedPathId = 1 },
+                },
+                XcFacts = Array.Empty<XcFact>(), TransitFacts = Array.Empty<InterplantTransitFact>(), PiInventories = Array.Empty<PiInventoryFact>(),
+                RoutingOperations = new[] { new RoutingOperationFact { OperationCode = "J101", OperationName = "NC", StageCode = "CN_MACH", RouteCode = "NC", PathId = 1 } },
+                RoutingDependencies = Array.Empty<RoutingDependencyFact>(),
+                WorkOrders = new[] { new WorkOrderSnapshotFact { ProductionInstructionNo = "B23", MESWorkOrderNo = "WO-CUR", MaterialCode = "WIP-FT-B", PlannedQty = 100m, WorkOrderStatus = "IN_PROGRESS", DataCutoffTime = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc) } },
+            };
+            var r = await Run(input, "B23");
+            var lbl = $"M={m},H={hTotRecv}";
+            Assert.True(r.Positions.Sum(p => p.Quantity) == m, $"positions {lbl}");
+            Assert.True(r.NextOperationContexts.Any(c => c.StartOperationCode == "NC" && c.SliceQty == 20m), $"尚需20 {lbl}");
+            var tails = r.NextOperationContexts
+                .Where(c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == "NEXT_OPERATION_NO_SUCCESSOR").Sum(c => c.SliceQty);
+            Assert.True(tails == expTail, $"待交接{expTail} {lbl} 实际{tails}");
+            var free = r.NextOperationContexts
+                .Where(c => string.IsNullOrEmpty(c.StartOperationCode) && c.IssueCode == null).Sum(c => c.SliceQty);
+            Assert.True(free == expFree, $"自由{expFree} {lbl} 实际{free}");
+            Assert.True(r.NextOperationContexts.Sum(c => c.SliceQty) == m, $"闭合 {lbl}");
+            var ctx = Assert.Single(r.ExistingExecutionContexts);
+            Assert.True(ctx.Slices.Sum(s => s.SliceQty) == 20m, $"Existing仅尚需 {lbl}");
+        }
+    }
+
     // B22（v1.9末轮§2 自证）：两条候选链首并存（路由两节点零依赖⇒head不唯一）时——
     //   当前WO桶无唯一链首→受控 null@100 AMBIGUOUS（只入受控账一次）；已证独立未建余量50
     //   **不再被链首歧义拖成异常**：直接 Stage级 null@50、无IssueCode、无Slices/Tail也不吞量。

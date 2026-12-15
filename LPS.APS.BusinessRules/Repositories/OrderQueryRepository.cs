@@ -371,6 +371,57 @@ SELECT
                   .ToDictionary(r => r.OrderId)
                 : null;
 
+            // ── 12-14 P02「排产问题概要」（Owner 批准乙案）：源=ScheduleExplanationFact，两查询走 IX_SEF_Order──
+            //   计数（ERROR=未排净记录/WARN）＋逐单 ERROR 码分布（双源：列优先→备注 UpstreamReasonCode）；
+            //   DOMAIN 对账行 ObjectType<>'ORDER' 天然排除；无解释行的订单⇒键省略=未提供（≠0）。
+            var issueById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueCountRow>(
+                @"SELECT f.OrderId AS OrderId,
+                         SUM(CASE WHEN f.Severity = 'ERROR' THEN 1 ELSE 0 END) AS ErrN,
+                         SUM(CASE WHEN f.Severity = 'WARN' THEN 1 ELSE 0 END) AS WarnN
+                  FROM ScheduleExplanationFact f
+                  WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER'
+                    AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                  GROUP BY f.OrderId
+                  OPTION (RECOMPILE)",
+                new { PlanVersionId = planVersionId, Ids = ids },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                .Where(r => r.OrderId is not null)
+                .ToDictionary(r => r.OrderId!.Value);
+            var reasonByKey = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueReasonRow>(
+                @"SELECT x.OrderId AS OrderId, x.CODE AS Code, COUNT(*) AS N
+                  FROM (
+                    SELECT f.OrderId,
+                           CASE WHEN NULLIF(f.ReasonCode, N'') IS NOT NULL THEN f.ReasonCode
+                                ELSE NULLIF(JSON_VALUE(f.EvidenceJson, N'$.UpstreamReasonCode'), N'') END AS CODE
+                    FROM ScheduleExplanationFact f
+                    WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
+                      AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))) x
+                  WHERE x.CODE IS NOT NULL
+                  GROUP BY x.OrderId, x.CODE
+                  OPTION (RECOMPILE)",
+                new { PlanVersionId = planVersionId, Ids = ids },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                .Where(r => r.OrderId is not null && !string.IsNullOrWhiteSpace(r.Code))
+                .GroupBy(r => r.OrderId!.Value)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            // 12-14 晚 Owner 批准：含成品警示——未排 ERROR 行中 evidence 物料=订单本体物料的合计量
+            //（按 [Order].MaterialId 认成品，**不用 FINAL_ 前缀猜**——11-10 前缀非判据定案）。
+            var finalQtyById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueFinalRow>(
+                @"SELECT f.OrderId AS OrderId,
+                         SUM(ISNULL(TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)), 0)) AS Qty
+                  FROM ScheduleExplanationFact f
+                  JOIN [Order] oo ON oo.Id = f.OrderId AND oo.PlanVersionId = f.PlanVersionId
+                  WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
+                    AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                    AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.MaterialId') AS int) = oo.MaterialId
+                  GROUP BY f.OrderId
+                  OPTION (RECOMPILE)",
+                new { PlanVersionId = planVersionId, Ids = ids },
+                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+                .Where(r => r.OrderId is not null && r.Qty > 0m)
+                .ToDictionary(r => r.OrderId!.Value, r => r.Qty ?? 0m);
+
             var schedStageRows = await _connectionManager.QueryPooledHeavyAsync<OrderStagePairRow>(
                 @"SELECT t.OrderId, t.StageCode
                     FROM [Task] t
@@ -423,6 +474,21 @@ SELECT
                 //   待定=未被判定行（含两侧皆缺）⇒ 纯库存单显「晚到 0（判不出 16）」而非伪装全部准时。
                 item.SupplyLateCount = lateRow?.LateN;
                 item.SupplyLateUndeterminedCount = lateRow?.UndetN;
+                // 12-14 P02 排产问题概要（乙案）：本单在解释账有无行决定出键；主因双源+优先级单源在 ScheduleReasonDisplay。
+                if (issueById.TryGetValue(item.Id, out var iss))
+                {
+                    item.SchedulingErrorCount = iss.ErrN;
+                    item.SchedulingWarnCount = iss.WarnN;
+                    if (reasonByKey.TryGetValue(item.Id, out var rs) && rs.Count > 0)
+                    {
+                        var top = ScheduleReasonDisplay.PickPrimary(rs.Select(x => (x.Code ?? string.Empty, x.N)));
+                        item.SchedulingPrimaryReasonCode = top;
+                        item.SchedulingPrimaryReason = ScheduleReasonDisplay.Map(top);
+                    }
+                    // 12-14 晚 Owner 批准：本单成品自身没排上⇒追加警示段判据（>0 才出键，省略=无此类行）。
+                    if (finalQtyById.TryGetValue(item.Id, out var fq) && fq > 0m)
+                        item.SchedulingFinishedGoodUnscheduledQty = fq;
+                }
                 schedStagesById.TryGetValue(item.Id, out var schedSet);
                 item.ScheduledStageCount = schedSet?.Count ?? 0;
                 routeStagesById.TryGetValue(item.Id, out var routeSet);
@@ -530,6 +596,27 @@ ORDER BY AllocationSequence";
                 if (!string.IsNullOrEmpty(row.SupplyWarehouseCode)
                     && whByName.TryGetValue(row.SupplyWarehouseCode!, out var wname))
                     row.SupplyWarehouseName = wname;
+        }
+
+        // 12-14（Owner 批准）：WIP 承接行可用时间回填 APS 计划完成时点（源标 PLAN；未排产⇒维持未提供，禁顶替）。
+        {
+            var wipPis = pegging.Where(x => x.KnownAvailableTime is null
+                    && string.Equals(x.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(x.SupplyDocumentNo))
+                .Select(x => x.SupplyDocumentNo!).Distinct(StringComparer.Ordinal).ToList();
+            if (wipPis.Count > 0)
+            {
+                var planByPi = await WipPlanAvailabilityResolver.ResolveAsync(_connectionManager, planVersionId, wipPis);
+                foreach (var row in pegging)
+                    if (row.KnownAvailableTime is null
+                        && string.Equals(row.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(row.SupplyDocumentNo)
+                        && planByPi.TryGetValue(row.SupplyDocumentNo, out var pe))
+                    {
+                        row.KnownAvailableTime = pe;
+                        row.AvailableTimeSource = WipPlanAvailabilityResolver.SourcePlan;
+                    }
+            }
         }
 
         // 3. 查询生产计划（FinalTask）
@@ -1208,6 +1295,27 @@ ORDER BY AllocationSequence",
             new { Pv = planVersionId, Or = orderId, DemandCap = demandLimit + 1 },
             CommandType.Text, DatabaseId.APS, commandTimeout: 20)).ToList();
         var demandsTruncated = demandsRaw.Count > demandLimit;
+
+        // 12-14（Owner 批准）：树供给徽标 `eta ?? knownAvailableTime` 的 WIP 行回填计划完成时点（源标 PLAN）。
+        {
+            var wipPis = demandsRaw.Where(x => x.KnownAvailableTime is null
+                    && string.Equals(x.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(x.SupplyDocumentNo))
+                .Select(x => x.SupplyDocumentNo!).Distinct(StringComparer.Ordinal).ToList();
+            if (wipPis.Count > 0)
+            {
+                var planByPi = await WipPlanAvailabilityResolver.ResolveAsync(_connectionManager, planVersionId, wipPis);
+                foreach (var row in demandsRaw)
+                    if (row.KnownAvailableTime is null
+                        && string.Equals(row.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(row.SupplyDocumentNo)
+                        && planByPi.TryGetValue(row.SupplyDocumentNo, out var pe))
+                    {
+                        row.KnownAvailableTime = pe;
+                        row.AvailableTimeSource = WipPlanAvailabilityResolver.SourcePlan;
+                    }
+            }
+        }
 
         var seedSet = seedIds.ToHashSet();
         // R6（11-29 4号位件）：三段全闭包总数（同一 TreeClosureCte 单源；不分页=只报总数，与旗位并存）。
@@ -2018,6 +2126,28 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public int EtaN { get; set; }
         public int LateN { get; set; }
         public int UndetN { get; set; }
+    }
+
+    /// <summary>12-14 P02 排产问题概要行（解释账聚合；ErrN=未排净记录数，非"技术错误数"）。</summary>
+    private sealed class OrderIssueCountRow
+    {
+        public long? OrderId { get; set; }
+        public int ErrN { get; set; }
+        public int WarnN { get; set; }
+    }
+
+    private sealed class OrderIssueReasonRow
+    {
+        public long? OrderId { get; set; }
+        public string? Code { get; set; }
+        public int N { get; set; }
+    }
+
+    /// <summary>12-14 晚：含成品未排量行（evidence 物料=订单本体 MaterialId）。</summary>
+    private sealed class OrderIssueFinalRow
+    {
+        public long? OrderId { get; set; }
+        public decimal? Qty { get; set; }
     }
 
     private sealed class OrderStagePairRow

@@ -73,7 +73,8 @@ public class ContinuityMultiSliceTests
         };
 
         var r = PeggingOrchestrator.BucketContinuityShares(
-            new List<LogicalProductionDemand> { Demand("SRC", 84m) }, byPi);
+            new List<LogicalProductionDemand> { Demand("SRC", 84m) }, byPi,
+            piRemainingByPi: new Dictionary<string, decimal>(StringComparer.Ordinal) { ["PI1"] = 84m });
 
         r.Where(d => d.IsContinuation).Should().HaveCount(2,
             "一个工单两片 ⇒ 必须两条连续份额；塌成一条就会让其中一批件挂错工序");
@@ -160,11 +161,11 @@ public class ContinuityMultiSliceTests
         r[0].StartOperationCode.Should().Be("J101");
     }
 
-    // ── ⑥ 片量之和与工单份额不等时，按片比例分摊且合计不放大 ────────────────────
+    // ── ⑥ 片量之和与工单份额不等时：按片顺序取量，不按比例再分摊（合同 §4.2/§6）────────
     [Fact]
-    public void 片量基数与份额不等_按比例分摊且合计等于份额()
+    public void 片量基数与份额不等_按片顺序取量_不再比例分摊()
     {
-        // 上下文给 84，但片量写的是 162/6（比如上游口径变化）⇒ 我方必须按比例收敛到 84，不得输出 168
+        // 上下文给 84，片量写 162/6 ⇒ 不得按 162:6 比例重算，也合计不超过 84
         var ctx = Ctx("WO1", 84m,
             new[] { Slice("BJ_MACH", "J101", 162m), Slice("BJ_MACH", "J102", 6m) });
         var byPi = new Dictionary<string, IReadOnlyList<ExistingExecutionContextDto>>(StringComparer.Ordinal)
@@ -173,11 +174,13 @@ public class ContinuityMultiSliceTests
         };
 
         var r = PeggingOrchestrator.BucketContinuityShares(
-            new List<LogicalProductionDemand> { Demand("SRC", 84m) }, byPi)
+            new List<LogicalProductionDemand> { Demand("SRC", 84m) }, byPi,
+            piRemainingByPi: new Dictionary<string, decimal>(StringComparer.Ordinal) { ["PI1"] = 84m })
             .Where(d => d.IsContinuation).ToList();
 
-        r.Sum(d => d.NetOutputQty).Should().Be(84m, "无论片量基数如何，合计恒等于该工单分到的份额");
-        r.Should().HaveCount(2);
+        r.Sum(d => d.NetOutputQty).Should().Be(84m, "合计恒不超过该工单分到的份额");
+        r.Should().ContainSingle("按片顺序取量时，首片已取满 84，后片无可取量");
+        r[0].StartOperationCode.Should().Be("J101");
     }
 
     // ── ⑦ 工单号提取必须剥离片后缀，否则 TaskNo 绑定拿到非法号 ───────────────────

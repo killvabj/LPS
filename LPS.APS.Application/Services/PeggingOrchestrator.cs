@@ -1628,6 +1628,21 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   避免重复走 G-16 的 `int.TryParse` 告警路径（同一批资源会被告警两遍）。
         var resourceDefinitions = BuildResourceDefinitions(request.SchedulingContext);
 
+        // ── 2026-12-14 合同 §2.3／指导 §4.2：A/B 资源连续性**软偏好** ──────────────────────
+        //   5号位 `LastReportResourceCode` 只是事实偏好；2号位 必须校验当前 Operation Eligibility
+        //   后才可形成 `PreferredResourceCode`。不命中 ⇒ 保持空（1号位 走既有非偏好路径），
+        //   不得把设备码当 Hard Lock，也不得凭设备码有无判断数量/占用身份。
+        var preferredFilled = FillPreferredResourceCodesFromExisting(
+            voucher.LogicalProductionDemands, continuityFacts.PiPositions,
+            operationResourceEligibility, resourceDefinitions,
+            out var preferredNoContext, out var preferredNoResourceCode, out var preferredNoOperationCode,
+            out var preferredNoPathIdentity, out var preferredNotEligible);
+        _logger.LogInformation(
+            "[Pegging][资源偏好] A/B 连续性软偏好回填 {Filled} 片 / 跳过：无工单上下文 {NoCtx}、" +
+            "无设备码 {NoRes}、无APS工序码 {NoOp}、无真实路径身份 {NoPath}、Eligibility 未命中 {NotElig}",
+            preferredFilled, preferredNoContext, preferredNoResourceCode,
+            preferredNoOperationCode, preferredNoPathIdentity, preferredNotEligible);
+
         // ── G-2：工厂 / 生产部门级**生效 WORK 窗口**投影（1号位 2026-10-25 核证回执 §五 点名）──
         //   1号位 推进「无 Routing 的 Stage」时只需要「该 Stage 所属部门当天有多少合法工时」；
         //   `CalendarSlots` 只有资源级、工厂/部门作用域在投影前被抹掉 ⇒ 由我方按 `ProductionWorkCalendarSlot`
@@ -8155,8 +8170,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         if (contextsByPi.Count == 0)
         {
-            _logger.LogWarning("[Pegging][Continuity] 无 IN_PROGRESS 既存执行上下文，不切分（Continuation/Free 未产生）");
-            return (demands, new List<ContinuityOverCommitEvent>());
+            // 2026-12-14 合同 §3.3：无 Existing 只表示**没有 A/B**，不表示没有 C。
+            //   继续往下走：Bucket 原样透传 Demand（即 C），再由下方 Stage 级自由范围后处理绑定 Stage。
+            _logger.LogInformation("[Pegging][Continuity] 无 IN_PROGRESS 既存执行上下文 ⇒ 无 A/B；C 仍按 5号位 Stage 级自由范围形成");
         }
 
         // 诊断：上下文的派生剩余量 + 需求侧命中情况（定位切不出 Continuation 的根因）
@@ -8180,24 +8196,6 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         var overCommits = new List<ContinuityOverCommitEvent>();
         var result = BucketContinuityShares(demands, contextsByPi, overCommits.Add, facts.PiRemainingByPi);
-
-        // ── PI续排起点接入（2026-09-24）：Free 增产从 5号位 NextOperationContext 开始，不复从首工序 ──
-        // 5号位 CalculateNextOperationContexts（r13369）产出各 PI 的 NextOperation/StartOperationCode，
-        // 2号位 此前白拿未消费（Free 恒 startOperationCode=null→从头开始）。
-        // 现改为：Free 若无 MES 工单覆盖，从 5号位 给的 StartOperationCode 起（跳过已完成工序）。
-        var nextOpsByPi = facts.PiPositions
-            .Where(kv => kv.Value.NextOperationContexts is { Count: > 0 })
-            .ToDictionary(
-                kv => kv.Key,
-                kv => kv.Value.NextOperationContexts!
-                    .Where(c => !string.IsNullOrEmpty(c.StartOperationCode))
-                    .Select(c => (StartOperationCode: c.StartOperationCode!, StartStageCode: c.StartStageCode))
-                    .FirstOrDefault(),
-                StringComparer.Ordinal);
-
-        _logger.LogInformation(
-            "[Pegging][Continuity] 5号位 NextOperation 起点可用性: PI Position={PiPos}个, 其中有可用起点={NextOpPi}个",
-            facts.PiPositions.Count, nextOpsByPi.Count);
 
         // ── 名→码 反查（2026-10-10，5号位 §三/§六.3）：把 5号位 出口可能带的 MES 工序名换成 APS OperationCode ──
         // 上一行 BucketContinuityShares 把 5号位 的原始出口值逐字搬进片。1号位 入口按
@@ -8250,39 +8248,45 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 string.Join("/", unresolvedByStage.OrderByDescending(k => k.Value).Select(k => k.Key + "=" + k.Value)),
                 string.Join(",", unresolvedSamples.Distinct()));
 
-        var nextOpResolved = 0;
-        var nextOpUnresolved = 0;
-        foreach (var r in result)
+        // ── C（非连续份额）绑定到大工艺 Stage 级自由范围（2026-12-14 合同 §3.3/§4.3）──
+        //   5号位 的合法自由范围在 Next 中以 Stage 级形态给出（StartStageCode 有值、StartOperationCode=null）。
+        //   这里**不选第一条、不填小工序**：按 PI 的合法 Next Stage 去重——
+        //     · 恰好 1 个 ⇒ 该 C 绑定该 Stage；
+        //     · 0 个 ⇒ 留空（无自由范围，Fail Closed）；
+        //     · ≥2 个 ⇒ 不猜属于哪个 Stage，留空 + 记 Issue（待按真实范围拆分的后续项）。
+        var freeStageBound = 0;
+        var freeStageAmbiguous = 0;
+        foreach (var d in result)
         {
-            // 已带起点的片不动（MES 工单上下文已给出 StartOperationCode）；
-            // 其余 —— Free，以及 §9.4 兜底切出的「MES 位置事实缺失」Continuation —— 退回 5号位 NextOperation 起点，
-            // 跳过 MES 已报工工序、不复从首工序。PI 级上下文无工单 RouteCode ⇒ 反查只按「唯一名→码」。
-            if (r.StartOperationCode != null) continue;
+            if (d.IsContinuation) continue;
+            var pi = d.ProductionInstructionNo;
+            if (string.IsNullOrEmpty(pi)) continue;
+            if (!facts.PiPositions.TryGetValue(pi, out var pos) || pos is null) continue;
 
-            // 2026-11-26：来自多片执行起点（`Slices[]` N>1）的片，键带 `#S{n}`。
-            //   这类片自带起点语义——其起点若为 null 是**故意**的（后继不唯一/无后继，5号位 已标 IssueCode），
-            //   不得用 PI 级 `nextOpsByPi`（只会拿到第一片）回填，否则又把多片塌成一片、把 3 件错挂回首工序。
-            //   留 null 交 1号位 Fail Closed，才是约定口径。
-            if (r.LogicalDemandKey.Contains("#S", StringComparison.Ordinal)) continue;
+            var legalStages = ResolveFreeStageCandidates(pos);
 
-            var pi = r.ProductionInstructionNo;
-            if (pi is null or "") continue;
-            if (!nextOpsByPi.TryGetValue(pi, out var nextOp) || string.IsNullOrEmpty(nextOp.StartOperationCode)) continue;
-
-            var resolvedNextOp = resolver.Resolve(pi, nextOp.StartOperationCode, workOrderRouteCode: null);
-            if (resolvedNextOp != null) { r.StartOperationCode = resolvedNextOp; nextOpResolved++; }
-            else nextOpUnresolved++;
-
-            // Free 沿用原行为（以 NextOperation 的 Stage 为准）；Continuation 的 Stage 来自 MES 工单上下文（位置事实），仅在空时补
-            if (!string.IsNullOrEmpty(nextOp.StartStageCode)
-                && (!r.IsContinuation || string.IsNullOrEmpty(r.StartStageCode)))
-                r.StartStageCode = nextOp.StartStageCode;
+            if (legalStages.Count == 1)
+            {
+                d.StartStageCode = legalStages[0];
+                d.StartOperationCode = null;   // C 只到 Stage 级
+                freeStageBound++;
+            }
+            else if (legalStages.Count == 0)
+            {
+                d.StartStageCode = string.Empty;
+                d.StartOperationCode = null;
+            }
+            else
+            {
+                d.StartStageCode = string.Empty;
+                d.StartOperationCode = null;
+                freeStageAmbiguous++;
+            }
         }
-
-        if (nextOpResolved + nextOpUnresolved > 0)
+        if (freeStageBound > 0 || freeStageAmbiguous > 0)
             _logger.LogInformation(
-                "[Pegging][Continuity] NextOperation 起点回填名→码 反查：命中 {Ok} 片 / **不中留 null {Bad} 片**（§9.4 兜底 Continuation + Free）",
-                nextOpResolved, nextOpUnresolved);
+                "[Pegging][Continuity] C 绑定 Stage 级自由范围：已绑定 {Bound} 片；多 Stage 歧义留空 {Amb} 片（不选第一条）",
+                freeStageBound, freeStageAmbiguous);
 
         foreach (var evt in overCommits)
             _logger.LogWarning("[Pegging][Continuity]{Kind} {Msg}", evt.Kind, evt.Message);
@@ -8325,8 +8329,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     ///   无 PI / 无 IN_PROGRESS 工单 → 原样透传（自由需求，不切）；
     ///   Q≤0 且仍有开工中剩余 → 不产 Demand/Task + 登记 Demand Mismatch（§9.2）；
     ///   每工单 → Continuation = min(DerivedRemainingQty, 剩余额度)，**ΣE 封顶 = min(Q, PI权威剩余)**；
-    ///   MES 位置量缺失（DerivedRemainingQty 全 ≤0）但 PI 有权威剩余 → §9.4 保守兜底：总量取 PI 剩余、
-    ///     位置退回 5号位 上下文，量在工单间均分（与 5号位 AllocateStageRemaining 的 totalPlannedQty=0 兜底同惯例）；
+    ///   MES 位置量缺失（DerivedRemainingQty 全 ≤0）→ **不再按工单数均分兜底**（2026-12-14 合同 §6 明令禁止）：
+    ///     该工单不形成 Continuation（无合法 Slices 即无 E），差额按 Free/未满足保留并登记；
     ///   Free = max(Q − ΣE, 0)，**再受 PI 权威剩余的累计额度约束**（F-06 / R-21：同 PI 的各工单连续份额与
     ///     各处新增自由批合计不得越过 PI 剩余；截下的部分登记 PI_FREE_OVER_COMMIT，不静默丢）；
     ///   E&gt;Q 不砍单、登记 Execution Over-Commit（§9.1）。
@@ -8353,6 +8357,12 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // 都完整复制同一份 E（PM C-Q4：不按 Q 比例猜分、不平均切、不放大需求）。
         // 键 = PI 号 | MESWorkOrderNo；值 = 本 Run 已消费掉的份额。
         var consumedByWo = new Dictionary<string, decimal>(StringComparer.Ordinal);
+
+        // 0号位《逐Slice独立核证最小整改执行函 v1.2》§1：**逐片余额账**（本 Run 内）。
+        //   consumedByWo 只记 WO 总量，无法防止「同 WO 多需求承接时后需求重复回前工序」
+        //   （NC60/精修40、Q30+70 旧算 90/10，正确 60/40）。本账按 (PI, WO, 原片0基下标) 记各原片已消费量，
+        //   SplitWorkOrderShareAcrossSlices 据此按「各片剩余」取量；原片下标稳定 ⇒ 部分承接身份不裂。
+        var consumedBySlice = new Dictionary<(string Pi, string Wo, int Slice), decimal>();
 
         // F-06 / PM T2-06.6（R-21）：**PI 权威剩余的累计账本**（本 Run 内）。
         // E 侧已有 consumedByWo 去重，**Free 侧此前是空的** ⇒ 同 PI 多需求时 Σ(Continuation+Free) 可越过 PI 剩余。
@@ -8399,27 +8409,17 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             //   甚至被截成 0（该 Continuation 片整片消失）都会变，LPD 条数随之浮动。
             //   上游 `MESWorkOrderSnapshot` 查询原用 HASH JOIN 且无 ORDER BY（已在 SQL 侧补），
             //   此处再按 `MESWorkOrderNo` 兜一层，避免任何上游顺序变化把结论带偏。
+            // 2026-12-14 合同 §3.2/§6：E 只取 Existing 的**合法 Slices**（`IssueCode` 非空的受控片不得形成正常 A/B）。
+            //   有 Slices ⇒ 逐片求和（不用 DerivedRemainingQty 覆盖）；无 Slices ⇒ 才退工单级兼容投影。
+            //   均分兜底已删除（合同 §6 明令禁止）。
             var active = contexts
-                .Where(c => c.DerivedRemainingQty > 0m)
-                .OrderBy(c => c.MESWorkOrderNo, StringComparer.Ordinal)
+                .Select(c => (Ctx: c, Qty: UsableExecutionQty(c)))
+                .Where(x => x.Qty > 0m)
+                .OrderBy(x => x.Ctx.MESWorkOrderNo, StringComparer.Ordinal)
                 .ToList();
             var shareQty = new List<(ExistingExecutionContextDto Ctx, decimal Qty)>(active.Count);
-            if (active.Count > 0)
-            {
-                foreach (var c in active) shareQty.Add((c, c.DerivedRemainingQty));
-            }
-            else if (pRoot.HasValue)
-            {
-                // ── MES 位置事实缺失的保守兜底（§2.2 / §9.4）────────────────────────────────
-                // 5号位 的 Stage 位置事实取自 StageProgressSnapshot，实测该快照**未覆盖 5,706/35,278 个
-                // 在制 PI**（PV2 样本 284/284 全落在缺口里）⇒ stageFact.RemainingQty=0 ⇒ DerivedRemainingQty
-                // 恒 0 ⇒ 连续份额切不出。按用户口径，总量仍以 ERP PI 剩余为准，位置退回 5号位 上下文
-                // （起点由调用方按 NextOperationContext 回填）；无位置量时按工单**均分**——与 5号位
-                // AllocateStageRemaining 的 totalPlannedQty=0 兜底同惯例。
-                var perWo = Math.Round(cap / contexts.Count, 4);
-                if (perWo > 0m)
-                    foreach (var c in contexts) shareQty.Add((c, perWo));
-            }
+            foreach (var (c, usable) in active)
+                shareQty.Add((c, usable));
 
             // ── F-04 / PM T2-06.2：同一 MES 工单份额在本 Run 内**只消费一次** ────────────────
             // 多个 Demand 合法共用同一真实 PI 时，MES 工单只有**一份物理可承接量**；先到先得，
@@ -8516,16 +8516,27 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 //   要么留 null 被 1号位 Fail Closed 整单不排。两种都不对。
                 // 现在按片产出：每片带自己的起点/Stage/量；同一工单的所有片共享同一 ContinuationKey
                 // （`ExistingExecutionSliceDto` 类注释：同一 MESWorkOrderNo 的 Slices 共享 ContinuationKey）。
-                // 量按 `SliceQty` 比例分摊、舍入余量给末片 ⇒ 各片之和恒等于该工单分到的 `ci`，不放大不丢失。
-                var pieces = SplitWorkOrderShareAcrossSlices(ctx, ci);
+                // 0号位 v1.2 §1：按**各原片剩余**取量（逐片余额），不按比例重分摊、不从首片完整重切。
+                var woSliceConsumed = new Dictionary<int, decimal>();
+                foreach (var kv in consumedBySlice)
+                    if (kv.Key.Pi == pi && kv.Key.Wo == ctx.MESWorkOrderNo)
+                        woSliceConsumed[kv.Key.Slice] = kv.Value;
+                var pieces = SplitWorkOrderShareAcrossSlices(ctx, ci, woSliceConsumed);
+                var isMultiSliceWo = ctx.Slices is { Count: > 1 };
                 for (var pi2 = 0; pi2 < pieces.Count; pi2++)
                 {
                     var piece = pieces[pi2];
-                    // 单片沿用原键（`.../WO:{工单号}`，与 ExtractMesWorkOrderNo / ContinuationKeyOf 逐字兼容）；
-                    // 多片加 `#S{n}` 后缀区分，避免同一键产多条需求（下游按 LogicalDemandKey 做身份）。
-                    var key = pieces.Count == 1
-                        ? demand.LogicalDemandKey + "/WO:" + ctx.MESWorkOrderNo
-                        : demand.LogicalDemandKey + "/WO:" + ctx.MESWorkOrderNo + "#S" + (pi2 + 1);
+                    // 单片工单沿用原键（`.../WO:{工单号}`，与 ExtractMesWorkOrderNo / ContinuationKeyOf 逐字兼容）；
+                    // 多片工单用**原片稳定序号** `#S{原片下标+1}`（不是本次 pieces 内序号）⇒ 同一原片被多个需求
+                    //   部分承接时键身份一致、原片回填（起点/资源偏好）按 #S 索引不错位（v1.2 §1）。
+                    var key = isMultiSliceWo
+                        ? demand.LogicalDemandKey + "/WO:" + ctx.MESWorkOrderNo + "#S" + (piece.SliceIndex + 1)
+                        : demand.LogicalDemandKey + "/WO:" + ctx.MESWorkOrderNo;
+
+                    // 逐片余额账：登记本需求对该原片的消费（后续同 PI/WO 需求只能拿该片剩余）。
+                    var sliceKey = (pi, ctx.MESWorkOrderNo, piece.SliceIndex);
+                    consumedBySlice.TryGetValue(sliceKey, out var prevSlice);
+                    consumedBySlice[sliceKey] = prevSlice + piece.Qty;
 
                     result.Add(CloneDemandSlice(demand, key, piece.Qty, Math.Round(piece.Qty * processRatio, 4),
                         isContinuation: true, piece.StartStageCode, piece.StartOperation,
@@ -8545,10 +8556,15 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
             if (freeQty > 0m)
             {
-                // Free 是新生产量：起点从路由首工序起（StartOperation=null，StartStage 由 FillStartStageCodes 回填）
+                // 2026-12-14 合同 §3.3：C 是**大工艺 Stage 级自由份额**（StartOperationCode=null）。
+                //   此处先按源需求起点占位；随后 `ApplyContinuityBucketing` 的「C 绑定 Stage 级自由范围」
+                //   后处理按 5号位 合法 Next Stage 重绑：恰 1 个 Stage ⇒ 绑定该 Stage；0 个 ⇒ 留空；
+                //   ≥2 个 ⇒ 不猜、留空并计数（合同 §4.3「不能唯一确定 ⇒ 只限制受影响范围」）。
                 result.Add(CloneDemandSlice(demand, demand.LogicalDemandKey + "/FREE", freeQty,
                     Math.Round(freeQty * processRatio, 4),
-                    isContinuation: false, demand.StartStageCode, startOperationCode: null));
+                    isContinuation: false, demand.StartStageCode, startOperationCode: null,
+                    // 合同 §3.3：C 不指定 RouteCode/PathId（由 1号位 从该 Stage 合法候选里选）。
+                    inheritPathIdentity: false));
             }
             else if (freeQty < 0m && !pRoot.HasValue)
             {
@@ -8583,53 +8599,79 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     }
 
     /// <summary>
+    /// **Existing 的可用执行量**（2026-12-14 合同 §3.2）：有 `Slices` 时只汇总 `IssueCode` 为空且量>0 的片；
+    /// 受控片（AMBIGUOUS/NO_SUCCESSOR/STAGE_ONLY/UNLOCATED_STAGE 等）**不得形成正常 A/B**。
+    /// 无 `Slices` 时才退工单级兼容投影 `DerivedRemainingQty`（有片时不得用它覆盖逐片）。
+    /// </summary>
+    internal static decimal UsableExecutionQty(ExistingExecutionContextDto ctx)
+    {
+        if (ctx.Slices is { Count: > 0 } slices)
+            return slices
+                .Where(s => s is not null
+                            && string.IsNullOrEmpty(s.IssueCode)
+                            && s.SliceQty > 0.0001m)
+                .Sum(s => s.SliceQty);
+
+        return ctx.DerivedRemainingQty > 0.0001m ? ctx.DerivedRemainingQty : 0m;
+    }
+
+    /// <summary>
     /// 把一个 MES 工单在本需求上分到的份额 <paramref name="qty"/>，按该工单的 `Slices[]` 拆成若干片。
     ///
-    /// 规则（2026-11-26，配合 5号位 r14476）：
-    /// - `Slices` 为空或仅 1 片 ⇒ **退回工单级兼容投影**（逐字旧行为，零回归）；
-    /// - 多片 ⇒ 每片起点/Stage 取自该片，数量按 `SliceQty` 比例分摊，**舍入余量给末片**，
-    ///   保证各片之和恒等于 <paramref name="qty"/>（不放大、不丢失）。
+    /// 规则（2026-12-14 合同 §4.2/§6 ＋ 0号位《逐Slice独立核证最小整改执行函 v1.2》§1）：
+    /// - `Slices` 为空或仅 1 片 ⇒ **退回工单级兼容投影**（逐字旧行为，零回归；`SliceIndex=0`，调用方用裸键）；
+    /// - 多片 ⇒ 每片起点/Stage 取自该片；只在**合法片**（`IssueCode` 空）上按片顺序取量，
+    ///   **每片最多取自己的「剩余」＝`SliceQty − 该片已被先前需求消费的量`**（逐片余额，不是每次从首片完整重切）；
+    ///   分到的量用完即止（Q 封顶时截到片边界，不按原计划比例再分摊）。
+    /// - 返回片带**原片稳定序号** `SliceIndex`（0 基，对 `ctx.Slices` 全量下标，含受控片占位），
+    ///   供调用方生成稳定 `#S{SliceIndex+1}` 键 ⇒ 同一原片被多个需求部分承接时身份不裂、回填不错位。
     ///
     /// 起点取值口径与旧写法一致：优先真码；无码时退回**工序名**，交下游 resolver 反查（不中置 null，Fail Closed）。
     /// </summary>
-    private static List<(decimal Qty, string? StartOperation, string? StartStageCode)> SplitWorkOrderShareAcrossSlices(
-        ExistingExecutionContextDto ctx, decimal qty)
+    /// <param name="consumedBySliceIndex">本 WO 各原片（0 基下标）已被先前需求消费的量；null ⇒ 视为全 0（单需求/首需求）。</param>
+    private static List<(decimal Qty, string? StartOperation, string? StartStageCode, int SliceIndex)> SplitWorkOrderShareAcrossSlices(
+        ExistingExecutionContextDto ctx, decimal qty, IReadOnlyDictionary<int, decimal>? consumedBySliceIndex = null)
     {
-        var single = new List<(decimal, string?, string?)>(1)
+        var single = new List<(decimal, string?, string?, int)>(1)
         {
             (qty,
              !string.IsNullOrEmpty(ctx.StartOperationCode)
                  ? ctx.StartOperationCode
                  : (string.IsNullOrEmpty(ctx.StartOperationName) ? null : ctx.StartOperationName),
-             ctx.StartStageCode)
+             ctx.StartStageCode,
+             0)
         };
 
         if (ctx.Slices is not { Count: > 1 })
             return single;
 
-        var basis = ctx.Slices.Sum(s => s.SliceQty);
-        if (basis <= 0m)
-            return single;   // 片量基数为 0 ⇒ 无法分摊，退回工单级（不猜）
-
-        var pieces = new List<(decimal Qty, string? StartOperation, string? StartStageCode)>(ctx.Slices.Count);
-        var allocated = 0m;
+        // 2026-12-14 合同 §4.2/§6：**不得把 5号位 已算好的 WO 片数量再按原计划比例分摊**。
+        // 0号位 v1.2 §1：**逐片余额**——每片只能取「自身 SliceQty − 已消费」，否则同 WO 被多需求承接时
+        //   会把后需求重复回前工序（NC60/精修40、Q30+70 旧算 90/10，正确 60/40）。
+        //   受控片（IssueCode 非空）不参与正常 A/B，但其下标仍占位（原片序号稳定）。
+        var pieces = new List<(decimal Qty, string? StartOperation, string? StartStageCode, int SliceIndex)>(ctx.Slices.Count);
+        var remaining = qty;
         for (var i = 0; i < ctx.Slices.Count; i++)
         {
+            if (remaining <= 0m) break;
             var s = ctx.Slices[i];
-            var q = i == ctx.Slices.Count - 1
-                ? qty - allocated                       // 末片吃掉舍入余量
-                : Math.Round(qty * (s.SliceQty / basis), 4);
-            if (q < 0m) q = 0m;                          // 仅在极端舍入下发生，不反向
-            allocated += q;
+            if (s is null || !string.IsNullOrEmpty(s.IssueCode) || s.SliceQty <= 0m) continue;
 
+            var consumed = consumedBySliceIndex is not null && consumedBySliceIndex.TryGetValue(i, out var c) ? c : 0m;
+            var avail = s.SliceQty - consumed;
+            if (avail <= 0m) continue;
+
+            var q = Math.Min(avail, remaining);
+            remaining -= q;
             pieces.Add((q,
                 !string.IsNullOrEmpty(s.StartOperationCode)
                     ? s.StartOperationCode
                     : (string.IsNullOrEmpty(s.StartOperationName) ? null : s.StartOperationName),
-                string.IsNullOrEmpty(s.StartStageCode) ? ctx.StartStageCode : s.StartStageCode));
+                string.IsNullOrEmpty(s.StartStageCode) ? ctx.StartStageCode : s.StartStageCode,
+                i));
         }
 
-        return pieces;
+        return pieces.Count > 0 ? pieces : single;
     }
 
     /// <summary>
@@ -8697,7 +8739,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         string? startOperationCode,
         string? continuationKey = null,
         string? routeCode = null,
-        int? pathId = null) => new()
+        int? pathId = null,
+        // 2026-12-14 合同 §3.3：C（自由份额）**不指定 RouteCode/PathId**，不得继承源需求
+        //   可能携带的路径身份（那会变成“2号位 预选一条 Routing”）。A/B 恒 true（固定真实路径）。
+        bool inheritPathIdentity = true) => new()
     {
         LogicalDemandKey       = logicalDemandKey,
         PlanVersionId          = s.PlanVersionId,
@@ -8744,8 +8789,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         // （`ExistingExecutionContextDto.RouteCode` / `.PathId`，按工单唯一交付）。
         // 缺值保持 null —— 不填 `DEFAULT / 1`、不按「物料唯一 Path」猜（0号位 2026-10-07 §三、
         // 2026-10-22 §五(一)），由 1号位 硬闸 Fail Closed。
-        RouteCode              = string.IsNullOrEmpty(routeCode) ? s.RouteCode : routeCode,
-        PathId                 = pathId ?? s.PathId,
+        RouteCode              = inheritPathIdentity
+                                     ? (string.IsNullOrEmpty(routeCode) ? s.RouteCode : routeCode)
+                                     : null,
+        PathId                 = inheritPathIdentity ? (pathId ?? s.PathId) : null,
         NoSplitMerge           = isContinuation,
         PreferredResourceCode  = s.PreferredResourceCode,
         // DemandGoal（2026-10-12 载体落地）：需求级业务目标，切片**原样继承**（同一切片血缘不变）。
@@ -9252,27 +9299,58 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// <summary>
     /// **单键基线求解**（2026-12-11 0号位 v1.6 §0.1–0.3 后收敛）：(PI × 物料 × Stage) 的 G/O/F 纯函数。
     ///
-    /// <para><b>G 只来自 Plan B 的工序起点</b>：`SumTrustedNextOperationQty` 汇总该 Stage 的可信起点
-    /// （`s_i`），并排除 `STAGE_CUMULATIVE_UNPROVEN`（旧累计段，仅诊断）、`UNLOCATED_CONSERVATIVE`、
-    /// `NEXT_OPERATION_NO_SUCCESSOR`（末节点 e_k＝已做完本段工序）与 `IsUnlocated`。</para>
+    /// <para><b>G 的合法来源（2026-12-14 合同 §4.2）</b>＝四类互斥并集：
+    /// <c>G_OP</c>（Next 中合法、未受控、仍需小工序加工）、<c>G_Stage</c>（Next 中 Stage 级自由份额，
+    /// StartStageCode 有效、StartOperationCode=null、IssueCode=null、IsUnlocated=false）、
+    /// <c>G_XC</c>（Positions 中的可信 XC 仍需本 Stage 加工）、<c>G_other</c>（已证合法目标 Stage/纯 LT）。</para>
+    ///
+    /// <para>当前实现：G＝可信 Next（IssueCode 为空、非 UNLOCATED、同 Stage）＋ <c>trustedXcQty</c>；
+    /// <c>G_other</c>（已证合法目标 Stage/纯 LT）尚未单列（其事实由 Next/Position 分别承载）。
+    /// 排除项：受控 Issue（AMBIGUOUS/NO_SUCCESSOR/UNPROVEN/UNLOCATED_CONSERVATIVE/RESOLVED_PATHID_NO_MATCH 等）不进正常 G。</para>
     ///
     /// <para><b>不再使用任何 Stage 级累计完成量</b>（Position 切片／StageProgress 差分／动态最深 OP）——
     /// 0号位 v1.6 §0.1 已令其退出正式计算；本函数不读 `PositionSlice`。</para>
     ///
-    /// <para><b>O</b>＝同 PI×物料×Stage 的既有执行剩余（逐片优先、缺片退工单级兼容投影），**不做 clamp**；
-    /// O&gt;G 或 O&lt;0 ⇒ 阻断该键（`ResolveCommittedOrBlock`）。</para>
+    /// <para><b>O</b>＝**G 内部**的真实 Existing 占用交集（合同 §4.3）：不能用“同 Stage 全部 Existing 相加”，
+    /// 不能包含 NO_SUCCESSOR/AMBIGUOUS/UNLOCATED/受控片，不能重复扣已净化量；只能证明部分重叠时只扣已证明部分。</para>
+    ///
+    /// <para>当前实现：按 Stage ＋ 工序名（G 为 Stage 级时按整段、G_XC 存在时按整段）匹配合法 Existing 片；
+    /// 受控片与匹配不上的片**不计入 O**并保留 <c>unattributed</c> 说明（不猜 0、不强扣）。O&gt;G 或负值阻断该键（不 clamp）。</para>
     /// </summary>
     internal static (decimal G, decimal O, bool Blocked, string? BlockReason) ResolveStageBaseline(
         IReadOnlyList<NextOperationContextDto>? nextOps,
         IReadOnlyList<ExistingExecutionContextDto>? existing,
         string? materialCode,
         int materialId,
-        string stage)
+        string stage,
+        decimal trustedXcQty = 0m)
     {
-        // G＝该 Stage 尚需加工起点量（s_i 之和）；无可信起点 ⇒ 0（不产基线行，Fail Closed）
-        var g = SumTrustedNextOperationQty(nextOps, materialId, stage);
+        // ── G（2026-12-14 合同 §4.2）：G_OP ∪ G_Stage ∪ G_XC（G_other 暂未接入）──
+        //   只取 IssueCode 为空、非 UNLOCATED、同 Stage 的 Next；再并入可信 XC（XC 不产 Next）。
+        //   已受控的 AMBIGUOUS/NO_SUCCESSOR/UNPROVEN/UNLOCATED_PATHID 等一律不进正常 G。
+        var gContexts = (nextOps ?? Array.Empty<NextOperationContextDto>())
+            .Where(c => c is not null
+                        && c.MaterialId == materialId
+                        && string.Equals(c.StartStageCode, stage, StringComparison.Ordinal)
+                        && !c.IsUnlocated
+                        && string.IsNullOrEmpty(c.IssueCode)
+                        && c.SliceQty > 0.0001m)
+            .ToList();
 
+        var g = gContexts.Sum(c => c.SliceQty) + Math.Max(trustedXcQty, 0m);
+
+        // G 的范围：Stage 级（StartOperationCode=null）＝整段；否则按具体工序名匹配。
+        // XC 没有工序码：其范围内任何合法 Existing 都按 Stage 级匹配（合同 §5 纯 XC 例 100/30/70）。
+        var stageLevel = trustedXcQty > 0.0001m
+            || gContexts.Any(c => string.IsNullOrEmpty(c.StartOperationCode));
+        var opNames = gContexts
+            .Where(c => !string.IsNullOrEmpty(c.StartOperationCode))
+            .Select(c => c.StartOperationCode!.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // ── O（合同 §4.3）：只取 G 内部真实 Existing 占用；不能证明归属的部分不猜 0、也不全扣 ──
         var o = 0m;
+        var unattributed = 0m;
         if (!string.IsNullOrWhiteSpace(materialCode) && existing is not null)
         {
             foreach (var execution in existing)
@@ -9282,19 +9360,55 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
                 if (execution.Slices is { Count: > 0 } slices)
                 {
-                    o += slices
-                        .Where(sl => string.Equals(sl.StartStageCode, stage, StringComparison.Ordinal))
-                        .Sum(sl => sl.SliceQty);
+                    foreach (var sl in slices)
+                    {
+                        if (sl is null
+                            || !string.IsNullOrEmpty(sl.IssueCode)      // 受控片不进正常 O
+                            || sl.SliceQty <= 0.0001m
+                            || !string.Equals(sl.StartStageCode, stage, StringComparison.Ordinal))
+                            continue;
+
+                        var slOp = (sl.StartOperationName ?? string.Empty).Trim();
+                        if (stageLevel)
+                        {
+                            o += sl.SliceQty;                           // Stage 级 G/XC：整段内都算 G 范围
+                        }
+                        else if (slOp.Length > 0)
+                        {
+                            // 有工序名：命中 G 的起点工序 ⇒ 在 G 内；不命中的工序片不属于本 G 范围（排除，不记未知）
+                            if (opNames.Contains(slOp)) o += sl.SliceQty;
+                        }
+                        else
+                        {
+                            unattributed += sl.SliceQty;                // 连工序名都没有，无法证明归属
+                        }
+                    }
                 }
-                else if (string.Equals(execution.StartStageCode, stage, StringComparison.Ordinal))
+                else if (string.Equals(execution.StartStageCode, stage, StringComparison.Ordinal)
+                         && execution.DerivedRemainingQty > 0.0001m)
                 {
-                    o += execution.DerivedRemainingQty;   // 兼容投影：无切片时退工单级
+                    // 无 Slices 的兼容投影：用上下文自带的工序名/码与 G 范围匹配，匹配不上才视为未证。
+                    var ctxOp = !string.IsNullOrWhiteSpace(execution.StartOperationName)
+                        ? execution.StartOperationName!.Trim()
+                        : (execution.StartOperationCode ?? string.Empty).Trim();
+                    if (stageLevel || (ctxOp.Length > 0 && opNames.Contains(ctxOp)))
+                        o += execution.DerivedRemainingQty;
+                    else
+                        unattributed += execution.DerivedRemainingQty;
                 }
             }
         }
 
-        var (blocked, safeO, reason) = ResolveCommittedOrBlock(o, g);
-        return (g, blocked ? 0m : safeO, blocked, reason);
+        // 记录无法归属的 Existing（不扣、不猜 0；按合同保留 Issue 由调用方日志披露）
+        // 合同 §4.3/§7：无法证明归属的 Existing 份额 ⇒ **只限制受影响范围**（阻断该键），不猜 0、不强扣。
+        if (unattributed > 0.0001m)
+            return (g, 0m, true, $"O 归属未证 {unattributed}（无工序名可匹配，阻断受影响范围）");
+
+        var (blocked, safeO, blockReason) = ResolveCommittedOrBlock(o, g);
+        if (blocked)
+            return (g, 0m, true, blockReason);
+
+        return (g, safeO, false, null);
     }
 
     /// <summary>
@@ -11355,12 +11469,16 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                 // 「该 Stage 有可信完成事实」= 既有 `StageProgress` 中同一 Stage 的累计良品 > 0。
                 //   这是计算器差分来源（CalculateStagePositions）的前提；没有它就不能推下一段。
                 //   残差片（FIRST_STAGE_RESIDUAL）先于本判据返回本段，不受影响。
-                // 2026-12-11 0号位 v1.6 §0.1：**不再用 Stage 级累计完成量判下一段**。
-                //   位置片是 Stage 累计差分的产物（旧数据/诊断）；**份额级关联键尚未建立**（5 明的开放项），
-                //   无法把某条 Context 稳定对应到某条片 ⇒ 非 XC/在途的片一律 NULL（未知），不写“本段”冒充。
-                //   需求起点另有 `FillPiStartStageCodesFromPositions` 走 Context（Plan B 起点），不依赖本列。
-                //   ⚠ 该常量**有意为 false**：关联键到位后，改为按该片对应的 Context 判定，并删掉本注释。
-                const bool hasTrustedStartAtStage = false;
+                // 2026-12-14 合同 §4.5/§6：**按 Stage 级真实 Next 事实映射**，不用 Stage 累计量、不用第一片猜。
+                //   份额级关联键尚未建立 ⇒ 只能到 Stage 粒度：该 PI 在同 Stage 存在**合法 Next**
+                //   （IssueCode 空、非 UNLOCATED）⇒ 认为本 Stage 仍有工作 ⇒ `NextStageCode=本段`；
+                //   没有 ⇒ NULL（未知）。不跨 Stage 覆盖（只比对本片自己的 Stage）。
+                var hasTrustedStartAtStage = (result.NextOperationContexts ?? Array.Empty<NextOperationContextDto>())
+                    .Any(c => c is not null
+                              && c.MaterialId == input.MaterialId
+                              && string.Equals(c.StartStageCode, slice.StageCode, StringComparison.Ordinal)
+                              && !c.IsUnlocated
+                              && string.IsNullOrEmpty(c.IssueCode));
 
                 rows.Add(new ProductionInstructionPositionSnapshot
                 {
@@ -11395,8 +11513,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// <para>Stage 级累计完成量已退出正式计算 ⇒ **不再从该量推“本段已完成”、也不再用 StagePath 推下一段**。
     /// 只剩两态：</para>
     /// <list type="bullet">
-    /// <item><c>FIRST_STAGE_PENDING / STAGE_WAITING</c>：该 Stage **有可信工序起点**（Plan B 的 s_i，
-    ///       非 UNPROVEN／UNLOCATED／NO_SUCCESSOR 且带具体工序码）⇒ 下一执行＝**本段**；否则 <c>NULL</c>（未知）。</item>
+    /// <item><c>FIRST_STAGE_PENDING / STAGE_WAITING</c>：该 Stage **有合法 Next**（`IssueCode` 空、非 `UNLOCATED`；
+    ///       OP 级与 Stage 级同认，不要求具体工序码）⇒ 下一执行＝**本段**；否则 <c>NULL</c>（未知）。</item>
     /// <item><c>XC</c>：线边仓在本段、等本段处理 ⇒ 下一执行＝本段（真实物流事实，非累计量）。</item>
     /// <item><c>INTERPLANT_TRANSIT</c>：取 CrossFactoryEdges 唯一 ToStageCode；无边/多边 ⇒ null。</item>
     /// <item>其它 ⇒ null。</item>
@@ -15515,9 +15633,10 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             //   ⇒ 与起点腿同一口径排除。排除后若再无其它起点，本 PI 起点留空（交 Fail Closed/链首规则）。
             var starts = (kv.Value.NextOperationContexts ?? Array.Empty<NextOperationContextDto>())
                 .Where(c => !string.IsNullOrWhiteSpace(c.StartStageCode)
-                           // 2026-12-11 0号位 v1.6：累计段（旧数据/诊断）与末节点（已做完）都不是“需求起点”
-                           && !string.Equals(c.IssueCode, "STAGE_CUMULATIVE_UNPROVEN", StringComparison.OrdinalIgnoreCase)
-                           && !string.Equals(c.IssueCode, "NEXT_OPERATION_NO_SUCCESSOR", StringComparison.OrdinalIgnoreCase))
+                           && !c.IsUnlocated
+                           // 2026-12-14 合同 §2.2：受控/未知份额（累计段、末节点、歧义、保守 UNLOCATED）
+                           //   都不是“合法起点/C”；不得拿来填 Demand 起点。
+                           && string.IsNullOrEmpty(c.IssueCode))
                 .Select(c => c.StartStageCode!.Trim())
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -15586,6 +15705,149 @@ public class PeggingOrchestrator : IPeggingOrchestrator
             if (startStageByPi.TryGetValue(pi, out var stage) && !string.IsNullOrEmpty(stage))
                 d.StartStageCode = stage;
         }
+    }
+
+    /// <summary>
+    /// **C 的合法 Stage 级自由范围**（2026-12-14 合同 §2.2.1／§3.3／§4.2）。
+    ///
+    /// <para>只认 5号位 明确的 Stage 级自由份额：`StartStageCode` 有值、`StartOperationCode` 为空、
+    /// `IssueCode` 为空、非 `UNLOCATED`。带小工序的 Next 表示「该工序还有活」，不是「本 Stage 从头做」，
+    /// **不得据此形成 C**；**任何非空 `IssueCode`**（累计段/末节点/歧义/保守 UNLOCATED，以及
+    /// `HIST_RESIDUAL_UNPROVEN` 等未列举值）一律排除——资格判据是「IssueCode 为空」，不是排除某几个列举码。</para>
+    /// <para>返回去重后的 Stage 码列表；0 个 ⇒ C 无自由范围（留空），≥2 个 ⇒ 不猜（留空并计数）。</para>
+    /// </summary>
+    internal static List<string> ResolveFreeStageCandidates(ProductionInstructionPositionResult? pos)
+        => (pos?.NextOperationContexts ?? Array.Empty<NextOperationContextDto>())
+            .Where(c => c is not null
+                        && !c.IsUnlocated
+                        && !string.IsNullOrWhiteSpace(c.StartStageCode)
+                        && string.IsNullOrWhiteSpace(c.StartOperationCode)
+                        // 2026-12-14 合同 §2.2.1／§4.2（0号位 r15038 审核 §3.1 纠正）：C 的自由份额
+                        //   资格＝**IssueCode 为空**，不是“排除某几个列举码”。任何非空 Issue（含
+                        //   HIST_RESIDUAL_UNPROVEN 等未列举值）都属受控/未知，不得形成 C。
+                        //   与 G（ResolveStageBaseline）、起点（FillPiStart）、快照（Map）同一口径。
+                        && string.IsNullOrEmpty(c.IssueCode)
+                        // 正数量：零量自由份额不是真实自由范围（与 G 的 SliceQty>0.0001 同口径）。
+                        && c.SliceQty > 0.0001m)
+            .Select(c => c.StartStageCode!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// **A/B 资源连续性软偏好回填**（2026-12-14 5→2 消费合同 §2.3／指导 §4.2）：
+    /// 5号位 的 `LastReportResourceCode` 只是**事实偏好**；2号位 必须校验当前 Operation Eligibility 后
+    /// 才可形成 `LogicalProductionDemand.PreferredResourceCode`。
+    ///
+    /// <para>口径：</para>
+    /// <list type="bullet">
+    /// <item>只处理连续份额（A/B）且 `PreferredResourceCode` 尚空的需求；C 无工单事实，不参与。</item>
+    /// <item>资源码取**本片自己的**：`Slices[k-1].LastReportResourceCode`（k 来自键 `#S{n}`），
+    ///   单片/无后缀取工单级；工单级为空不猜。</item>
+    /// <item>工序码取该片的 `StartOperationCode`（APS 真码）；缺失则回落工单级；再缺则**不回填**（Fail Closed）。</item>
+    /// <item>校验键 = (MaterialId, RouteCode, PathId, OperationCode, ResourceId) 命中
+    ///   `OperationResourceEligibility`（`IsActive=1`）才回填；不命中保持空（1号位 走既有非偏好路径）。</item>
+    /// </list>
+    /// <para>返回回填条数；各不命中原因由调用方按计数落日志（不静默）。</para>
+    /// </summary>
+    internal static int FillPreferredResourceCodesFromExisting(
+        IReadOnlyList<LogicalProductionDemand> demands,
+        IReadOnlyDictionary<string, ProductionInstructionPositionResult> piPositions,
+        IReadOnlyList<OperationResourceEligibility> eligibility,
+        IReadOnlyList<ResourceDefinition> resources,
+        out int noContext,
+        out int noResourceCode,
+        out int noOperationCode,
+        out int noPathIdentity,
+        out int notEligible)
+    {
+        noContext = noResourceCode = noOperationCode = noPathIdentity = notEligible = 0;
+        if (demands.Count == 0 || eligibility.Count == 0 || resources.Count == 0)
+            return 0;
+
+        var resourceIdByCode = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var r in resources)
+        {
+            if (r is null || string.IsNullOrWhiteSpace(r.ResourceCode)) continue;
+            resourceIdByCode[r.ResourceCode.Trim()] = r.ResourceId;
+        }
+        if (resourceIdByCode.Count == 0) return 0;
+
+        var eligible = new HashSet<(int MaterialId, string RouteCode, int PathId, string OperationCode, int ResourceId)>();
+        foreach (var e in eligibility)
+        {
+            if (e is null || !e.IsActive) continue;
+            eligible.Add((e.MaterialId, e.RouteCode ?? string.Empty, e.PathId,
+                          e.OperationCode ?? string.Empty, e.ResourceId));
+        }
+
+        var ctxByPiWo = new Dictionary<(string Pi, string Wo), ExistingExecutionContextDto>();
+        foreach (var kv in piPositions)
+        {
+            foreach (var ctx in kv.Value.ExistingExecutionContexts ?? Array.Empty<ExistingExecutionContextDto>())
+            {
+                var wo = (ctx.MESWorkOrderNo ?? string.Empty).Trim();
+                if (wo.Length > 0) ctxByPiWo[(kv.Key, wo)] = ctx;
+            }
+        }
+        if (ctxByPiWo.Count == 0) return 0;
+
+        var filled = 0;
+        foreach (var d in demands)
+        {
+            if (d is null || !d.IsContinuation || !string.IsNullOrWhiteSpace(d.PreferredResourceCode)) continue;
+
+            var pi = (d.ProductionInstructionNo ?? string.Empty).Trim();
+            if (pi.Length == 0) continue;
+            var wo = ExtractMesWorkOrderNo(d.LogicalDemandKey);
+            if (string.IsNullOrEmpty(wo) || !ctxByPiWo.TryGetValue((pi, wo), out var ctx))
+            {
+                noContext++;
+                continue;
+            }
+
+            // 本片定位：多片按 #S{n}（1 基）取本片；单片取唯一片；无后缀/越界 ⇒ slice=null。
+            var sliceIdx = ExtractContinuationSliceIndex(d.LogicalDemandKey);
+            ExistingExecutionSliceDto? slice = null;
+            if (sliceIdx is int k && k >= 1 && ctx.Slices is { Count: > 0 } slices && k <= slices.Count)
+                slice = slices[k - 1];
+            else if (ctx.Slices is { Count: 1 } one)
+                slice = one[0];
+
+            // 资源码（补正函 §1.3 ／ 复核意见 §2.2：本轮唯一缺陷＝资源码跨Slice回退）：
+            //   5号位多Slice工单级 LastReportResourceCode = slices.LastOrDefault()（**末片资源**），非全片真值。
+            //   ⇒ 多Slice **只取本片** Slices[n-1].LastReportResourceCode，**不回退工单级末片**；
+            //     本片缺资源或多Slice缺稳定片身份/越界（slice=null）⇒ 留空 Fail Closed，不借他片。
+            //   单Slice/无Slice ⇒ 工单级兼容投影保持原行为（零回归）。
+            string? resCodeRaw = ctx.Slices is { Count: > 1 }
+                ? slice?.LastReportResourceCode
+                : (slice?.LastReportResourceCode ?? ctx.LastReportResourceCode);
+
+            // 工序码（复核意见 §2.2：既有合同**保留工单级回退**，不列本轮缺陷）：
+            //   取本片 StartOperationCode，缺失回落工单级，再缺才 Fail Closed。
+            //   注：5号位多Slice工单级 StartOperationCode 恒 null（Calculator L2807），故多Slice回退实际无差异。
+            var opCodeRaw = slice?.StartOperationCode ?? ctx.StartOperationCode;
+
+            var resCode = (resCodeRaw ?? string.Empty).Trim();
+            if (resCode.Length == 0) { noResourceCode++; continue; }
+
+            var opCode = (opCodeRaw ?? string.Empty).Trim();
+            if (opCode.Length == 0) { noOperationCode++; continue; }
+
+            var routeCode = (d.RouteCode ?? string.Empty).Trim();
+            if (routeCode.Length == 0 || d.PathId is null) { noPathIdentity++; continue; }
+
+            if (!resourceIdByCode.TryGetValue(resCode, out var resourceId)
+                || !eligible.Contains((d.MaterialId, routeCode, d.PathId.Value, opCode, resourceId)))
+            {
+                notEligible++;
+                continue;
+            }
+
+            d.PreferredResourceCode = resCode;
+            filled++;
+        }
+
+        return filled;
     }
 
     /// <summary>
@@ -22345,6 +22607,24 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     ///   ③ G 只由 Plan B 起点构成；无可信起点即 0，不以旧累计量补足。
     ///
     /// <summary>
+    /// **可信 XC 量**（2026-12-14 合同 §4.2 G_XC）：XC 不产 Next，必须由 Positions 的 XC 片进入 G。
+    /// 只计 `PositionType=XC`、同 Stage、非 UNLOCATED、量>0 的片；不与 Next 相加（XC 本就不在 Next 中）。
+    /// </summary>
+    internal static decimal SumTrustedXcQty(IReadOnlyList<PositionSlice>? positions, string stage)
+    {
+        if (positions is null || string.IsNullOrWhiteSpace(stage))
+            return 0m;
+
+        return positions
+            .Where(p => p is not null
+                        && p.PositionType == PositionType.XC
+                        && !p.IsUnlocated
+                        && string.Equals(p.StageCode, stage, StringComparison.Ordinal)
+                        && p.Quantity > 0.0001m)
+            .Sum(p => p.Quantity);
+    }
+
+    /// <summary>
     /// **可信起点量**（2026-12-10，PM v1.4 §2 Q3）：只累计可作为「该 PI × 物料 × Stage」
     /// 新增加工起点的下一工序份额，并**剔除 `UNLOCATED` 保守起点**。
     ///
@@ -22465,9 +22745,10 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             //   G 只取 Plan B 的可信工序起点量（s_i）；不再读 Position 切片、不再与位置量取 min。
             //   O 按既有执行剩余（逐片优先）；O>G ⇒ 阻断该键（不 clamp）。
             materialCodeByKey.TryGetValue((pi, materialId), out var materialCodeForStage);
+            var trustedXcQty = SumTrustedXcQty(position.Positions, stage);
             var resolvedBaseline = ResolveStageBaseline(
                 position.NextOperationContexts, position.ExistingExecutionContexts,
-                materialCodeForStage, materialId, stage);
+                materialCodeForStage, materialId, stage, trustedXcQty);
 
             var stageFree = resolvedBaseline.G;
 

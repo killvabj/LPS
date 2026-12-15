@@ -2320,8 +2320,15 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             // v1.11收口2：freeH 不得仅凭"无null-WO生产证据"就把差额认作合法FREE——
             //   复用原已证范围条件：FREE上限= M − 当前计划覆盖pSumC − 已证入账(尾/受控/尚需)；
             //   且历史存在**部分加工证据**(某节点histG>完整链min_n)时，未知余额一律不转从头生产。
+            // 0号位v1.12指定公式（C2324~2326修正）：pSumC=当前WO原计划覆盖，accS/tailCur/accManaged
+            //   是净覆盖范围的内部组成——不得重复扣减、不得混用两类量纲：
+            //   netCurCoverage = max(pSumC − hCur, 0)
+            //   freeCap = max(M − histUnrec − netCurCoverage, 0)
+            //   freeRaw = max(M − accS − tailCur − ownerH − accManaged, 0)（互斥分账余额，保留）
+            //   freeH = min(freeRaw, freeCap)
             var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m);
-            var freeCap = histPartial || freeProducedH ? 0m : Math.Max(M - pSumC - accS - tailCur - ownerH - accManaged, 0m);
+            var netCurCoverage = Math.Max(pSumC - hCur, 0m);
+            var freeCap = (histPartial || freeProducedH) ? 0m : Math.Max(M - ownerH - netCurCoverage, 0m);
             var freeRaw = Math.Max(M - accS - tailCur - ownerH - accManaged, 0m);
             var freeH = System.Math.Min(freeRaw, freeCap);
             var resid = freeRaw - freeH;

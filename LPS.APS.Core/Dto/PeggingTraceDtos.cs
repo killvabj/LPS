@@ -78,7 +78,12 @@ public sealed class PeggingTraceDto
 
     // 时间
     public DateTime? ETA { get; init; }
-    public DateTime? KnownAvailableTime { get; init; }
+    /// <summary>最早已知可用时间（源=PSA.KnownAvailableTime；**12-14 起 WIP 行由 APS 排产计划回填**——
+    /// 见 <see cref="AvailableTimeSource"/>）。</summary>
+    public DateTime? KnownAvailableTime { get; set; }
+    /// <summary>可用时间来源标：`PLAN`=WIP 行取本版排产末序计划完成（值语义=**计划非承诺**）；
+    /// null=源列原值（PIPELINE 的 ETA 族）。页面据此分措辞：「按计划预计可用」vs「供应商承诺」。</summary>
+    public string? AvailableTimeSource { get; set; }
     public string? CommitmentStatus { get; init; }
 
     // Stage路径
@@ -180,8 +185,11 @@ public sealed class PeggingSupplyGroupDto
     /// 值域内无 SH 物流语义）——源厂=上游工序段所在厂、目标厂=下游段所在厂；**不是厂间出荷(SH)的物流方向**，
     /// 前端类型注释「跨厂 SH」请随之更正。</summary>
     public List<PeggingCrossDirectionDto> CrossFactoryDirections { get; set; } = new();
-    /// <summary>最早可用时间（`MIN(KnownAvailableTime)`；仅 PIPELINE 子集有值）</summary>
-    public DateTime? EarliestAvailableTime { get; init; }
+    /// <summary>最早可用时间（`MIN(KnownAvailableTime)`；PIPELINE 组=源值；
+    /// **12-14 起 DOC 型 WIP 组由 APS 排产计划回填**（组=单 PI）；MAT 型 WIP 组不回填=未提供，见 <see cref="AvailableTimeSource"/>）。</summary>
+    public DateTime? EarliestAvailableTime { get; set; }
+    /// <summary>同上源标（`PLAN`/null）。</summary>
+    public string? AvailableTimeSource { get; set; }
     /// <summary>承诺性集合（来源内出现过的承诺性原值）</summary>
     public List<string> CommitmentStatuses { get; init; } = new();
     /// <summary>该来源下是否存在跨厂边（`CrossFactoryEdgeId` 非空）</summary>

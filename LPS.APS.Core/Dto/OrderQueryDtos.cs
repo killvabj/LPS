@@ -68,6 +68,27 @@ public sealed class OrderListItemDto
     /// <summary>晚到**不可判定行数**＝(有 ETA 但节点需用日不可得) ∪ (有用需日但行无 ETA)。
     /// 两侧皆缺的行不入分母（如库存行无到货语义）。JSON: supplyLateUndeterminedCount</summary>
     public int? SupplyLateUndeterminedCount { get; set; }
+
+    // ── 12-14 P02「排产问题概要」（Owner 批准乙案：源=ScheduleExplanationFact，1/2号位 不改码）──
+    /// <summary>该订单**未排净问题记录数**（`ObjectType=ORDER ∧ Severity=ERROR` 行数；ERROR 现语义=
+    /// **确有未排净量 U&gt;0，业务未排≠系统错误**——1号位 12-14 澄清）。本单在解释账无行⇒null=未提供（≠0）。
+    /// 跳转明细= P08 异常解释页（既有接口）。JSON: schedulingErrorCount</summary>
+    public int? SchedulingErrorCount { get; set; }
+    /// <summary>警告级条数（同族 WARN）。JSON: schedulingWarnCount</summary>
+    public int? SchedulingWarnCount { get; set; }
+    /// <summary>主因存储码（双源：`ReasonCode` 列优先，空则 `EvidenceJson.$.UpstreamReasonCode`——乙案闸下
+    /// 域外码本就留备注，§5.3 在案；`ObjectType=DOMAIN` 对账行不入）。多码取优先级首见；
+    /// 全空⇒null。词表与显示名映射在 5号位 读面（存储码不动）。JSON: schedulingPrimaryReasonCode</summary>
+    public string? SchedulingPrimaryReasonCode { get; set; }
+    /// <summary>主因中文显示名（13 码映射表，P02/P08/导出共用单源；12-14 晚 Owner 令全口语化，
+    /// 如「一开始就没排进生产计划」「在等机台腾出时间」）。JSON: schedulingPrimaryReason</summary>
+    public string? SchedulingPrimaryReason { get; set; }
+    /// <summary>12-14 晚 Owner 批准：该单未排记录中**属于订单自身成品物料**（判定=解释行 evidence 物料 Id＝
+    /// `[Order].MaterialId`，**按订单本体认、不按 FINAL_ 前缀猜**——11-10 前缀非判据定案）的未排合计量。
+    /// &gt;0 时页面追加警示段「（含成品 X 件）」——成品没排上=交期直接悬着，比件未排重；
+    /// 无此类行⇒键省略（不是 0）。JSON: schedulingFinishedGoodUnscheduledQty</summary>
+    public decimal? SchedulingFinishedGoodUnscheduledQty { get; set; }
+
     /// <summary>Stage 数＝该订单物料生效 RoutingStage 阶段集去重数；无路由行⇒null=未提供（550/3,513 料实证）。JSON: stageCount</summary>
     public int? StageCount { get; set; }
     /// <summary>已排 Stage 数＝该订单 Task.StageCode 去重数（无 Task⇒0=事实）。JSON: scheduledStageCount</summary>
@@ -207,7 +228,10 @@ public sealed class OrderPeggingDto
     public string? SupplyDocumentNo { get; init; }
     public string? SupplyDocumentType { get; init; }
     public DateTime? ETA { get; init; }
-    public DateTime? KnownAvailableTime { get; init; }
+    /// <summary>12-14 起 WIP 行由 APS 排产计划回填（见 AvailableTimeSource）。</summary>
+    public DateTime? KnownAvailableTime { get; set; }
+    /// <summary>可用时间来源标：`PLAN`=WIP 计划完成时点（非承诺）；null=源列原值。</summary>
+    public string? AvailableTimeSource { get; set; }
     public string? CommitmentStatus { get; init; }
     public string? SupplyMode { get; init; }
 }

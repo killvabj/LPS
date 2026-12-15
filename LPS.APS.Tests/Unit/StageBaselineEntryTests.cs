@@ -36,14 +36,17 @@ public class StageBaselineEntryTests
         MESWorkOrderNo = "WO-1",
         MaterialCode = MaterialCode,
         StartStageCode = stage,
+        StartOperationCode = "J101",
+        StartOperationName = "J101",
         DerivedRemainingQty = qty
     };
 
     private static (decimal G, decimal O, bool Blocked) Resolve(
         IReadOnlyList<NextOperationContextDto> nextOps,
-        IReadOnlyList<ExistingExecutionContextDto>? existing = null)
+        IReadOnlyList<ExistingExecutionContextDto>? existing = null,
+        decimal xcQty = 0m)
     {
-        var r = PeggingOrchestrator.ResolveStageBaseline(nextOps, existing, MaterialCode, MaterialId, Stage);
+        var r = PeggingOrchestrator.ResolveStageBaseline(nextOps, existing, MaterialCode, MaterialId, Stage, xcQty);
         return (r.G, r.O, r.Blocked);
     }
 
@@ -121,6 +124,39 @@ public class StageBaselineEntryTests
     {
         var (_, _, blocked) = Resolve(new[] { Start(67m) }, new[] { Existing(933m) });
         blocked.Should().BeTrue("O>G 说明 G 少算或 O 多算；压成 67/67 就是拿矛盾当答案");
+    }
+
+    [Fact(DisplayName = "纯 SURF XC 100、Existing 30 ⇒ G/O/F=100/30/70（XC 不进 Next 也要进 G）")]
+    public void Case09_PureXcWithExisting()
+    {
+        var (g, o, blocked) = Resolve(Array.Empty<NextOperationContextDto>(), new[] { Existing(30m) }, xcQty: 100m);
+        blocked.Should().BeFalse();
+        g.Should().Be(100m, "XC 不产 Next，必须由 Positions 的 XC 量进入 G");
+        o.Should().Be(30m);
+        (g - o).Should().Be(70m);
+    }
+
+    [Fact(DisplayName = "合同例：G=100，同 Stage Existing 总80、仅30属于G（其余属别的工序范围）⇒ 100/30/70")]
+    public void Case10_PartialOverlapByOperation()
+    {
+        // G 只覆盖 J101 起点；Existing 有 30@J101 + 50@J999（不属于本 G 范围）⇒ O 只取 30
+        var ctx = new ExistingExecutionContextDto
+        {
+            ProductionInstructionNo = "PI-1",
+            MESWorkOrderNo = "WO-1",
+            MaterialCode = MaterialCode,
+            StartStageCode = Stage,
+            Slices = new[]
+            {
+                new ExistingExecutionSliceDto { StartStageCode = Stage, StartOperationName = "J101", SliceQty = 30m },
+                new ExistingExecutionSliceDto { StartStageCode = Stage, StartOperationName = "J999", SliceQty = 50m }
+            }
+        };
+        var (g, o, blocked) = Resolve(new[] { Start(100m) }, new[] { ctx });
+        blocked.Should().BeFalse();
+        g.Should().Be(100m);
+        o.Should().Be(30m);
+        (g - o).Should().Be(70m);
     }
 
     [Fact(DisplayName = "缺口：同 Stage 80 仅 30 归属未知——现有事实给不出 30，按 Stage 级 80 并标缺口")]

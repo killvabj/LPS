@@ -84,16 +84,17 @@ public sealed class W12PositionPersistenceRoundTripTest
                 new Dictionary<string, string>(StringComparer.Ordinal) { [Pi] = MaterialCode });
             _output.WriteLine("映射告警：" + string.Join(" ; ", issues));
 
-            // ③ 内存态：两条 STAGE_WAITING，SourceKey 与 NextStageCode 已可区分
+            // ③ 内存态：接 5号位 r15030 后，**Stage 累计差分不再产“409 已完成段”**（v1.6 §0.1）；
+            //   首段范围位按**首Stage计划规模**（1000）落 STAGE_WAITING（c04e9c9 函5-01：不扣动态 Good）。
+            //   W12 原“591/409 两片共码”场景属旧输出，当前只验该片可持久化/读回、SourceKey 保留、
+            //   NextStage 按同 Stage 合法 Next 映射为本段。
             var waiting = rows.Where(r => r.PositionType == nameof(PositionType.STAGE_WAITING)).ToList();
-            Assert.Equal(2, waiting.Count);
+            Assert.Single(waiting);
 
-            var pending = waiting.Single(r => r.Quantity == 591m);   // 已开工未完
-            var done = waiting.Single(r => r.Quantity == 409m);      // 已完待入库
+            var pending = waiting.Single();
+            Assert.Equal(1000m, pending.Quantity);
             Assert.Equal("FIRST_STAGE_RESIDUAL", pending.SourceKey);
-            Assert.Null(pending.NextStageCode);                              // v1.6：位置片不再推下一段/本段
-            Assert.NotEqual("FIRST_STAGE_RESIDUAL", done.SourceKey);
-            Assert.Null(done.NextStageCode);                                 // 同上；区分靠 SourceKey 与数量
+            Assert.Equal(Stage, pending.NextStageCode);
 
             // ④ 真实持久化（仓储：按哨兵键先删后插）
             var repo = new ProductionInstructionPositionSnapshotRepository(cm);
@@ -110,20 +111,13 @@ public sealed class W12PositionPersistenceRoundTripTest
                 new { Run = SentinelRunId, Pv = SentinelPvId },
                 db: DatabaseId.APS)).ToList();
 
-            Assert.Equal(2, readBack.Count);
-            var rbPending = readBack.Single(r => r.Quantity == 591m);
-            var rbDone = readBack.Single(r => r.Quantity == 409m);
+            Assert.Single(readBack);
+            var rbPending = readBack.Single();
 
-            // 共码：类型一致
             Assert.Equal(nameof(PositionType.STAGE_WAITING), rbPending.PositionType);
-            Assert.Equal(nameof(PositionType.STAGE_WAITING), rbDone.PositionType);
-
-            // 读回后仍可区分（W12 的验收点）
             Assert.Equal("FIRST_STAGE_RESIDUAL", rbPending.SourceKey);
             Assert.Equal(Stage, rbPending.CurrentStageCode);
-            Assert.Null(rbPending.NextStageCode);              // v1.6：位置片不写下一段
-            Assert.Null(rbDone.NextStageCode);                 // 已完待入库 ⇒ 无后续加工
-            Assert.NotEqual(rbPending.SourceKey, rbDone.SourceKey);
+            Assert.Equal(Stage, rbPending.NextStageCode);
         }
         finally
         {

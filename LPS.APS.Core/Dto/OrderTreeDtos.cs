@@ -180,7 +180,10 @@ public sealed class OrderTreeDemandDto
     public string? SupplyMode { get; init; }
     public string? CommitmentStatus { get; init; }
     public DateTime? Eta { get; init; }
-    public DateTime? KnownAvailableTime { get; init; }
+    /// <summary>12-14 起 WIP 行由 APS 排产计划回填（树供给徽标 `eta ?? knownAvailableTime` 随之出值）。</summary>
+    public DateTime? KnownAvailableTime { get; set; }
+    /// <summary>`PLAN`=计划完成时点（非承诺）；null=源列原值。</summary>
+    public string? AvailableTimeSource { get; set; }
 
     // Stage 链三段（有则给，PIPELINE 类全空=事实缺，非缺陷——D05-04 实测）
     public string? AttachStageCode { get; init; }

@@ -349,6 +349,46 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void OrderList_1214_SchedulingIssueKeys()
+    {
+        // 12-14 P02 排产问题概要（乙案）：四键可空可写；映射表 13 码全覆盖、未知码回显原码。
+        var d = typeof(LPS.APS.Core.Dto.OrderListItemDto);
+        Assert.Equal(typeof(int?), Prop(d, "SchedulingErrorCount")!.PropertyType);
+        Assert.NotNull(Prop(d, "SchedulingWarnCount"));
+        Assert.NotNull(Prop(d, "SchedulingPrimaryReasonCode"));
+        Assert.NotNull(Prop(d, "SchedulingPrimaryReason"));
+        // 12-14 晚：含成品警示键（>0 出键，省略=无）。
+        Assert.Equal(typeof(decimal?), Prop(d, "SchedulingFinishedGoodUnscheduledQty")!.PropertyType);
+        var map = LPS.APS.BusinessRules.Services.ScheduleReasonDisplay.Priority;
+        Assert.Equal(13, map.Length);
+        Assert.Equal("一开始就没排进生产计划", LPS.APS.BusinessRules.Services.ScheduleReasonDisplay.Map("PHASE2_INITIAL_SCHEDULE_FAILED"));
+        Assert.Equal("raw_unknown_code", LPS.APS.BusinessRules.Services.ScheduleReasonDisplay.Map("raw_unknown_code"));
+        var pick = LPS.APS.BusinessRules.Services.ScheduleReasonDisplay.PickPrimary(
+            new[] { ("RESOURCE_CAPACITY_WAIT", 9), ("PHASE2_INITIAL_SCHEDULE_FAILED", 1) });
+        Assert.Equal("PHASE2_INITIAL_SCHEDULE_FAILED", pick);   // 优先级压过频次
+    }
+
+    [Fact]
+    public void WipPlanAvailability_1214_SourceTagEverywhere()
+    {
+        // 12-14 Owner 批准：四处读面的可用时间同源标（键名一致，前端一个判据吃全）。
+        foreach (var t in new[]
+        {
+            typeof(LPS.APS.Core.Dto.PeggingTraceDto),
+            typeof(LPS.APS.Core.Dto.PeggingSupplyGroupDto),
+            typeof(LPS.APS.Core.Dto.OrderPeggingDto),
+            typeof(LPS.APS.Core.Dto.OrderTreeDemandDto),
+        })
+        {
+            var src = Prop(t, "AvailableTimeSource");
+            Assert.NotNull(src);
+            Assert.Equal(typeof(string), src!.PropertyType);
+            Assert.True(src.CanWrite);
+        }
+        Assert.Equal("PLAN", LPS.APS.BusinessRules.Services.WipPlanAvailabilityResolver.SourcePlan);
+    }
+
+    [Fact]
     public void PeggingSupplies_1211_PageCountsDirectionsNeedBy()
     {
         // 12-11 函三Q1/函六Q1/函二Q1：列表四计数可回填；跨厂方向数组；需求行 NeedBy。

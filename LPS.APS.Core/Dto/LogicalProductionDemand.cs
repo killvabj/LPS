@@ -244,7 +244,12 @@ public sealed class LogicalProductionDemand
     ///   本字段是 v1.6 冻结的 **Code 形态正式输入**。两者并存，1号位 优先消费本字段（Code→Resource 适配），
     ///   本字段为空时回落旧字段（行为不变）。
     /// </summary>
-    public string? PreferredResourceCode { get; init; }
+    /// <remarks>
+    /// 2026-12-14（5→2 消费合同 §2.3／指导 §4.2）：该值在**分桶之后**由
+    /// `FillPreferredResourceCodesFromExisting` 依 `ExistingExecutionSlice.LastReportResourceCode`
+    /// ＋ 当前 Operation Eligibility 校验后回填，故由 `init` 改为 `set`（2号位 自有 Dto，非契约新增字段）。
+    /// </remarks>
+    public string? PreferredResourceCode { get; set; }
 
     /// <summary>
     /// 需求的业务目标（DemandGoal）—— 冻结规则清单 v1.5 <c>P-006</c> 两个取值：

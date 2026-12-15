@@ -262,6 +262,7 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
         await FillWarehouseNamesAsync(results, ct);   // R22：仓名按本批 distinct 码解析（列现值全空 ⇒ 通常零查询）
+        await FillWipPlanAvailableAsync(results, planVersionId, ct);   // 12-14 Owner 批准：WIP 行回填 APS 计划完成时点
         await FillLateStatesAsync(results, planVersionId, ct);   // P08-Q1：页内 ≤500 键反查 A34 needby（失败=三列 null，不阻断）
         return results;
     }
@@ -688,6 +689,29 @@ DROP TABLE #k;";
 
         await FillWarehouseNamesForGroupsAsync(groups, ct);
 
+        // 12-14 Owner 批准：DOC 型 WIP 组回填 APS 计划完成时点（组=单 PI；MAT 型组不回填=未提供）。
+        {
+            var wipPis = groups
+                .Where(g => g.EarliestAvailableTime is null
+                            && string.Equals(g.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(g.SupplyDocumentNo)
+                            && (g.SupplySourceKey ?? string.Empty).StartsWith("DOC:", StringComparison.Ordinal))
+                .Select(g => g.SupplyDocumentNo!)
+                .Distinct(StringComparer.Ordinal).ToList();
+            if (wipPis.Count > 0)
+            {
+                var planByPi = await WipPlanAvailabilityResolver.ResolveAsync(_connectionManager, planVersionId, wipPis, ct);
+                foreach (var g in groups)
+                    if (g.EarliestAvailableTime is null && !string.IsNullOrWhiteSpace(g.SupplyDocumentNo)
+                        && (g.SupplySourceKey ?? string.Empty).StartsWith("DOC:", StringComparison.Ordinal)
+                        && planByPi.TryGetValue(g.SupplyDocumentNo, out var pe))
+                    {
+                        g.EarliestAvailableTime = pe;
+                        g.AvailableTimeSource = WipPlanAvailabilityResolver.SourcePlan;
+                    }
+            }
+        }
+
         return new PeggingSupplyGroupResultDto
         {
             PlanVersionId = planVersionId,
@@ -866,6 +890,30 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
             Total = rows.Count > 0 ? rows[0].TotalDemands : 0,
             Items = items
         };
+    }
+
+    /// <summary>12-14（Owner 批准）：WIP 行可用时间回填——`SupplyType=WIP` 且源列空且有单据号(=PI) 的行，
+    /// 经 <see cref="WipPlanAvailabilityResolver"/> 取本版排产链尾计划完成时点，
+    /// 命中⇒`knownAvailableTime=计划值`＋`availableTimeSource='PLAN'`；未排产/无链⇒维持 null=未提供
+    /// （**禁拿 ETA/客户交期回退顶替**）。覆盖现批约 50.6%（另一半=APS 从未排产的纯 ERP 在制事实单）。</summary>
+    private async Task FillWipPlanAvailableAsync(List<PeggingTraceDto> rows, int planVersionId, CancellationToken ct)
+    {
+        var pis = rows.Where(r => r.KnownAvailableTime is null
+                        && string.Equals(r.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(r.SupplyDocumentNo))
+                    .Select(r => r.SupplyDocumentNo!).Distinct(StringComparer.Ordinal).ToList();
+        if (pis.Count == 0) return;
+        var planByPi = await WipPlanAvailabilityResolver.ResolveAsync(_connectionManager, planVersionId, pis, ct);
+        if (planByPi.Count == 0) return;
+        foreach (var r in rows)
+            if (r.KnownAvailableTime is null
+                && string.Equals(r.SupplyType, "WIP", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(r.SupplyDocumentNo)
+                && planByPi.TryGetValue(r.SupplyDocumentNo, out var pe))
+            {
+                r.KnownAvailableTime = pe;
+                r.AvailableTimeSource = WipPlanAvailabilityResolver.SourcePlan;
+            }
     }
 
     /// <summary>12-11 函二 Q1：需求行需用日批投影——权威源 A34 `BindingRefs[].NeedBy` 节点最早值，
@@ -1177,6 +1225,7 @@ ORDER BY p.AllocationSequence";
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
         await FillWarehouseNamesAsync(results, ct);
+        await FillWipPlanAvailableAsync(results, planVersionId, ct);   // 12-14：WIP 行计划完成时点回填（同列表口径）
         return results;
     }
 
