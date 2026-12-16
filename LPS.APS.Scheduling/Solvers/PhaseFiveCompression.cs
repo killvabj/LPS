@@ -616,7 +616,9 @@ public DomainSolveResult Compress(
         long swP5Validate = SolverDiagnostics.HotspotStart();
         var validationResult = ValidateHardResult(
             allScheduledTasks, allocationShares, taskDependencies, request, constraints,
-            unscheduledDemandKeysForValidation, scheduleResult.AllocationTaskShare, unscheduledTasks);
+            unscheduledDemandKeysForValidation, scheduleResult.AllocationTaskShare, unscheduledTasks,
+            // v1.9 §6.2 / H2：把 PI 累计账（含逐需求归属）带进硬校验，局部撤销时同事务扣回。
+            piLedgerSource: scheduleResult);
         SolverDiagnostics.HotspotEnd(swP5Validate, SolverDiagnostics.Hotspot.Phase5Validate);
         SolveProgressReporter.Report("Phase5", "Validate", 4, 10);
         static List<object> BuildLineageRows(InitialScheduleResult sr, string taskId)
@@ -2672,6 +2674,18 @@ public DomainSolveResult Compress(
 
             tCont += System.Diagnostics.Stopwatch.GetTimestamp() - tCont0;
 
+            // 4.5) ── 2026-12-16 D1-a 第二步：链首无 OP 段提前期（From=空）──────────────
+            //   本需求首工序在链首段之后、**无 Routing 前序 Task** ⇒ 上面 2) 的
+            //   `RoutelessLeadTimePolicy.Advance`（只认中间段）走不到，floor 会漏掉链首 LT
+            //   ⇒ 压实把 Phase2 已让出的前置时间**又压回 PlanningStart**（凭空起排）。
+            //   反例 `A1第二步_Phase5压实不得抹掉链首下界_FORWARD有限产能` 实测开工被拉回 00:00。
+            //   与 Phase2 起排判定**同一份** `AdvanceHead`（直读 From=空 段，按 ToStage 命中）。
+            //   时间原点 = PlanningStart（链首段前无真实 Task），再与既有 floor 取 max（不双计）。
+            //   无链首段的需求 ⇒ AdvanceHead 原值返回 ⇒ floor 不变（零回归）。
+            var headFloor = RoutelessLeadTimePolicy.AdvanceHead(
+                request, constraints, demand, task.StageCode, request.PlanningStart);
+            if (headFloor > floor) floor = headFloor;
+
             // 5) 保序界：同资源不得越过前序 Task 占用末端（floor）/后继 Task 占用起点（ceil）——绝不重排序
             //   2026-10-28：扫描对象改为**连续 `long[]`**（见上方「同资源连续数组」）。判据**逐字未变**：
             //     · 占用起点 **<** 自身  ⇒ 用其结束时间抬 floor（取最大）
@@ -3272,6 +3286,13 @@ public DomainSolveResult Compress(
                     }
                 }
             }
+
+            // ── 2026-12-16 D1-a 第二步：链首无 OP 段提前期（与 `CompactGaps` 同一条下界）──
+            //   段内重排同样会前移 Task；首工序无 Routing 前序 ⇒ 上方 `Advance`（中间段）走不到，
+            //   必须显式补链首 LT，否则段优化把 Phase2 让出的前置时间吃回去。同一份 `AdvanceHead`。
+            var headFloorSeg = RoutelessLeadTimePolicy.AdvanceHead(
+                request, constraints, demand, task.StageCode, request.PlanningStart);
+            if (headFloorSeg > floor) floor = headFloorSeg;
 
             if (segmentLowerBound > floor) floor = segmentLowerBound;
             if (window.Start > floor) floor = window.Start;
@@ -3942,6 +3963,144 @@ public DomainSolveResult Compress(
                            + "不得按 upEnd/prefix 或空闲源放行；涉及边="
                            + string.Join(",", hits.OrderBy(h => h, StringComparer.Ordinal).Take(20))
         };
+    }
+
+    /// <summary>
+    /// **撤销指定父件在四本共享供给账上的全部提交**（对称回滚）。
+    ///
+    /// <para>2026-12-16（0号位 补丁说明）：「若 P5 删改任务未同步相关四账，按现有 K06/I-2/I-3
+    /// 完整事务与受影响闭包修复」。实证 check #5 剔除路径原先只删 Task/Share/Dependency，
+    /// **四账仍记着已消费** ⇒ 后续需求按虚高已消费判可用量。本方法补齐该同步。</para>
+    ///
+    /// <para>对称性：以 `CommittedByParentSource` 的**逐父逐来源原值**为准，
+    /// 从 `ConsumedBySource` / `ConsumedQty` 逐笔扣回，再删该父件的边账与逐父账；
+    /// 扣到 0 即移除键（与既有写入侧「非正即删」口径一致）。**不动其它父件的份额。**</para>
+    ///
+    /// <para>⚠ 本方法只回滚账，不删 Task/Share/Dependency、不判业务合法性；
+    /// 调用方须在同一事务边界内完成其余写集撤销与复核。</para>
+    /// </summary>
+    internal static void RevokeSharedSupplyForParentsForTest(
+        ConstraintContext constraints, IEnumerable<string> parentKeys)
+        => RevokeSharedSupplyForParents(constraints, parentKeys);
+
+    /// <summary>
+    /// 测试钩子：单独驱动 PI 累计账的逐需求精确扣回（v1.9 §6.2 / H2）。
+    /// </summary>
+    internal static void RevokePiStageCommitForParentsForTest(
+        InitialScheduleResult scheduleResult, ConstraintContext constraints,
+        IEnumerable<string> parentKeys, IReadOnlyList<FinalTaskDraft> survivingTasks)
+        => RevokePiStageCommitForParents(scheduleResult, constraints, parentKeys, survivingTasks);
+
+    /// <summary>
+    /// **PI 累计账的局部撤销**（2026-12-16，0号位 v1.9 §6.2 / H2「释放/重建 PiStageCommit」）。
+    ///
+    /// <para>【为什么不能按净量直接减】`PiStageCommitted` 的键是 `PI|物料|Stage`，
+    /// **同一键上多个需求的登记被聚合**。撤一个需求时若按它的净量去减，会把同键其它需求的占用一并扣掉
+    /// ⇒ 凭空放大可用量。故 P2 侧已补**逐需求归属明细**（`PiStageCommittedByDemand`），
+    /// 本方法只扣该需求**自己那几笔**，与四本共享供给账的 `CommittedByParentSource` 同一思路。</para>
+    ///
+    /// <para>【部分剔除不扣】本账登记粒度 = **需求级批形成**，拆不到 Task。若该需求还有 Task 存活，
+    /// 无法证明哪几笔属于被删的批 ⇒ **一笔不扣**（本账既定纪律：宁可多算占用，绝不放大可用量），
+    /// 并留一条诊断说明，不静默。</para>
+    ///
+    /// <para>【无归属明细不猜】归属表**整体为空**而聚合账非空（历史快照 / 未带身份的登记）⇒
+    /// 不扣、留痕。归属表非空但无该需求 ⇒ 该需求本就没有 PI 登记，属正常，不留痕。
+    /// **不得**据此判整域失败 —— 本账当前只供诊断保全，不参与求解判定；
+    /// 扣不精确是「账偏保守」，不是「结果不安全」。</para>
+    ///
+    /// <para>⚠ 只回滚账，不删 Task/Share/Dependency、不改任何业务判据与容差。</para>
+    /// </summary>
+    private static void RevokePiStageCommitForParents(
+        InitialScheduleResult? scheduleResult,
+        ConstraintContext constraints,
+        IEnumerable<string> parentKeys,
+        IReadOnlyList<FinalTaskDraft> survivingTasks)
+    {
+        if (scheduleResult is null) return;
+        var byDemand = scheduleResult.PiStageCommittedByDemand;
+        var aggregate = scheduleResult.PiStageCommitted;
+        if (aggregate.Count == 0 && byDemand.Count == 0) return;
+
+        var survivors = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in survivingTasks)
+        {
+            if (!string.IsNullOrEmpty(t.SourceDraftId)) survivors.Add(t.SourceDraftId);
+        }
+
+        var partialSkipped = 0;
+        var unattributedSkipped = 0;
+        foreach (var parent in parentKeys.Where(k => !string.IsNullOrEmpty(k))
+                                         .Distinct(StringComparer.Ordinal).ToList())
+        {
+            if (survivors.Contains(parent)) { partialSkipped++; continue; }
+            if (!byDemand.TryGetValue(parent, out var rows))
+            {
+                // 区分两种「查不到」：
+                //   · 归属表**非空**却无该需求 ⇒ 该需求本就没有 PI 登记（绝大多数需求如此）＝正常，不留痕；
+                //   · 归属表**整体为空**而聚合账非空 ⇒ 历史快照 / 未带身份的登记，才是真缺口，须留痕不静默。
+                if (byDemand.Count == 0 && aggregate.Count > 0) unattributedSkipped++;
+                continue;
+            }
+
+            foreach (var (pi, materialId, stage, qty) in rows)
+            {
+                if (qty <= 0m) continue;
+                var aggKey = pi + "|" + materialId + "|" + stage;
+                if (!aggregate.TryGetValue(aggKey, out var cur)) continue;
+                var left = cur - qty;
+                if (left > 0m) aggregate[aggKey] = left; else aggregate.Remove(aggKey);
+            }
+
+            byDemand.Remove(parent);
+        }
+
+        if (partialSkipped > 0 || unattributedSkipped > 0)
+        {
+            constraints.TraceNotes.Add(new SolveTraceNote
+            {
+                Key = "(k06-pi-revoke)",
+                ReasonCode = "K06_PI_LEDGER_REVOKE_PARTIAL",
+                Level = "Info",
+                Message = $"PI 累计账局部撤销：部分剔除不扣 {partialSkipped} 个需求（登记粒度到批、拆不到 Task）、"
+                          + $"无逐需求归属不扣 {unattributedSkipped} 个需求；两者均保留保守占用上界，不放大可用量。"
+            });
+        }
+    }
+
+    private static void RevokeSharedSupplyForParents(ConstraintContext constraints, IEnumerable<string> parentKeys)
+    {
+        foreach (var parent in parentKeys.Where(k => !string.IsNullOrEmpty(k))
+                                         .Distinct(StringComparer.Ordinal).ToList())
+        {
+            var psKeys = constraints.SharedSupplyCommittedByParentSource.Keys
+                .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList();
+
+            foreach (var k in psKeys)
+            {
+                var qty = constraints.SharedSupplyCommittedByParentSource[k];
+                constraints.SharedSupplyCommittedByParentSource.Remove(k);
+                if (qty <= 0m) continue;
+
+                var csKey = (ChildKey: k.Child, SourceId: k.SourceId);
+                if (constraints.SharedSupplyConsumedBySource.TryGetValue(csKey, out var cs))
+                {
+                    var left = cs - qty;
+                    if (left > 0m) constraints.SharedSupplyConsumedBySource[csKey] = left;
+                    else constraints.SharedSupplyConsumedBySource.Remove(csKey);
+                }
+
+                if (constraints.SharedSupplyConsumedQty.TryGetValue(k.Child, out var cq))
+                {
+                    var left = cq - qty;
+                    if (left > 0m) constraints.SharedSupplyConsumedQty[k.Child] = left;
+                    else constraints.SharedSupplyConsumedQty.Remove(k.Child);
+                }
+            }
+
+            var edgeKeys = constraints.SharedSupplyCommittedByEdge.Keys
+                .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList();
+            foreach (var k in edgeKeys) constraints.SharedSupplyCommittedByEdge.Remove(k);
+        }
     }
 
     private static ValidationResult? CheckKnownInsufficientEdges(
@@ -6082,7 +6241,10 @@ public DomainSolveResult Compress(
         DomainSolveRequest? request = null,
         // 2026-12-09：失败报文里的 `required` 必须与判定同源（已落份额推导），
         //   否则报文说 50、判定按 20 比，排查会被引向错误方向。非空才重算；null 时报文退回边口径。
-        IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand = null)
+        IReadOnlyDictionary<string, decimal>? landedOriginalShareByDemand = null,
+        // 2026-12-16（0号位 v1.9 H2「DEPORD 与独立合法件」）：带出违例**下游需求键**，
+        //   供调用方做局部隔离；为 null 时行为与改前逐字一致。
+        ICollection<string>? violatingDownstreamSink = null)
     {
         var taskDict = tasks.ToDictionary(t => t.FinalDraftId);
         foreach (var dep in taskDependencies)
@@ -6144,6 +6306,14 @@ public DomainSolveResult Compress(
                         ? DescribeLedgerEdge(constraints, request, tasks, (diagParent, diagChild), needBasis == "LEDGER",
                                              landedOriginalShareByDemand)
                         : string.Empty;
+
+                // 2026-12-16：违例下游需求带出，供调用方局部隔离（不影响判定与报文）。
+                if (violatingDownstreamSink is not null
+                    && downstreamTask.SourceDraftId is string violatingDownKey
+                    && !string.IsNullOrEmpty(violatingDownKey))
+                {
+                    violatingDownstreamSink.Add(violatingDownKey);
+                }
 
                 return new ValidationResult
                 {
@@ -6815,7 +6985,10 @@ public DomainSolveResult Compress(
         ConstraintContext constraints,
         HashSet<string> unscheduledDemandKeys,
         Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
-        IReadOnlyList<UnscheduledTaskResult> unscheduledTasks)
+        IReadOnlyList<UnscheduledTaskResult> unscheduledTasks,
+        // 2026-12-16（v1.9 §6.2 / H2）：PI 累计账及其逐需求归属的载体。
+        //   局部撤销时据此精确扣回 PI 账；为 null（历史测试入口）⇒ 该段不执行，行为逐字不变。
+        InitialScheduleResult? piLedgerSource = null)
     {
         Phase5ValidateProfiler.Reset();
 
@@ -7310,6 +7483,18 @@ public DomainSolveResult Compress(
             taskDependencies.RemoveAll(d =>
                 removed.Contains(d.UpstreamFinalDraftId) || removed.Contains(d.DownstreamFinalDraftId));
 
+            // ── 2026-12-16（0号位 补丁说明「若 P5 删改任务未同步相关四账」）──────────────
+            //   实证：本剔除路径原先只删 Task/Share/Dependency，**四本共享供给账未同步**
+            //   ⇒ 被剔 Task 原占的供给仍记「已消费」，后续需求按虚高已消费判可用量。
+            //   此处按被剔需求（父件）对称扣回四账；只动这些父件自己的份额，不动他父。
+            //   ⚠ 不改判定、不放松校验；仅补齐既有事务的写集同步。
+            if (materialRemovedDemandKeys.Count > 0)
+            {
+                RevokeSharedSupplyForParents(constraints, materialRemovedDemandKeys);
+                // v1.9 §6.2：PI 累计账同事务扣回（只扣被剔需求自己那几笔）。
+                RevokePiStageCommitForParents(piLedgerSource, constraints, materialRemovedDemandKeys, tasks);
+            }
+
             if (affectedSeq.Count > 0)
             {
                 var netBySeq = request.LogicalProductionDemands
@@ -7410,7 +7595,110 @@ public DomainSolveResult Compress(
             knownInsufficientEdges, tasks, taskDependencies, constraints);
         if (insufficientViolation != null)
         {
-            return insufficientViolation;
+            // ── 2026-12-16（0号位 补丁说明：真实 U 局部处理）──────────────────────────
+            //   要求原文：「真实 U 局部处理须保护共享、锁、批、资源占用、全部账及父祖依赖，
+            //   **复核无误才可继续，否则保持 FAILED**」。
+            //   本段：对**真正被使用**（存在 TaskDependency 配对）的违例父件做局部撤销 ——
+            //   剔其 Task/Share/Dependency + 对称扣回四账 + 计真实 U；随后**复核**。
+            //   复核仍有违例 ⇒ **保持原 FAILED**（不放松校验、不删必要边、不动容差）。
+            //   锁定 Task 一律不撤（见下方 locked 守卫）；无法安全撤 ⇒ 保持 FAILED。
+            var taskByIdForRevoke = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
+            foreach (var t in tasks) taskByIdForRevoke[t.FinalDraftId] = t;
+
+            var violatingParents = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in knownInsufficientEdges)
+            {
+                foreach (var dep in taskDependencies)
+                {
+                    if (!taskByIdForRevoke.TryGetValue(dep.DownstreamFinalDraftId, out var dn)) continue;
+                    if (!taskByIdForRevoke.TryGetValue(dep.UpstreamFinalDraftId, out var up)) continue;
+                    if (!string.Equals(dn.SourceDraftId, e.Parent, StringComparison.Ordinal)) continue;
+                    if (!string.Equals(up.SourceDraftId, e.Child, StringComparison.Ordinal)) continue;
+                    violatingParents.Add(e.Parent);
+                }
+
+                // 0号位 v1.9 H2「缺 TaskDependency 但有真实账」：
+                //   依赖行缺失不等于未消费。硬闸的第二条判据按四账真实消费触发，
+                //   若此处只从 taskDependencies 取父件，依赖行缺失时 violatingParents 为空
+                //   ⇒ 撤不了、只能整域 FAILED。故按真实消费足迹补齐。
+                if (!violatingParents.Contains(e.Parent)
+                    && constraints.SharedSupplyCommittedByEdge
+                        .TryGetValue((e.Parent, e.Child), out var consumedEdge)
+                    && consumedEdge > 0m)
+                {
+                    violatingParents.Add(e.Parent);
+                }
+            }
+
+            // 锁定保护：任一被撤候选命中锁定 Task ⇒ 不做局部撤销，保持 FAILED。
+            var revokeTargets = tasks.Where(t => violatingParents.Contains(t.SourceDraftId)).ToList();
+            var hasLocked = revokeTargets.Any(t => t.ExecutionLockId is not null)
+                            || violatingParents.Any(p => constraints.LockedTasks.Keys
+                                .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
+            if (violatingParents.Count == 0 || hasLocked)
+            {
+                return insufficientViolation;
+            }
+
+            var revokeIds = new HashSet<string>(revokeTargets.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+            tasks.RemoveAll(t => revokeIds.Contains(t.FinalDraftId));
+            allocationShares.RemoveAll(s => revokeIds.Contains(s.FinalDraftId));
+            taskDependencies.RemoveAll(d =>
+                revokeIds.Contains(d.UpstreamFinalDraftId) || revokeIds.Contains(d.DownstreamFinalDraftId));
+            RevokeSharedSupplyForParents(constraints, violatingParents);
+            RevokePiStageCommitForParents(piLedgerSource, constraints, violatingParents, tasks);
+
+            // 被局部撤销的需求必须同时登记为「已剔除」，否则三层数量闭合仍按**已排需求**
+            // 要求严格闭合（实际产出 0 ≠ 应排净量）⇒ DEMAND_STAGE_QTY_GAP ⇒ 局部隔离白做。
+            // 与 check #5 同一集合、同一语义（未排定 ⇒ 允许 Σ ≤ NetOutput）。
+            foreach (var p in violatingParents) materialRemovedDemandKeys.Add(p);
+
+            // 0号位 v1.9 H2：受影响闭包须含**共享合批成员**。
+            //   mergeLineage 按 FinalDraftId 键、值为该 Task 的合批贡献 (DemandKey, ShareQty)。
+            //   ① 被撤 Task 自身的合批登记整条移除；
+            //   ② 其它存活 Task 中**来自被撤需求**的贡献一并剔除，否则该需求虽已撤，
+            //      其量仍被当作合批成员参与数量闭合 ⇒ 虚增已排、U 对不上。
+            foreach (var id in revokeIds) mergeLineage.Remove(id);
+            foreach (var key in mergeLineage.Keys.ToList())
+            {
+                var kept = mergeLineage[key]
+                    .Where(c => !violatingParents.Contains(c.DemandKey))
+                    .ToList();
+                if (kept.Count == 0) mergeLineage.Remove(key);
+                else if (kept.Count != mergeLineage[key].Count) mergeLineage[key] = kept;
+            }
+
+            // 真实 U：需求净量 − 撤销后仍存活的份额（不补造、不倒推已满足）。
+            foreach (var p in violatingParents)
+            {
+                if (unscheduledTasks.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
+                if (materialInsufficientUnscheduled.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
+                var net = request.LogicalProductionDemands
+                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
+                    .Sum(d => d.NetOutputQty);
+                var seqs = request.LogicalProductionDemands
+                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
+                    .Select(d => d.AllocationSequence).ToHashSet();
+                var survived = allocationShares.Where(s => seqs.Contains(s.AllocationSequence))
+                                               .Sum(s => s.ComponentQty);
+                var u = net - survived;
+                if (u <= 0m) continue;
+                // 与 check #5 同一出口收集器（末尾并入未排清单，U-003 不得丢数）。
+                materialInsufficientUnscheduled.Add(new UnscheduledTaskResult
+                {
+                    DraftId = p,
+                    Reason = "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED",
+                    UnscheduledQty = u
+                });
+            }
+
+            // 复核：仍有违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
+            var recheck = CheckKnownInsufficientEdges(
+                knownInsufficientEdges, tasks, taskDependencies, constraints);
+            if (recheck != null)
+            {
+                return insufficientViolation;
+            }
         }
 
         // 2026-12-12（0号位 v1.9 I-2）：**账口径不可证**（错账 / 边身份未知 / 超容量）不得按
@@ -7425,10 +7713,73 @@ public DomainSolveResult Compress(
             tasks, taskDependencies, ledgerReadyForValidation, constraints.DemandMaterialFloor,
             // 2026-12-08：失败时连带输出该边的台账明细（事件 / 各家份额 / required）。
             // 2026-12-09：同时传已落份额，使**报文里的 required 与判定同源**（reqBasis=LANDED）。
-            constraints, request, landedOriginalShareByDemand);
+            constraints, request, landedOriginalShareByDemand,
+            violatingDownstreamSink: new HashSet<string>(StringComparer.Ordinal));
         if (dependencyViolation != null)
         {
-            return dependencyViolation;
+            // ── 2026-12-16（0号位 v1.9 H2「DEPORD 与独立合法件」）────────────────────
+            //   DEPORD 原先一条边违例即整域作废（实测 476,861 Task 中仅 1 条边违例却让整域 0 任务）。
+            //   此处对违例**下游需求**做局部隔离：剔其 Task/Share/Dependency + 回滚四账 +
+            //   清合批成员 + 登记已剔除 + 计真实 U，随后**复核**；
+            //   仍有违例或命中锁定 ⇒ **保持原 FAILED**，不放宽 DEPORD、不伪造时间。
+            var depSink = new HashSet<string>(StringComparer.Ordinal);
+            CheckTaskDependencies(tasks, taskDependencies, ledgerReadyForValidation,
+                constraints.DemandMaterialFloor, constraints, request, landedOriginalShareByDemand,
+                violatingDownstreamSink: depSink);
+
+            var depTargets = tasks.Where(t => depSink.Contains(t.SourceDraftId)).ToList();
+            var depLocked = depTargets.Any(t => t.ExecutionLockId is not null)
+                            || depSink.Any(p => constraints.LockedTasks.Keys
+                                .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
+            if (depSink.Count == 0 || depLocked)
+            {
+                return dependencyViolation;
+            }
+
+            var depIds = new HashSet<string>(depTargets.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+            tasks.RemoveAll(t => depIds.Contains(t.FinalDraftId));
+            allocationShares.RemoveAll(s => depIds.Contains(s.FinalDraftId));
+            taskDependencies.RemoveAll(d =>
+                depIds.Contains(d.UpstreamFinalDraftId) || depIds.Contains(d.DownstreamFinalDraftId));
+            RevokeSharedSupplyForParents(constraints, depSink);
+            RevokePiStageCommitForParents(piLedgerSource, constraints, depSink, tasks);
+            foreach (var p in depSink) materialRemovedDemandKeys.Add(p);
+            foreach (var id in depIds) mergeLineage.Remove(id);
+            foreach (var key in mergeLineage.Keys.ToList())
+            {
+                var kept = mergeLineage[key].Where(c => !depSink.Contains(c.DemandKey)).ToList();
+                if (kept.Count == 0) mergeLineage.Remove(key);
+                else if (kept.Count != mergeLineage[key].Count) mergeLineage[key] = kept;
+            }
+            foreach (var p in depSink)
+            {
+                if (unscheduledTasks.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
+                if (materialInsufficientUnscheduled.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
+                var net = request.LogicalProductionDemands
+                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
+                    .Sum(d => d.NetOutputQty);
+                var seqs = request.LogicalProductionDemands
+                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
+                    .Select(d => d.AllocationSequence).ToHashSet();
+                var survived = allocationShares.Where(s => seqs.Contains(s.AllocationSequence)).Sum(s => s.ComponentQty);
+                var u = net - survived;
+                if (u <= 0m) continue;
+                materialInsufficientUnscheduled.Add(new UnscheduledTaskResult
+                {
+                    DraftId = p,
+                    Reason = "PHASE5_DEPORD_LOCAL_ISOLATED",
+                    UnscheduledQty = u
+                });
+            }
+
+            // 复核：仍有 DEPORD 违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
+            var depRecheck = CheckTaskDependencies(
+                tasks, taskDependencies, ledgerReadyForValidation, constraints.DemandMaterialFloor,
+                constraints, request, landedOriginalShareByDemand);
+            if (depRecheck != null)
+            {
+                return dependencyViolation;
+            }
         }
 
         // 8. P0-04（0号位 2026-10-08 §七）：**最终物理数量闭合**（Final Quantity Closure 链）。
@@ -7655,11 +8006,14 @@ public DomainSolveResult Compress(
         ConstraintContext constraints,
         HashSet<string> unscheduledDemandKeys,
         Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
-        IReadOnlyList<UnscheduledTaskResult>? unscheduledTasks = null)
+        IReadOnlyList<UnscheduledTaskResult>? unscheduledTasks = null,
+        // v1.9 §6.2 / H2：可选带入 PI 累计账载体，使「局部撤销同步 PI 账」可被端到端断言。
+        InitialScheduleResult? piLedgerSource = null)
     {
         var validation = new PhaseFiveCompression().ValidateHardResult(
             tasks, allocationShares, taskDependencies, request, constraints,
-            unscheduledDemandKeys, mergeLineage, unscheduledTasks ?? Array.Empty<UnscheduledTaskResult>());
+            unscheduledDemandKeys, mergeLineage, unscheduledTasks ?? Array.Empty<UnscheduledTaskResult>(),
+            piLedgerSource: piLedgerSource);
 
         return (validation.IsValid, validation.ErrorMessage);
     }
@@ -7679,11 +8033,14 @@ public DomainSolveResult Compress(
             ConstraintContext constraints,
             HashSet<string> unscheduledDemandKeys,
             Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
-            IReadOnlyList<UnscheduledTaskResult>? unscheduledTasks = null)
+            IReadOnlyList<UnscheduledTaskResult>? unscheduledTasks = null,
+        // v1.9 §6.2 / H2：可选带入 PI 累计账载体，使「局部撤销同步 PI 账」可被端到端断言。
+        InitialScheduleResult? piLedgerSource = null)
     {
         var validation = new PhaseFiveCompression().ValidateHardResult(
             tasks, allocationShares, taskDependencies, request, constraints,
-            unscheduledDemandKeys, mergeLineage, unscheduledTasks ?? Array.Empty<UnscheduledTaskResult>());
+            unscheduledDemandKeys, mergeLineage, unscheduledTasks ?? Array.Empty<UnscheduledTaskResult>(),
+            piLedgerSource: piLedgerSource);
 
         return (validation.IsValid, validation.ErrorMessage,
             (IReadOnlyList<UnscheduledTaskResult>?)validation.MaterialInsufficientUnscheduled

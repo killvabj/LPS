@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using LPS.APS.Core.Dto;
 
 namespace LPS.APS.Scheduling.Solvers;
@@ -166,6 +167,115 @@ internal static class RoutelessLeadTimePolicy
             {
                 cursor = start;
             }
+        }
+
+        return cursor;
+    }
+
+    /// <summary>
+    /// **2026-12-16 D1-a 第二步：链首无 OP 段（`FromStageCode = 空`）的硬下界，唯一实现。**
+    ///
+    /// <para><b>为什么收进本类</b>：本类立类原则逐字「只要有一个阶段会**移动已排 Task**，
+    /// 它就必须遵守同一条下界」。链首段 LT 在 Phase2 起排时是硬下界；Phase5 `CompactGaps` /
+    /// `OptimizeSegment` 会前移 Task，若读不到同一条下界就会把它**压回 `PlanningStart`**
+    /// （反例 `A1第二步_Phase5压实不得抹掉链首下界_FORWARD有限产能` 实测开工被拉回 00:00）。
+    /// 故 Phase2 起排判定与 Phase4/5 压实**共用本方法**，不各写一份。</para>
+    ///
+    /// <para><b>与中间段的差别</b>：中间段走 <see cref="FindLegs"/>（要求 from/to 均非空）；
+    /// 链首段 `FromStageCode = 空`，`FindLegs` 取不到 ⇒ 本方法**直读登记表**按 `ToStageCode` 命中。
+    /// 推时仍用与 Phase2/Phase5 同一个 `TryAdvanceByWorkHoursWithFactory`。</para>
+    ///
+    /// <para><b>不臆造</b>：任一 leg 未解析（`LeadTimeResolved=false`）或 WORK 推不动 ⇒
+    /// 返回 <c>false</c>、<paramref name="end"/> 原值（调用方不得据此抬下界/起排）。
+    /// `LT = 0` 是合法命中值，由推时函数原样处理。</para>
+    /// </summary>
+    public static bool TryAdvanceLegs(
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        LogicalProductionDemand demand,
+        IReadOnlyList<ConstraintContext.RoutelessLeadLeg> legs,
+        DateTime cursor,
+        out DateTime end)
+    {
+        end = cursor;
+        if (legs is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        // `IsLeadTimeOnly`（FINAL/OUTS 无部门 ⇒ 走厂级 WORK 行）只在推时用到，故按需建表。
+        Dictionary<string, StageLeadTimeFact>? ltFacts = null;
+
+        foreach (var leg in legs)
+        {
+            if (!leg.LeadTimeResolved)
+            {
+                return false;
+            }
+
+            ltFacts ??= request.StageLeadTimes
+                .Where(f => f.MaterialId == demand.MaterialId)
+                .GroupBy(f => f.StageCode, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+            var isLeadTimeOnly = ltFacts.TryGetValue(leg.StageCode, out var lt) && lt.IsLeadTimeOnly;
+
+            if (!StageTimingNodeBuilder.TryAdvanceByWorkHoursWithFactory(
+                    request, demand, leg.StageCode, end, leg.Hours, out var legEnd, out _,
+                    out _, isLeadTimeOnly,
+                    stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
+            {
+                return false;
+            }
+
+            end = legEnd;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 把 <paramref name="cursor"/> 抬到「该需求链首无 OP 段（From=空）→ <paramref name="toStageCode"/>」
+    /// 的提前期完成时刻。无链首段 / `ToStageCode` 不命中 / 不可证 ⇒ **原值返回**
+    /// （与 <see cref="Advance"/> 同语义：无登记即不改）。
+    ///
+    /// <para><b>调用口径</b>：链首段之前没有任何真实 Task，其时间原点是 `request.PlanningStart`
+    /// ⇒ 调用方应传 `request.PlanningStart` 作 <paramref name="cursor"/>，再与既有 floor 取 max
+    /// （**不要**传已抬高的 floor，否则会在物料下界之上再叠一段 LT＝双计）。</para>
+    /// </summary>
+    public static DateTime AdvanceHead(
+        DomainSolveRequest? request,
+        ConstraintContext constraints,
+        LogicalProductionDemand demand,
+        string? toStageCode,
+        DateTime cursor)
+    {
+        if (request is null || string.IsNullOrEmpty(toStageCode))
+        {
+            return cursor;
+        }
+
+        if (!constraints.RoutelessLeadStepsByDemand.TryGetValue(demand.LogicalDemandKey, out var steps)
+            || steps is null)
+        {
+            return cursor;
+        }
+
+        foreach (var step in steps)
+        {
+            if (step.FromStageCode.Length != 0)
+            {
+                continue;
+            }
+
+            if (!string.Equals(step.ToStageCode, toStageCode, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            return TryAdvanceLegs(request, constraints, demand, step.Legs, cursor, out var end)
+                ? end
+                : cursor;   // 不可证 ⇒ 不抬（保守，不臆造时间）
         }
 
         return cursor;

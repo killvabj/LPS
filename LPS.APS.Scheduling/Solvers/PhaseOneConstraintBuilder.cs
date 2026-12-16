@@ -1010,9 +1010,18 @@ internal class PhaseOneConstraintBuilder
     ///   <item>只登记**两端都是真实 Routing Stage** 的段（`From` / `To` 均非空）⇒ 恰好是「**中间**」。</item>
     /// </list>
     ///
-    /// <para><b>为什么不登记链首/链尾的无 Routing Stage</b>：链尾部分本来就由
-    /// `StageTimingNodeBuilder.BuildCore` 从末端 Task 往后累加（在 `:344` 按 `seq <= terminalSeq` 筛），
-    /// 重复登记会**双计**；链首部分不在 R09-③「**中间**」的字面范围内，本次不扩。</para>
+    /// <para><b>链尾</b>：本来就由 `StageTimingNodeBuilder.BuildCore` 从末端 Task 往后累加
+    /// （在 `:344` 按 `seq <= terminalSeq` 筛），重复登记会**双计**；故 2026-12-09（v2.29 §2.2）
+    /// 起以 **`ToStageCode = 空`** 单独登记，只供纯 LT 完成证据逐段推进，`FindLegs` 不会命中。</para>
+    ///
+    /// <para><b>链首（2026-12-16 更新）</b>：原注释写「不在 R09-③『中间』的字面范围内，**本次不扩**」——
+    /// 那是 **2026-10-29 那一轮的自我限制**，**已不是现行口径**。
+    /// v1.9 执行函 §6 第 84 行明文「合法无OP段按真实Stage厂/Dept/WORK小时逐段推时及父链，
+    /// **支持 LT→OP、OP→LT→OP、末LT**」，且文末「**本版 v1.9 完整替代 v1.8 实施要求**」。
+    /// `LT→OP` 即链首无 OP 段 → 链序在后有 OP（实测 CYL 251 裁空里 A1 21 条）。
+    /// 故现以 **`FromStageCode = 空`** 对称登记链首段，**既有消费方（要求两端非空）一律不命中**，
+    /// 登记本身零行为变更；链首 LT 成为可被显式消费的事实，用于「推进起点 + 前置硬下界」，
+    /// 避免只推进起点造成**凭空起排**。</para>
     /// </summary>
     /// <summary>
     /// 单条 (RouteCode, PathId) 路径的预编译图（2026-12-11）。
@@ -1161,6 +1170,25 @@ internal class PhaseOneConstraintBuilder
                 if (run is { Count: > 0 } && prevRoutingStage is not null)
                 {
                     steps.Add(new ConstraintContext.RoutelessLeadStep(prevRoutingStage, stageCode, run));
+                }
+                // ── 2026-12-16 D1-b（v1.9 执行函 §6 第 84 行「支持 **LT→OP**、OP→LT→OP、末LT」）──
+                //   `prevRoutingStage is null` = 这段无 Routing Stage 在**链首**（起点段本身无工序，
+                //   链序在后才有工序）。旧实现整段**不登记** ⇒ 链首 LT 不成为硬下界
+                //   ⇒ 若把起点推进到首个有 OP 的阶段，Task 会在 PlanningStart 即开工＝**凭空起排**。
+                //   实测 CYL/PV999745 的 251 裁空里 A1 21 条（BJ_MACH 13 / BJ_EXTRU 8）即此形状。
+                //
+                //   ⚠ 权威层级更正：本方法原注释写「链首…不在 R09-③『中间』字面范围内，本次不扩」，
+                //     那是 **2026-10-29 那一轮的自我限制**；v1.9 执行函明文要求支持 LT→OP，
+                //     且文末「本版 v1.9 完整替代 v1.8 实施要求」⇒ **以 v1.9 为准**。
+                //
+                //   登记口径**沿用链尾既有先例**（见下方 `ToStageCode = string.Empty`）：
+                //     以 **`FromStageCode = 空`** 登记，`RoutelessLeadTimePolicy.FindLegs` 要求
+                //     from/to 精确匹配**且均非空** ⇒ **既有消费方一律不会命中**，本步**零行为变更**；
+                //     链首 LT 由此成为**可被显式消费**的事实，供下一步「推进起点 + 前置硬下界」使用。
+                //   缺 LT 的 leg 仍带 `LeadTimeResolved=false`，**不臆造 0 或 72h**。
+                else if (run is { Count: > 0 } && prevRoutingStage is null)
+                {
+                    steps.Add(new ConstraintContext.RoutelessLeadStep(string.Empty, stageCode, run));
                 }
 
                 run = null;

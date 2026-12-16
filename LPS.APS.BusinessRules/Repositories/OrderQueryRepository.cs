@@ -69,43 +69,63 @@ closure AS (
                   ELSE N'其他' END
         END";
 
-    private const string FromJoin = @"
-FROM [Order] o
-LEFT JOIN Factory f ON f.Id = o.FactoryId
-LEFT JOIN ProductFamily pf ON pf.Id = o.ProductFamilyId
--- A6（11-21 4号位件）：标准 Material 分类直投（Id 唯一 1:1 无扇出）；KPI 已按同列分区（r14318）。
-LEFT JOIN Material m ON m.Id = o.MaterialId
--- 仓库类型链（12-15 Owner 更正：**判据字段=Staging.FactoryCode**，工厂码即工艺码；SourceWarehouseProcessCode
--- 是发货仓另一义、不再作分类——字段错配纠偏，实测本域出口部品库 20,563 单由此可见）。
--- 本地表 OrderNo 有索引、实测列表 KPI 全量聚合均秒内；再连 268 行小字典 ext_MES_ProcessCode_View 得 ERPProperty/WarehouseRole。
--- ⚠原 Master 视图链（264 万行跨服务器同义词、MasterID 无 seek）已弃用：列表 62ms→47s 实证（r14512 回归）。
+    // ── 12-16 片段化（深翻页/risk 超时纠偏的地基）：JOIN 与 WHERE 拆片段，FromJoin/WherePart=全片段拼接
+    //   （summary/facets/KPI 消费方语义逐字不变）；列表 id 段与计数按需拼接——未用到的 JOIN 不进查询。──
+    private const string JoinFactory = "\nLEFT JOIN Factory f ON f.Id = o.FactoryId";
+    private const string JoinProductFamily = "\nLEFT JOIN ProductFamily pf ON pf.Id = o.ProductFamilyId";
+    // A6（11-21 4号位件）：标准 Material 分类直投（Id 唯一 1:1 无扇出）；KPI 已按同列分区（r14318）。
+    private const string JoinMaterial = "\nLEFT JOIN Material m ON m.Id = o.MaterialId";
+    // 仓库类型链（12-15 Owner 更正：**判据字段=Staging.FactoryCode**，工厂码即工艺码；SourceWarehouseProcessCode
+    // 是发货仓另一义、不再作分类）。⚠原 Master 视图链（264 万行跨服务器同义词）已弃用（r14512 回归实证）。
+    private const string JoinWarehouse = @"
 LEFT JOIN ERP_Order_Staging s ON s.OrderNo = o.OrderNo
 LEFT JOIN ext_MES_ProcessCode_View wpc ON wpc.ProcessCode = s.FactoryCode";
 
-    private const string WherePart = @"
+    private const string FromJoin = "\nFROM [Order] o" + JoinFactory + JoinProductFamily + JoinMaterial + JoinWarehouse;
+
+    // 仅涉 o 列的基础谓词（任何路径都带）
+    private const string WhereBaseO = @"
 WHERE o.PlanVersionId = @PlanVersionId
     AND (@OrderNo IS NULL OR o.OrderNo LIKE '%' + @OrderNo + '%')
     AND (@MaterialCode IS NULL OR o.MaterialCode LIKE '%' + @MaterialCode + '%')
     AND (@CustomerName IS NULL OR o.CustomerName LIKE '%' + @CustomerName + '%')
-    AND (@FactoryCode IS NULL OR f.Code = @FactoryCode)
     AND (@DomainKey IS NULL OR o.DomainKey = @DomainKey)
     AND (@DelayStatus IS NULL OR o.DelayStatus = @DelayStatus)
     AND (@Status IS NULL OR o.Status = @Status)
     AND (@ProductionInstructionNo IS NULL OR o.MTS_InstructionNo LIKE '%' + @ProductionInstructionNo + '%')
-    AND (@ProductFamilyCode IS NULL OR pf.Code = @ProductFamilyCode)
     AND (@DueDateFrom IS NULL OR o.CustomerDueDate >= @DueDateFrom)
     AND (@DueDateTo IS NULL OR o.CustomerDueDate <= @DueDateTo)
-    AND (@HasFactories = 0 OR f.Code IN @AllowedFactories)
     AND (@HasDomains = 0 OR o.DomainKey IN @AllowedDomains)
     -- A5（11-21 4号位件）：统计卡回筛两参——与 KPI 分区行字面值同源；缺省=不过滤（全部消费方同文本）
     AND (@OrderType IS NULL OR o.OrderType = @OrderType)
-    AND (@MaterialType IS NULL OR m.MaterialType = @MaterialType)
     -- OR3 丙（11-24 3号位 裁）：按执行部门筛选（EXISTS 不扇出；可见性不收窄，仅查询条件）
-    -- Owner 11-29 筛选·12-15 新规：值域=四类中文库名或「其他」（表达式常量单源，两侧同式）
-    AND (@WarehouseCategory IS NULL OR " + WarehouseCategoryExpr + @" = @WarehouseCategory)
     AND (@HasExecDepts = 0 OR EXISTS (SELECT 1 FROM [Task] _t
         JOIN ProductionDepartment _pd ON _pd.Id = _t.ProductionDepartmentId
         WHERE _t.PlanVersionId = o.PlanVersionId AND _t.OrderId = o.Id AND _pd.DeptCode IN @ExecDeptCodes))";
+
+    private const string WhereFactory = @"
+    AND (@FactoryCode IS NULL OR f.Code = @FactoryCode)
+    AND (@HasFactories = 0 OR f.Code IN @AllowedFactories)";
+    private const string WhereProductFamily = "\n    AND (@ProductFamilyCode IS NULL OR pf.Code = @ProductFamilyCode)";
+    private const string WhereMaterial = "\n    AND (@MaterialType IS NULL OR m.MaterialType = @MaterialType)";
+    // Owner 11-29 筛选·12-15 新规：值域=四类中文库名或「其他」（表达式常量单源，两侧同式）
+    private const string WhereWarehouse = "\n    AND (@WarehouseCategory IS NULL OR " + WarehouseCategoryExpr + @" = @WarehouseCategory)";
+
+    private const string WherePart = WhereBaseO + WhereFactory + WhereProductFamily + WhereMaterial + WhereWarehouse;
+
+    /// <summary>12-16 列表按需拼接：返回（额外 JOIN 段，额外 WHERE 段）——片段与全量 WherePart 同一常量，
+    /// 语义零分叉；未触发的筛选不引 JOIN（默认路径=零 JOIN 纯 [Order]，深翻页从 27.7s 落回秒内）。</summary>
+    private static (string Join, string Where) BuildListFilterTail(
+        string? factoryCode, bool hasFactories, string? productFamilyCode, string? materialType, string? warehouseCategory)
+    {
+        var j = new System.Text.StringBuilder();
+        var w = new System.Text.StringBuilder();
+        if (hasFactories || !string.IsNullOrWhiteSpace(factoryCode)) { j.Append(JoinFactory); w.Append(WhereFactory); }
+        if (!string.IsNullOrWhiteSpace(productFamilyCode)) { j.Append(JoinProductFamily); w.Append(WhereProductFamily); }
+        if (!string.IsNullOrWhiteSpace(materialType)) { j.Append(JoinMaterial); w.Append(WhereMaterial); }
+        if (!string.IsNullOrWhiteSpace(warehouseCategory)) { j.Append(JoinWarehouse); w.Append(WhereWarehouse); }
+        return (j.ToString(), w.ToString());
+    }
 
     /// <summary>
     /// 计划派生交付判定（冻结 01 §64 / 07 §八.2）——与列表富化 C# 式逐语等价：
@@ -210,6 +230,12 @@ SELECT
     wpc.WarehouseRole,
     " + WarehouseCategoryExpr + " AS WarehouseCategory";
 
+        // 12-16 R2 快路径（4号位件）：RiskCaseExpr 现口径**永不产出 AT_RISK**（三值判定式无该分支，
+        //   OR3 定案；AT_RISK 依赖的 OrderScheduleSummary 空表在案）——筛选该值恒 0 命中，直接短路返回，
+        //   不再让宽表跑 30s 只为得到空集。若 0/3 将来裁 AT_RISK 产出，本短路随之撤（单点位）。
+        if (string.Equals(riskLevel?.Trim(), "AT_RISK", StringComparison.OrdinalIgnoreCase))
+            return new PageResult<OrderListItemDto> { Items = Array.Empty<OrderListItemDto>(), Total = 0, Page = take > 0 ? (skip / take) + 1 : 1, PageSize = take };
+
         // R1（11-12 4号位件）：sortBy 白名单——**缺省排序逐字保留全链清扫原式**；每个自定义排序尾挂 o.Id 保分页确定性。
         // dir 仅二值（service 已校验；仓储防御性二值化，杜绝注入）。非法 sortBy 抛 ArgumentException→400（不静默忽略，R2 教训）。
         var dir = string.Equals(sortDir, "desc", StringComparison.OrdinalIgnoreCase) ? "DESC" : "ASC";
@@ -224,7 +250,7 @@ SELECT
             _            => throw new ArgumentException($"非法 sortBy：{sortBy}（允许：dueDate/priority/orderNo/riskLevel/quantity 或缺省）")
         };
 
-        // R2：riskLevel 筛选/排序 ⇒ 引用 #tc，走与 summary 同型两段式（11-07 计划退化教训：Task 聚合先落临时表再关联）。
+        // R2：riskLevel 筛选/排序 ⇒ 引用 #tc（11-07：Task 聚合先落临时表再关联）。
         var needsRisk = !string.IsNullOrEmpty(riskLevel)
                         || string.Equals(sortBy, "riskLevel", StringComparison.OrdinalIgnoreCase);
         var tcJoin = needsRisk ? "\nLEFT JOIN #tc tc ON tc.OrderId = o.Id" : "";
@@ -233,12 +259,26 @@ SELECT
             : "";
         var tcPreamble = TcPreamble;   // 11-17 类级单源收编（原文本逐字入 TcPreamble，行为零变化）
 
-        var dataSql = needsRisk
-            ? tcPreamble + selectCols + FromJoin + tcJoin + WherePart + riskPred + $"\n{orderBy}\nOFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY\nDROP TABLE #tc;"
-            : selectCols + FromJoin + tcJoin + WherePart + riskPred + $"\n{orderBy}\nOFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY";
-        var countSql = needsRisk
-            ? tcPreamble + "SELECT COUNT(*)" + FromJoin + tcJoin + WherePart + riskPred + "\nDROP TABLE #tc;"
-            : "SELECT COUNT(*)" + FromJoin + tcJoin + WherePart + riskPred;
+        // ⚠12-16 深翻页纠偏（4号位 两案同源：OFFSET≥2.8万 实测 31.3s 贴 30s 超时线；risk 无窗 40s+）：
+        //   ①**同批两段式**（10-31 订单列表 50s→1s 同族）：第一段窄（SELECT o.Id）过滤+排序+OFFSET 落 #page，
+        //   第二段按 ≤200 个 Id 取宽列（PK seek，无 OFFSET）；
+        //   ②**按需 JOIN**（BuildListFilterTail）：未触发的筛选不进查询——默认路径 id 段＝纯 [Order]。
+        //   计数与 id 段同 scope（同一片段拼接），全链 WherePart 语义逐字等价。
+        var (ftJoin, ftWhere) = BuildListFilterTail(factoryCode, hasFactories, productFamilyCode, materialType, warehouseCategory);
+        var scopeFrom = "\nFROM [Order] o" + ftJoin + tcJoin;
+        var scopeWhere = WhereBaseO + ftWhere + riskPred;
+        var idPage = (needsRisk ? tcPreamble : "SET NOCOUNT ON;")
+            + "\nSELECT o.Id INTO #page" + scopeFrom + scopeWhere
+            + $"\n{orderBy}\nOFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY;";
+        // 数据段：宽列按 #page 回捞；orderBy 若引用 tc（sortBy=riskLevel）需带 tcJoin；
+        //   注意数据段用全量 FromJoin（selectCols 依赖 f/pf/m/s/wpc 投影），但已被 Id IN #page 限到 ≤200 行——seek 成本可忽略。
+        var dataSql = idPage + "\n" + selectCols + FromJoin + tcJoin
+            + "\nWHERE o.Id IN (SELECT Id FROM #page)"
+            + $"\n{orderBy}"
+            + (needsRisk ? "\nDROP TABLE #page;\nDROP TABLE #tc;" : "\nDROP TABLE #page;");
+        var countSql = (needsRisk ? tcPreamble : "SET NOCOUNT ON;")
+            + "SELECT COUNT(*)" + scopeFrom + scopeWhere
+            + (needsRisk ? "\nDROP TABLE #tc;" : "");
 
         var parameters = new
         {
@@ -362,11 +402,16 @@ SELECT
                 ? (await _connectionManager.QueryPooledHeavyAsync<OrderLateRow>(
                     @"SELECT p.RootOrderId AS OrderId,
                              SUM(CASE WHEN p.ETA IS NOT NULL THEN 1 ELSE 0 END) AS EtaN,
-                             SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END) AS LateN,
-                             -- 12-11 裁甲：待定=全部承接行−判晚−判准（两侧皆缺/单侧缺皆计入；晚+准+待定=行数恒等）
+                             -- 12-16 Owner 裁（P17073969 案，替代 12-15「待3号位背书」挂账）：
+                             --   库存(INVENTORY)承接行=在库即用、无到货概念，**划出待定分母**、单列计数（StockN）；
+                             --   晚/准判定只在非库存行上做（防异常 ETA 双计）；晚+准+库存+待定=行数恒等。
+                             SUM(CASE WHEN p.SupplyType = N'INVENTORY' THEN 1 ELSE 0 END) AS StockN,
+                             SUM(CASE WHEN p.SupplyType <> N'INVENTORY' AND p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END) AS LateN,
+                             -- 12-11 裁甲：待定=全部承接行−库存−判晚−判准（单侧缺/两侧皆缺计入；恒等式）
                              COUNT(*)
-                               - SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END)
-                               - SUM(CASE WHEN p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA <= a.NeedBy THEN 1 ELSE 0 END) AS UndetN
+                               - SUM(CASE WHEN p.SupplyType = N'INVENTORY' THEN 1 ELSE 0 END)
+                               - SUM(CASE WHEN p.SupplyType <> N'INVENTORY' AND p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA > a.NeedBy THEN 1 ELSE 0 END)
+                               - SUM(CASE WHEN p.SupplyType <> N'INVENTORY' AND p.ETA IS NOT NULL AND a.NeedBy IS NOT NULL AND p.ETA <= a.NeedBy THEN 1 ELSE 0 END) AS UndetN
                       FROM PeggingSupplyAllocation p
                       LEFT JOIN Factory f ON f.Code = p.DemandFactoryCode
                       OUTER APPLY (
@@ -415,6 +460,23 @@ SELECT
             var routeStagesById = routeStageRows.GroupBy(r => r.OrderId)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.StageCode!).ToHashSet(StringComparer.Ordinal));
 
+            // 12-16 Owner 令：「工艺阶段/未排概要」列回中文阶段名数组——字典 ext_MES_StageDict（31 行，
+            //   与 P05 任务清单 stageName 同一字典/同一解析姿势）；字典未命中回显原码（不空不猜）。
+            var stageCodes = schedStageRows.Select(r => r.StageCode)
+                .Concat(routeStageRows.Select(r => r.StageCode))
+                .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!)
+                .Distinct(StringComparer.Ordinal).ToList();
+            var stageNameByCode = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (stageCodes.Count > 0)
+            {
+                foreach (var sr in await _connectionManager.QueryPooledHeavyAsync<StageNameRow>(
+                    @"SELECT StageCode, StageName FROM ext_MES_StageDict WHERE StageCode IN @Codes",
+                    new { Codes = stageCodes }, CommandType.Text, DatabaseId.APS, commandTimeout: 10))
+                    if (!string.IsNullOrWhiteSpace(sr.StageCode))
+                        stageNameByCode[sr.StageCode!] = string.IsNullOrWhiteSpace(sr.StageName) ? sr.StageCode! : sr.StageName!;
+            }
+            string StageNameOf(string code) => stageNameByCode.TryGetValue(code, out var nm) ? nm : code;
+
             foreach (var item in items)
             {
                 plannedById.TryGetValue(item.Id, out var completion);
@@ -440,13 +502,32 @@ SELECT
                 //   待定=未被判定行（含两侧皆缺）⇒ 纯库存单显「晚到 0（判不出 16）」而非伪装全部准时。
                 item.SupplyLateCount = lateRow?.LateN;
                 item.SupplyLateUndeterminedCount = lateRow?.UndetN;
+                // 12-16 Owner 裁：库存承接行=在库即用（不计迟到、不计待定），单列供显示「N 笔在库即用」
+                item.SupplyStockOnHandCount = lateRow?.StockN;
                 // 12-14 P02 排产问题概要（乙案）：赋值段抽私有件（列表/详情共用）。
                 ApplyScheduleIssue(item, issueMaps);
                 schedStagesById.TryGetValue(item.Id, out var schedSet);
-                item.ScheduledStageCount = schedSet?.Count ?? 0;
                 routeStagesById.TryGetValue(item.Id, out var routeSet);
                 item.StageCount = routeSet?.Count;
+                // 12-16 Owner 令（P17073969「共1道｜已排2未排0」案）：**恒等式对齐**——
+                //   已排数只数**路由内**的任务阶段（旧口径数 Task 全集，路由外跨厂任务混入致 已排>总）；
+                //   路由外阶段单列 outRouteStageNames 呈现（不丢信息、不撑爆恒等）；
+                //   共 = 已排 + 未排 恒成立；无路由行⇒已排/未排/名称数组全 null=未提供。
+                var schedIn = routeSet is null ? null : (schedSet ?? new HashSet<string>(StringComparer.Ordinal))
+                    .Where(routeSet.Contains).ToHashSet(StringComparer.Ordinal);
+                item.ScheduledStageCount = schedIn?.Count;
                 item.UnscheduledStageCount = routeSet is null ? null : routeSet.Count(s => !(schedSet?.Contains(s) ?? false));
+                item.ScheduledStageNames = schedIn is null
+                    ? null
+                    : schedIn.OrderBy(s => s, StringComparer.Ordinal).Select(StageNameOf).ToList();
+                item.UnscheduledStageNames = routeSet is null
+                    ? null
+                    : routeSet.Where(s => !(schedSet?.Contains(s) ?? false))
+                        .OrderBy(s => s, StringComparer.Ordinal).Select(StageNameOf).ToList();
+                item.OutRouteStageNames = schedSet is null || schedSet.Count == 0
+                    ? new List<string>()
+                    : schedSet.Where(s => routeSet is null || !routeSet.Contains(s))
+                        .OrderBy(s => s, StringComparer.Ordinal).Select(StageNameOf).ToList();
                 item.RiskLevel = completion is null || item.CustomerDueDate == default
                     ? null
                     : completion.Value.Date > item.CustomerDueDate.Date ? "DELAYED" : "ON_TRACK";
@@ -2115,7 +2196,15 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public long OrderId { get; set; }
         public int EtaN { get; set; }
         public int LateN { get; set; }
+        public int StockN { get; set; }
         public int UndetN { get; set; }
+    }
+
+    /// <summary>12-16 阶段名映射行（ext_MES_StageDict，31 行小字典）。</summary>
+    private sealed class StageNameRow
+    {
+        public string? StageCode { get; set; }
+        public string? StageName { get; set; }
     }
 
     /// <summary>

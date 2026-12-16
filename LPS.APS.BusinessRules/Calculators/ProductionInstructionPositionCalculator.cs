@@ -2326,7 +2326,16 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             //   freeCap = max(M − histUnrec − netCurCoverage, 0)
             //   freeRaw = max(M − accS − tailCur − ownerH − accManaged, 0)（互斥分账余额，保留）
             //   freeH = min(freeRaw, freeCap)
-            var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m);
+            // 12-16《PI最后一个最小净化案例执行函》判据修正：histPartial＝"净化后仍有剩余加工证据"＝
+            //   节点历史正量超出H可解释力（max_n(histG_n)−hTot>0）——链洞(min_n落差)在 H 已覆盖全部
+            //   历史正量时不构成阻断（15012898：N927/D925/精修312/R2 ⇒ 312≤925 全被收讫解释，R2 无任何
+            //   加工证据 ⇒ 合法Stage级自由）；H 解释不了的正量(如精修312/D=0)仍 histPartial=true 受控。
+            // histPartial＝"链洞存在"且"H 解释不了洞的上端正量"两个条件同时成立才阻断：
+            //   15012898(N927/D925/精修312/R2)：洞在(312>min0)但 925≥312——已报正量全部被收讫解释，
+            //   洞=中间工序漏报而非剩余加工证据 ⇒ 不阻断，R2 落 Stage级自由；
+            //   D=0/312 洞：925<…hTot=0<312 ⇒ 洞为在制证据，维持受控（v1.12"未知余额不转从头"不变）；
+            //   B23 无洞单节点(100,hTot=60)：第一条件假 ⇒ 自由100 保持（12-14指定算例不破）。
+            var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m) && hTot < nodeGs.Max() - 0.0001m;
             var netCurCoverage = Math.Max(pSumC - hCur, 0m);
             var freeCap = (histPartial || freeProducedH) ? 0m : Math.Max(M - ownerH - netCurCoverage, 0m);
             var freeRaw = Math.Max(M - accS - tailCur - ownerH - accManaged, 0m);
@@ -2496,7 +2505,6 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
                     && !p.IsUnlocated
                     && string.Equals(p.StageCode, stageCode, StringComparison.Ordinal)
                     && p.Quantity > 0m).Sum(p => p.Quantity);
-        return h;
         return h;
     }
 

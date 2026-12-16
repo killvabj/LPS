@@ -65,9 +65,14 @@ public sealed class OrderListItemDto
     /// 不得渲染成"全量准时"。原注（ETA 全空/需用日全库无源，D05-03）自新批 999725 起前提已变：ETA 17,123/767,879、
     /// A34 BindingRefs 50,962/50,962 全有值。JSON: supplyLateCount</summary>
     public int? SupplyLateCount { get; set; }
-    /// <summary>晚到**不可判定行数**＝(有 ETA 但节点需用日不可得) ∪ (有用需日但行无 ETA)。
-    /// 两侧皆缺的行不入分母（如库存行无到货语义）。JSON: supplyLateUndeterminedCount</summary>
+    /// <summary>晚到**不可判定行数**＝承接行数 − 在库即用 − 判晚 − 判准（单侧缺/两侧皆缺计入）。
+    /// **12-16 Owner 裁（P17073969 案）**：库存（INVENTORY）承接行=在库即用、无"到货"概念，
+    /// **划出待定分母**改由 <see cref="SupplyStockOnHandCount"/> 单列——显示建议「0 笔迟到（N 笔在库即用 · M 笔暂无法判断）」
+    /// （M=本键）。JSON: supplyLateUndeterminedCount</summary>
     public int? SupplyLateUndeterminedCount { get; set; }
+    /// <summary>12-16 Owner 裁：**在库即用行数**（SupplyType=INVENTORY 的承接行，货已在库、不参与迟到判定）。
+    /// 键随晚到两键同出（订单无承接行⇒整组省略=未提供≠0）。JSON: supplyStockOnHandCount</summary>
+    public int? SupplyStockOnHandCount { get; set; }
 
     // ── 12-14 P02「排产问题概要」（Owner 批准乙案：源=ScheduleExplanationFact，1/2号位 不改码）──
     /// <summary>该订单**未排净问题记录数**（`ObjectType=ORDER ∧ Severity=ERROR` 行数；ERROR 现语义=
@@ -91,10 +96,20 @@ public sealed class OrderListItemDto
 
     /// <summary>Stage 数＝该订单物料生效 RoutingStage 阶段集去重数；无路由行⇒null=未提供（550/3,513 料实证）。JSON: stageCount</summary>
     public int? StageCount { get; set; }
-    /// <summary>已排 Stage 数＝该订单 Task.StageCode 去重数（无 Task⇒0=事实）。JSON: scheduledStageCount</summary>
+    /// <summary>已排 Stage 数——**12-16 口径对齐（P17073969 案）**：只数**路由内**的任务阶段去重
+    /// （旧=Task 全集，路由外跨厂任务混入致"共1道｜已排2"）；恒等式 总=已排+未排 恒成立；
+    /// 无路由⇒null（与 stageCount 同进退）。路由外阶段见 outRouteStageNames。JSON: scheduledStageCount</summary>
     public int? ScheduledStageCount { get; set; }
     /// <summary>未排 Stage 数＝路由阶段集与已排集之差集大小；stageCount null⇒null。JSON: unscheduledStageCount</summary>
     public int? UnscheduledStageCount { get; set; }
+    /// <summary>12-16 Owner 令：**已排阶段中文名**（ext_MES_StageDict 单源，同 P05 stageName；字典未命中回显原码；
+    /// 码升序稳定）。页面用名字替代裸码渲染。JSON: scheduledStageNames</summary>
+    public List<string>? ScheduledStageNames { get; set; }
+    /// <summary>12-16：未排阶段中文名数组；无路由⇒null。JSON: unscheduledStageNames</summary>
+    public List<string>? UnscheduledStageNames { get; set; }
+    /// <summary>12-16：**路由外任务阶段**中文名（跨厂协作/挂起路由等，恒等式外的信息不丢；空数组=无）。
+    /// 页面建议折叠显示「另有 N 道路由外任务」+悬停列名。JSON: outRouteStageNames</summary>
+    public List<string> OutRouteStageNames { get; set; } = new();
 
     /// <summary>客户名称（v24 有值率 59.9%；缺失源于 ERP 源头未带）。JSON: customerName</summary>
     public string? CustomerName { get; init; }

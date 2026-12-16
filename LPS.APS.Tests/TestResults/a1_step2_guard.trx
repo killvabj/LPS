@@ -1,0 +1,183 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="bcca712d-3714-4d35-9d6e-31ec06c4df6a" name="C02525@CN1000-7050D4HV 2026-12-16 15:27:54" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-16T15:27:54.2121330+08:00" queuing="2026-12-16T15:27:54.2121335+08:00" start="2026-12-16T15:27:53.2735750+08:00" finish="2026-12-16T15:27:54.2256313+08:00" />
+  <TestSettings name="default" id="55c26509-9e7b-463b-b110-8a3b81a282a6">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-16_15_27_54" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="6cdf0b21-301d-4f39-aa20-055bce991198" testId="7add67cf-b177-f5b4-da9d-0562146a18b3" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_续排需求_不得推进起点仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0011181" startTime="2026-12-16T15:27:54.1847242+08:00" endTime="2026-12-16T15:27:54.1847242+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="6cdf0b21-301d-4f39-aa20-055bce991198" />
+    <UnitTestResult executionId="15bea6bf-33d1-4b57-a0a6-feda69692316" testId="0ff45aff-807d-ddb0-59bb-4d996cb19f1a" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步回归_起点有OP时不产生链首段" computerName="CN1000-7050D4HV" duration="00:00:00.0002344" startTime="2026-12-16T15:27:54.1847115+08:00" endTime="2026-12-16T15:27:54.1847116+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="15bea6bf-33d1-4b57-a0a6-feda69692316" />
+    <UnitTestResult executionId="67239b9a-e749-4207-9818-cd9b8ec2368f" testId="52b1b6a0-8438-9efd-ac0b-eb27123b516e" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步_链首无OP段_已登记From为空To为首个有OP阶段" computerName="CN1000-7050D4HV" duration="00:00:00.0017499" startTime="2026-12-16T15:27:54.1839276+08:00" endTime="2026-12-16T15:27:54.1839276+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="67239b9a-e749-4207-9818-cd9b8ec2368f" />
+    <UnitTestResult executionId="31ec381b-40b6-41a4-8a8d-763c735a4c1b" testId="aadd7076-a4e9-ed76-d648-d3a139926351" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排_链首LT仍为硬下界不得早于前置完成" computerName="CN1000-7050D4HV" duration="00:00:00.0007565" startTime="2026-12-16T15:27:54.1638671+08:00" endTime="2026-12-16T15:27:54.1638672+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="31ec381b-40b6-41a4-8a8d-763c735a4c1b" />
+    <UnitTestResult executionId="badf574a-841c-4f81-a18d-3c99869fb96e" testId="cbf90e47-b625-2505-e777-eabb59334853" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_无WORK窗_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0006032" startTime="2026-12-16T15:27:54.1838765+08:00" endTime="2026-12-16T15:27:54.1838765+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="badf574a-841c-4f81-a18d-3c99869fb96e" />
+    <UnitTestResult executionId="1889da26-893d-4362-8afd-70762fe0b9f8" testId="fc18efbc-a9cc-e220-7d05-731125daa05a" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.回归_无图但输入含工序行_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0014702" startTime="2026-12-16T15:27:54.1839045+08:00" endTime="2026-12-16T15:27:54.1839045+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1889da26-893d-4362-8afd-70762fe0b9f8" />
+    <UnitTestResult executionId="c35fb02c-9ac1-4c71-9f83-f7f4596ada6f" testId="d3af1473-1a1e-c2a5-c605-c72bf2445d6d" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步回归_起点有OP_开工时刻不受新下界影响" computerName="CN1000-7050D4HV" duration="00:00:00.0010665" startTime="2026-12-16T15:27:54.1856755+08:00" endTime="2026-12-16T15:27:54.1856756+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="c35fb02c-9ac1-4c71-9f83-f7f4596ada6f" />
+    <UnitTestResult executionId="4a084acd-965c-40a6-ba73-01206cbd324b" testId="fb79c8ee-75bc-8af6-b6f5-20c07127e585" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首LT为0_合法起排不得误判缺LT" computerName="CN1000-7050D4HV" duration="00:00:00.0011925" startTime="2026-12-16T15:27:54.1838492+08:00" endTime="2026-12-16T15:27:54.1838493+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4a084acd-965c-40a6-ba73-01206cbd324b" />
+    <UnitTestResult executionId="75aabaa9-e413-49ec-bb99-f7b53dbde27d" testId="16e94ac2-6bd0-bc4c-555e-f19268537fa2" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.回归_起点Stage有工序行_正常起排不受影响" computerName="CN1000-7050D4HV" duration="00:00:00.0008413" startTime="2026-12-16T15:27:54.1656267+08:00" endTime="2026-12-16T15:27:54.1656268+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="75aabaa9-e413-49ec-bb99-f7b53dbde27d" />
+    <UnitTestResult executionId="215b9406-37e7-479e-bbf6-da46e6c6db79" testId="b2634653-d044-4b3d-5375-01581ae352c7" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.不借链外工序_在范围链无OP时只计时不产Task" computerName="CN1000-7050D4HV" duration="00:00:00.0014656" startTime="2026-12-16T15:27:54.1839163+08:00" endTime="2026-12-16T15:27:54.1839164+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="215b9406-37e7-479e-bbf6-da46e6c6db79" />
+    <UnitTestResult executionId="a75f7a76-438e-4e0f-b0c0-1e50ab64af68" testId="b5ddc064-19b6-3ffd-e6a4-3092dd6f6707" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_缺部门上下文_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0005632" startTime="2026-12-16T15:27:54.1847356+08:00" endTime="2026-12-16T15:27:54.1847357+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a75f7a76-438e-4e0f-b0c0-1e50ab64af68" />
+    <UnitTestResult executionId="82c8cd73-2ee1-4390-8380-8619178f0b6a" testId="29a2bf5e-8591-0703-6f47-f7ab84a8e7b6" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.C_起点不在链内_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0018231" startTime="2026-12-16T15:27:54.1630817+08:00" endTime="2026-12-16T15:27:54.1630818+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="82c8cd73-2ee1-4390-8380-8619178f0b6a" />
+    <UnitTestResult executionId="1463aab0-2afc-40e8-8280-a0da0de8cfcb" testId="514e789f-16f4-187d-2602-67f7179d3cf4" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1修复后_起点段不得造Task_需求不得静默消失" computerName="CN1000-7050D4HV" duration="00:00:00.0020764" startTime="2026-12-16T15:27:54.1838331+08:00" endTime="2026-12-16T15:27:54.1838332+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1463aab0-2afc-40e8-8280-a0da0de8cfcb" />
+    <UnitTestResult executionId="5814519c-3e63-4321-a4fb-145a80eb4a48" testId="b7bc611c-8c56-8ba1-74de-ea9dada50504" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_MIXED_链首LT仍为硬下界" computerName="CN1000-7050D4HV" duration="00:00:00.0024588" startTime="2026-12-16T15:27:54.1612236+08:00" endTime="2026-12-16T15:27:54.1612236+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="5814519c-3e63-4321-a4fb-145a80eb4a48" />
+    <UnitTestResult executionId="ef97e351-e8ce-4c6b-8b3d-2e4da4bce2cf" testId="410e3604-c331-6857-8539-c3377a5ca9aa" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首段无WORK窗_仍应未排不得假造时间" computerName="CN1000-7050D4HV" duration="00:00:00.0009118" startTime="2026-12-16T15:27:54.1560703+08:00" endTime="2026-12-16T15:27:54.1560704+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ef97e351-e8ce-4c6b-8b3d-2e4da4bce2cf" />
+    <UnitTestResult executionId="829b40e7-8b6a-4528-af45-44ed1c440b4b" testId="d90d511f-95bf-1d1f-419c-d084ee7908ea" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1_混合链_起点无OP后续有OP_应起排不得整条未排" computerName="CN1000-7050D4HV" duration="00:00:00.1900893" startTime="2026-12-16T15:27:54.1399487+08:00" endTime="2026-12-16T15:27:54.1399611+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="829b40e7-8b6a-4528-af45-44ed1c440b4b" />
+    <UnitTestResult executionId="73b8526a-b71d-4dde-a6cb-35fdb425f71d" testId="88923617-03eb-3b09-6b26-e168b3e79545" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步_链首段缺LT_登记但标未解析不臆造" computerName="CN1000-7050D4HV" duration="00:00:00.0025710" startTime="2026-12-16T15:27:54.1587209+08:00" endTime="2026-12-16T15:27:54.1587212+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="73b8526a-b71d-4dde-a6cb-35fdb425f71d" />
+    <UnitTestResult executionId="e634322b-4350-4e68-ac55-34ff98139a29" testId="c781b39e-8a47-1687-bbdb-ec4ae75f1b0a" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1_起点段缺LT_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0005809" startTime="2026-12-16T15:27:54.1838928+08:00" endTime="2026-12-16T15:27:54.1838928+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="e634322b-4350-4e68-ac55-34ff98139a29" />
+    <UnitTestResult executionId="20dd44b1-8ada-42e1-99dc-d215ad94e39a" testId="48106b01-f203-1982-8d61-7539f34a40f3" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_缺起点段LT_仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0010362" startTime="2026-12-16T15:27:54.1838613+08:00" endTime="2026-12-16T15:27:54.1838613+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="20dd44b1-8ada-42e1-99dc-d215ad94e39a" />
+    <UnitTestResult executionId="1514c85f-9487-4f66-a4d6-f6a28afc4d10" testId="9a380aa6-fa31-8eef-5524-b1df2329e9f9" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界" computerName="CN1000-7050D4HV" duration="00:00:00.0010629" startTime="2026-12-16T15:27:54.1836903+08:00" endTime="2026-12-16T15:27:54.1836904+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1514c85f-9487-4f66-a4d6-f6a28afc4d10">
+      <Output>
+        <ErrorInfo>
+          <Message>硬下界未生效（半修）：交期紧时开工 2027-01-11T00:50:00.0028800，早于链首前置完成 2027-01-11T07:00:00.0000000</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06D1TrimmedEmptyRoutelessTests.cs:line 522&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="b8609ac2-3609-4e63-a45a-d1f288016ee0" testId="50c1be06-df95-3607-d9bd-62a5599084cb" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_起点之后全链无OP_有LT有窗_应只计时不计未排" computerName="CN1000-7050D4HV" duration="00:00:00.0005331" startTime="2026-12-16T15:27:54.1846924+08:00" endTime="2026-12-16T15:27:54.1846925+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="b8609ac2-3609-4e63-a45a-d1f288016ee0" />
+    <UnitTestResult executionId="a93903a1-0d44-4430-acdf-d171f0e264e0" testId="2ac800a9-e28a-2e3d-7199-37b2fb5c3427" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_带PI身份_不得推进起点仍应未排" computerName="CN1000-7050D4HV" duration="00:00:00.0155999" startTime="2026-12-16T15:27:54.1551100+08:00" endTime="2026-12-16T15:27:54.1551102+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="a93903a1-0d44-4430-acdf-d171f0e264e0" />
+    <UnitTestResult executionId="1cb42ad4-40ed-440d-aac4-65d3cb4df90b" testId="93383801-becb-662c-b7a8-2c0b2b1e8105" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首连续两段LT_逐段累计不得只算首段" computerName="CN1000-7050D4HV" duration="00:00:00.0008434" startTime="2026-12-16T15:27:54.1647419+08:00" endTime="2026-12-16T15:27:54.1647420+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="1cb42ad4-40ed-440d-aac4-65d3cb4df90b" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.C_起点不在链内_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="29a2bf5e-8591-0703-6f47-f7ab84a8e7b6">
+      <Execution id="82c8cd73-2ee1-4390-8380-8619178f0b6a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="C_起点不在链内_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_带PI身份_不得推进起点仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="2ac800a9-e28a-2e3d-7199-37b2fb5c3427">
+      <Execution id="a93903a1-0d44-4430-acdf-d171f0e264e0" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_带PI身份_不得推进起点仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_续排需求_不得推进起点仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="7add67cf-b177-f5b4-da9d-0562146a18b3">
+      <Execution id="6cdf0b21-301d-4f39-aa20-055bce991198" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_续排需求_不得推进起点仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步_链首段缺LT_登记但标未解析不臆造" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="88923617-03eb-3b09-6b26-e168b3e79545">
+      <Execution id="73b8526a-b71d-4dde-a6cb-35fdb425f71d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第一步_链首段缺LT_登记但标未解析不臆造" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1_起点段缺LT_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c781b39e-8a47-1687-bbdb-ec4ae75f1b0a">
+      <Execution id="e634322b-4350-4e68-ac55-34ff98139a29" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1_起点段缺LT_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.不借链外工序_在范围链无OP时只计时不产Task" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b2634653-d044-4b3d-5375-01581ae352c7">
+      <Execution id="215b9406-37e7-479e-bbf6-da46e6c6db79" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="不借链外工序_在范围链无OP时只计时不产Task" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1_混合链_起点无OP后续有OP_应起排不得整条未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d90d511f-95bf-1d1f-419c-d084ee7908ea">
+      <Execution id="829b40e7-8b6a-4528-af45-44ed1c440b4b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1_混合链_起点无OP后续有OP_应起排不得整条未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_无WORK窗_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="cbf90e47-b625-2505-e777-eabb59334853">
+      <Execution id="badf574a-841c-4f81-a18d-3c99869fb96e" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A2_无WORK窗_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_缺起点段LT_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="48106b01-f203-1982-8d61-7539f34a40f3">
+      <Execution id="20dd44b1-8ada-42e1-99dc-d215ad94e39a" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A2_缺起点段LT_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排_链首LT仍为硬下界不得早于前置完成" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="aadd7076-a4e9-ed76-d648-d3a139926351">
+      <Execution id="31ec381b-40b6-41a4-8a8d-763c735a4c1b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_倒排_链首LT仍为硬下界不得早于前置完成" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.回归_起点Stage有工序行_正常起排不受影响" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="16e94ac2-6bd0-bc4c-555e-f19268537fa2">
+      <Execution id="75aabaa9-e413-49ec-bb99-f7b53dbde27d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="回归_起点Stage有工序行_正常起排不受影响" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_MIXED_链首LT仍为硬下界" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b7bc611c-8c56-8ba1-74de-ea9dada50504">
+      <Execution id="5814519c-3e63-4321-a4fb-145a80eb4a48" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_MIXED_链首LT仍为硬下界" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_缺部门上下文_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="b5ddc064-19b6-3ffd-e6a4-3092dd6f6707">
+      <Execution id="a75f7a76-438e-4e0f-b0c0-1e50ab64af68" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A2_缺部门上下文_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步_链首无OP段_已登记From为空To为首个有OP阶段" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="52b1b6a0-8438-9efd-ac0b-eb27123b516e">
+      <Execution id="67239b9a-e749-4207-9818-cd9b8ec2368f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第一步_链首无OP段_已登记From为空To为首个有OP阶段" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A2_起点之后全链无OP_有LT有窗_应只计时不计未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="50c1be06-df95-3607-d9bd-62a5599084cb">
+      <Execution id="b8609ac2-3609-4e63-a45a-d1f288016ee0" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A2_起点之后全链无OP_有LT有窗_应只计时不计未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首连续两段LT_逐段累计不得只算首段" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="93383801-becb-662c-b7a8-2c0b2b1e8105">
+      <Execution id="1cb42ad4-40ed-440d-aac4-65d3cb4df90b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_链首连续两段LT_逐段累计不得只算首段" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.回归_无图但输入含工序行_仍应未排" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fc18efbc-a9cc-e220-7d05-731125daa05a">
+      <Execution id="1889da26-893d-4362-8afd-70762fe0b9f8" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="回归_无图但输入含工序行_仍应未排" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首段无WORK窗_仍应未排不得假造时间" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="410e3604-c331-6857-8539-c3377a5ca9aa">
+      <Execution id="ef97e351-e8ce-4c6b-8b3d-2e4da4bce2cf" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_链首段无WORK窗_仍应未排不得假造时间" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_链首LT为0_合法起排不得误判缺LT" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="fb79c8ee-75bc-8af6-b6f5-20c07127e585">
+      <Execution id="4a084acd-965c-40a6-ba73-01206cbd324b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_链首LT为0_合法起排不得误判缺LT" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步回归_起点有OP_开工时刻不受新下界影响" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="d3af1473-1a1e-c2a5-c605-c72bf2445d6d">
+      <Execution id="c35fb02c-9ac1-4c71-9f83-f7f4596ada6f" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步回归_起点有OP_开工时刻不受新下界影响" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第一步回归_起点有OP时不产生链首段" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="0ff45aff-807d-ddb0-59bb-4d996cb19f1a">
+      <Execution id="15bea6bf-33d1-4b57-a0a6-feda69692316" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第一步回归_起点有OP时不产生链首段" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="9a380aa6-fa31-8eef-5524-b1df2329e9f9">
+      <Execution id="1514c85f-9487-4f66-a4d6-f6a28afc4d10" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1修复后_起点段不得造Task_需求不得静默消失" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="514e789f-16f4-187d-2602-67f7179d3cf4">
+      <Execution id="1463aab0-2afc-40e8-8280-a0da0de8cfcb" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="A1修复后_起点段不得造Task_需求不得静默消失" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="7add67cf-b177-f5b4-da9d-0562146a18b3" executionId="6cdf0b21-301d-4f39-aa20-055bce991198" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="0ff45aff-807d-ddb0-59bb-4d996cb19f1a" executionId="15bea6bf-33d1-4b57-a0a6-feda69692316" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="52b1b6a0-8438-9efd-ac0b-eb27123b516e" executionId="67239b9a-e749-4207-9818-cd9b8ec2368f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="aadd7076-a4e9-ed76-d648-d3a139926351" executionId="31ec381b-40b6-41a4-8a8d-763c735a4c1b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="cbf90e47-b625-2505-e777-eabb59334853" executionId="badf574a-841c-4f81-a18d-3c99869fb96e" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fc18efbc-a9cc-e220-7d05-731125daa05a" executionId="1889da26-893d-4362-8afd-70762fe0b9f8" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d3af1473-1a1e-c2a5-c605-c72bf2445d6d" executionId="c35fb02c-9ac1-4c71-9f83-f7f4596ada6f" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="fb79c8ee-75bc-8af6-b6f5-20c07127e585" executionId="4a084acd-965c-40a6-ba73-01206cbd324b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="16e94ac2-6bd0-bc4c-555e-f19268537fa2" executionId="75aabaa9-e413-49ec-bb99-f7b53dbde27d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b2634653-d044-4b3d-5375-01581ae352c7" executionId="215b9406-37e7-479e-bbf6-da46e6c6db79" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b5ddc064-19b6-3ffd-e6a4-3092dd6f6707" executionId="a75f7a76-438e-4e0f-b0c0-1e50ab64af68" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="29a2bf5e-8591-0703-6f47-f7ab84a8e7b6" executionId="82c8cd73-2ee1-4390-8380-8619178f0b6a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="514e789f-16f4-187d-2602-67f7179d3cf4" executionId="1463aab0-2afc-40e8-8280-a0da0de8cfcb" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="b7bc611c-8c56-8ba1-74de-ea9dada50504" executionId="5814519c-3e63-4321-a4fb-145a80eb4a48" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="410e3604-c331-6857-8539-c3377a5ca9aa" executionId="ef97e351-e8ce-4c6b-8b3d-2e4da4bce2cf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="d90d511f-95bf-1d1f-419c-d084ee7908ea" executionId="829b40e7-8b6a-4528-af45-44ed1c440b4b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="88923617-03eb-3b09-6b26-e168b3e79545" executionId="73b8526a-b71d-4dde-a6cb-35fdb425f71d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c781b39e-8a47-1687-bbdb-ec4ae75f1b0a" executionId="e634322b-4350-4e68-ac55-34ff98139a29" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="48106b01-f203-1982-8d61-7539f34a40f3" executionId="20dd44b1-8ada-42e1-99dc-d215ad94e39a" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="9a380aa6-fa31-8eef-5524-b1df2329e9f9" executionId="1514c85f-9487-4f66-a4d6-f6a28afc4d10" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="50c1be06-df95-3607-d9bd-62a5599084cb" executionId="b8609ac2-3609-4e63-a45a-d1f288016ee0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2ac800a9-e28a-2e3d-7199-37b2fb5c3427" executionId="a93903a1-0d44-4430-acdf-d171f0e264e0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="93383801-becb-662c-b7a8-2c0b2b1e8105" executionId="1cb42ad4-40ed-440d-aac4-65d3cb4df90b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="23" executed="23" passed="22" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.30]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.57]       硬下界未生效（半修）：交期紧时开工 2027-01-11T00:50:00.0028800，早于链首前置完成 2027-01-11T07:00:00.0000000&#xD;
+[xUnit.net 00:00:00.57]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.57]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06D1TrimmedEmptyRoutelessTests.cs(522,0): at LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界()&#xD;
+[xUnit.net 00:00:00.57]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.57]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-16T15:27:54.2192093+08:00">
+        <Text>[xUnit.net 00:00:00.57]     LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

@@ -1,0 +1,61 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="11c54dd9-cf06-4f42-b31b-7aaaf3a3c0d7" name="C02525@CN1000-7050D4HV 2026-12-16 15:53:30" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-16T15:53:30.1101763+08:00" queuing="2026-12-16T15:53:30.1101768+08:00" start="2026-12-16T15:53:29.0981943+08:00" finish="2026-12-16T15:53:30.1165632+08:00" />
+  <TestSettings name="default" id="8ae04e6c-d7c7-4b76-b507-af00627b54e2">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-16_15_53_30" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="2e5b7459-a932-473a-bee8-cc021d1eebfa" testId="041035b3-18ae-b96c-e3c2-26f07d382e89" testName="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.ZZ临时诊断_合批" computerName="CN1000-7050D4HV" duration="00:00:00.2281727" startTime="2026-12-16T15:53:30.0381999+08:00" endTime="2026-12-16T15:53:30.0382109+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="2e5b7459-a932-473a-bee8-cc021d1eebfa">
+      <Output>
+        <ErrorInfo>
+          <Message>TASKS=
+D1 STAGE2/OP0 start=2027-01-11T07:00:00.0000000 qty=10 eb=EB|D1|001
+D2 STAGE2/OP0 start=2027-01-11T00:00:00.0000000 qty=10 eb=EB|D2|001
+SHARES=
+seq=1 task=31de19e7-8625-40a3-ad6a-bb0f3c7312e7 qty=10
+seq=0 task=3fe18d6b-7a44-414b-9fc1-aefda5fc7f09 qty=10</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.ZZ临时诊断_合批() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06D1TrimmedEmptyRoutelessTests.cs:line 653&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.ZZ临时诊断_合批" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="041035b3-18ae-b96c-e3c2-26f07d382e89">
+      <Execution id="2e5b7459-a932-473a-bee8-cc021d1eebfa" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests" name="ZZ临时诊断_合批" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="041035b3-18ae-b96c-e3c2-26f07d382e89" executionId="2e5b7459-a932-473a-bee8-cc021d1eebfa" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.13]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.34]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.34]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.61]       TASKS=
+D1 STAGE2/OP0 start=2027-01-11T07:00:00.0000000 qty=10 eb=EB|D1|001
+D2 STAGE2/OP0 start=2027-01-11T00:00:00.0000000 qty=10 eb=EB|D2|001
+SHARES=
+seq=1 task=31de19e7-8625-40a3-ad6a-bb0f3c7312e7 qty=10
+seq=0 task=3fe18d6b-7a44-414b-9fc1-aefda5fc7f09 qty=10&#xD;
+[xUnit.net 00:00:00.61]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.61]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06D1TrimmedEmptyRoutelessTests.cs(653,0): at LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.ZZ临时诊断_合批()&#xD;
+[xUnit.net 00:00:00.61]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:00.61]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-16T15:53:30.0371450+08:00">
+        <Text>[xUnit.net 00:00:00.60]     LPS.APS.Tests.Unit.K06D1TrimmedEmptyRoutelessTests.ZZ临时诊断_合批 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

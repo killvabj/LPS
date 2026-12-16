@@ -399,6 +399,27 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void OrderList_1216_StageNamesAndIdentity()
+    {
+        // 12-16：阶段中文数组三键＋已排口径改路由内交集（可空）。
+        var d = typeof(LPS.APS.Core.Dto.OrderListItemDto);
+        Assert.Equal(typeof(List<string>), Prop(d, "ScheduledStageNames")!.PropertyType);
+        Assert.Equal(typeof(List<string>), Prop(d, "UnscheduledStageNames")!.PropertyType);
+        Assert.Equal(typeof(List<string>), Prop(d, "OutRouteStageNames")!.PropertyType);
+        Assert.Equal(typeof(int?), Prop(d, "ScheduledStageCount")!.PropertyType);
+    }
+
+    [Fact]
+    public void OrderList_1216_StockOnHandSplit()
+    {
+        // 12-16 Owner 裁：库存行划出待定分母、单列在库即用。
+        var d = typeof(LPS.APS.Core.Dto.OrderListItemDto);
+        Assert.Equal(typeof(int?), Prop(d, "SupplyStockOnHandCount")!.PropertyType);
+        Assert.Equal(typeof(int?), Prop(d, "SupplyLateUndeterminedCount")!.PropertyType);
+        Assert.Equal(typeof(int?), Prop(d, "SupplyLateCount")!.PropertyType);
+    }
+
+    [Fact]
     public void OrderList_1215_OriginalDueDateKey()
     {
         // 12-15 Owner 拆列：原纳期键（可空，null=未提供）。

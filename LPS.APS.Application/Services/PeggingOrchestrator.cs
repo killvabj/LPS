@@ -7602,7 +7602,65 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         public int FactoryId { get; set; }
     }
 
-    private sealed class ManualCapacitySlotKeyDto
+    /// <summary>
+    /// S3b 人工槽 eligibility 展开纯函数（冲刺 v1.9 RES-1 自 LoadRoutingContextAsync 抽出，行为逐字不变）：
+    /// 主关联 (ProductionDepartmentId, OperationName)；合成 ResourceId = ManualSlotResourceOffset + ManualSlotId；
+    /// 越界槽拒绝入 Solver（J14-08）；eligible 行 OperationCode/Route/Path 落各工序自身真值。
+    /// </summary>
+    internal static (List<OperationResourceEligibility> Expanded, int RejectedCount, List<string> RejectedSamples)
+        ExpandManualSlotEligibility(
+            IReadOnlyList<OperationResourceEligibility> eligibility,
+            IReadOnlyList<RoutingOperation> operations,
+            IReadOnlyList<ManualCapacitySlotKeyDto> manualSlots)
+    {
+        var rejectedManualSlots = 0;
+        var rejectedManualSlotSamples = new List<string>(5);
+        var opsByDeptOp = operations
+            .GroupBy(o => (o.ProductionDepartmentId, o.OperationName))
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var expanded = new List<OperationResourceEligibility>(eligibility);
+        foreach (var slot in manualSlots)
+        {
+            if (!opsByDeptOp.TryGetValue((slot.ProductionDepartmentId, slot.OperationName), out var matchedOps))
+                continue;
+
+            // Priority：设备(via ODS)小者优先；人工槽作为有限产能兜底，取较大固定值让真实设备优先（暂定，未 PM 裁决）。
+            // 【2026-10-17 J14-08 改造】越界槽**不再入 Solver**：`1e9 + ManualSlotId` 溢出 int 后为负数，
+            //   `IsManualSlotId(负数)=false` ⇒ 落库侧拆键判据恒假、负数 ResourceId 会被当真实设备写进
+            //   `Task.ResourceId`（死分支）。跳过该槽（不写 eligibility、不参与评分），聚合计数留痕。
+            if (!SolverResourceProjection.IsWithinManualSlotRange(slot.ManualSlotId))
+            {
+                rejectedManualSlots++;
+                if (rejectedManualSlotSamples.Count < 5)
+                    rejectedManualSlotSamples.Add(
+                        $"{slot.ManualSlotId}@{slot.ProductionDepartmentId}/{slot.OperationName}");
+                continue;
+            }
+
+            var syntheticResourceId = SolverResourceProjection.ManualSlotResourceOffset + slot.ManualSlotId;
+            foreach (var op in matchedOps)
+            {
+                expanded.Add(new OperationResourceEligibility
+                {
+                    MaterialId           = op.MaterialId,
+                    ProductionDepartmentId = op.ProductionDepartmentId,
+                    RouteCode            = op.RouteCode,
+                    PathId               = op.PathId,
+                    OperationCode        = op.OperationCode,
+                    ResourceId           = syntheticResourceId,
+                    Priority             = 100,
+                    CapacityFactor       = 1.0m,
+                    IsPrimary            = false,
+                    IsActive             = true
+                });
+            }
+        }
+        return (expanded, rejectedManualSlots, rejectedManualSlotSamples);
+    }
+
+    // 冲刺 v1.9 RES-1：private→internal（ExpandManualSlotEligibility 参数，测试夹具构造用；无行为变更）。
+    internal sealed class ManualCapacitySlotKeyDto
     {
         public int ManualSlotId { get; set; }
         public int ProductionDepartmentId { get; set; }
@@ -14182,50 +14240,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         if (manualSlots.Count > 0)
         {
-            var rejectedManualSlots = 0;
-            var rejectedManualSlotSamples = new List<string>(5);
-            var opsByDeptOp = operations
-                .GroupBy(o => (o.ProductionDepartmentId, o.OperationName))
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            var expanded = new List<OperationResourceEligibility>(eligibility);
-            foreach (var slot in manualSlots)
-            {
-                if (!opsByDeptOp.TryGetValue((slot.ProductionDepartmentId, slot.OperationName), out var matchedOps))
-                    continue;
-
-                // Priority：设备(via ODS)小者优先；人工槽作为有限产能兜底，取较大固定值让真实设备优先（暂定，未 PM 裁决）。
-                // 【2026-10-17 J14-08 改造】越界槽**不再入 Solver**：原为「仅告警、照常合成」，
-                //   而 `1e9 + ManualSlotId` 溢出 int 后得到的是**负数**，`IsManualSlotId(负数)=false`
-                //   ⇒ 落库侧拆键判据恒假、负数 ResourceId 会被当成真实设备写进 `Task.ResourceId`（死分支）。
-                //   现改为跳过该槽（不写 eligibility、不参与评分），并聚合计数留痕。
-                if (!SolverResourceProjection.IsWithinManualSlotRange(slot.ManualSlotId))
-                {
-                    rejectedManualSlots++;
-                    if (rejectedManualSlotSamples.Count < 5)
-                        rejectedManualSlotSamples.Add(
-                            $"{slot.ManualSlotId}@{slot.ProductionDepartmentId}/{slot.OperationName}");
-                    continue;
-                }
-
-                var syntheticResourceId = SolverResourceProjection.ManualSlotResourceOffset + slot.ManualSlotId;
-                foreach (var op in matchedOps)
-                {
-                    expanded.Add(new OperationResourceEligibility
-                    {
-                        MaterialId           = op.MaterialId,
-                        ProductionDepartmentId = op.ProductionDepartmentId,
-                        RouteCode            = op.RouteCode,
-                        PathId               = op.PathId,
-                        OperationCode        = op.OperationCode,
-                        ResourceId           = syntheticResourceId,
-                        Priority             = 100,
-                        CapacityFactor       = 1.0m,
-                        IsPrimary            = false,
-                        IsActive             = true
-                    });
-                }
-            }
+            // 冲刺 v1.9 RES-1：展开纯函数抽出（行为逐字不变），供固定正反例直调。
+            var (expanded, rejectedManualSlots, rejectedManualSlotSamples) =
+                ExpandManualSlotEligibility(eligibility, operations, manualSlots);
             eligibility = expanded;
 
             if (rejectedManualSlots > 0)
@@ -22727,7 +22744,8 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             .Sum(c => c.SliceQty);
     }
 
-    private IReadOnlyList<PiStageQuantityBaseline> BuildPiStageQuantityBaselines(
+    // 冲刺 v1.9 PI 消费联验：private→internal，供 LPS.APS.Tests 走真实基线入口出联合验收表（无行为变更）。
+    internal IReadOnlyList<PiStageQuantityBaseline> BuildPiStageQuantityBaselines(
         IReadOnlyList<LogicalProductionDemand> demands,
         ContinuityFacts continuityFacts,
         IReadOnlyList<StageSequenceChain>? stageSequenceChains = null)

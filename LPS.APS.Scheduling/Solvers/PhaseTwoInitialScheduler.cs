@@ -490,6 +490,276 @@ internal class PhaseTwoInitialScheduler
         return true;
     }
 
+    /// <summary>
+    /// **2026-12-16 D1（v1.9 §1「合法无 OP 按 Stage WORK LT」）：在范围链内「纯 LT 尾段」判定。**
+    ///
+    /// <para><b>它补的是哪个缺口</b>：`BuildRoutingGraphs` 是**物料级**的
+    /// （`PhaseOneConstraintBuilder.cs:1304`）。同一物料只要**另有需求**从工序所在 Stage 起排，
+    /// 图就被建出来并共享 ⇒ 本需求 `TryGetRoutingGraphs` **命中** ⇒ 不走 `:1427` 的无图分支
+    /// ⇒ 起点段在图里无工序 ⇒ `GetOperationsFromStage` 空 ⇒ 全候选空 ⇒ `P2_NO_OPERATIONS` 整条未排。
+    /// 而本需求自己的**权威链**里，起点及其之后**一段工序都没有**，按冻结本应只形成 StageTimingNode。</para>
+    ///
+    /// <para><b>实测</b>：CYL/PV999745 的 251 裁空里 B 类 116 条即此形状
+    /// （单段链＝起点：CN6_MACH 90 / TJ_OUTS 18 / SH_MACH 8；工序行全在别厂 Stage：TJ_MACH 111 等；
+    /// 逐条载体核证 LT/MSDC/厂级 WORK 窗**全齐**）。反例
+    /// `K06D1OutOfChainRoutingTests.B跨需求污染_邻需求从工序段起排_本需求仍应只计时` 已复现。</para>
+    ///
+    /// <para><b>与 `IsRoutelessTimingOnly` 的唯一差别 = 条件③的口径</b>：
+    /// 那里用 `MaterialsWithRoutingInput`（**整个输入**含该物料工序行，物料级、未按链裁剪），
+    /// 本处改用**在范围链内**是否真有工序。条件③的原始用途（「有行却未建图 ⇒ 我方
+    /// `BuildRoutingGraphs` 缺陷，不得借无 Routing 掩盖」）**完整保留**：
+    /// 只要在范围链内**任何**一段带工序，本函数立刻返回 false。</para>
+    ///
+    /// <para><b>为什么不含混合链（A1 那 21 条）</b>：若起点无 OP 但**链序在后**有 OP，
+    /// 在范围链内就仍有工序 ⇒ 本函数返回 false，行为逐字不变。
+    /// 那类要「推进到首个有 OP 阶段起排」，而链首无 OP 段的 LT 目前**不登记为硬下界**
+    /// （`PhaseOneConstraintBuilder.cs:1010` / `:1013-1015`「链首不在 R09-③『中间』范围内，本次不扩」）
+    /// ⇒ 只推进起点会让 Task 在 `PlanningStart` 即开工＝**凭空起排**，比未排更坏。
+    /// 故 A1 须先经 0号位 批准扩 R09-③ 范围，本轮**不落半修**。</para>
+    ///
+    /// <para><b>不放宽任何真实缺配</b>：LT 缺一段、WORK 推不动、缺部门身份 ⇒ 一律 false（仍局部未排），
+    /// 与 `IsRoutelessTimingOnly` 用**同一个** `TryAdvanceByWorkHoursWithFactory`，
+    /// 保证「放行」与「Phase5 真能产出 StageTiming 段」同源，不产生「既未排也无时间」的静默丢失。</para>
+    /// </summary>
+    /// <param name="materialOpStagesInGraphs">
+    /// 本物料**已建出的图**里出现过的 StageCode 集合（部门锁定后、未按起点裁剪）。
+    /// 由调用点从 `plannedCandidates[].Graph.Operations` 现成取，不额外扫全表。
+    /// </param>
+    private static bool IsInScopePureLeadTimeTail(
+        LogicalProductionDemand demand,
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        DemandChainResolver.Index chainIndex,
+        HashSet<string> materialOpStagesInGraphs)
+    {
+        // 无起点身份 ⇒ 不判（与既有同口径，不猜链首）
+        if (string.IsNullOrWhiteSpace(demand.StartStageCode))
+        {
+            return false;
+        }
+
+        // 无工序行时无法把 StartOperationCode 映射到 Stage ⇒ 保守未排（与既有同口径）
+        if (!string.IsNullOrWhiteSpace(demand.StartOperationCode))
+        {
+            return false;
+        }
+
+        if (!DemandChainResolver.TryResolve(chainIndex, demand, out var chainStages, out _)
+            || chainStages.Count == 0)
+        {
+            return false;
+        }
+
+        if (!chainStages.Any(s => string.Equals(s.StageCode, demand.StartStageCode, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        var startSeq = chainStages
+            .Where(s => string.Equals(s.StageCode, demand.StartStageCode, StringComparison.Ordinal))
+            .Select(s => s.StageSeq)
+            .DefaultIfEmpty(0)
+            .Min();
+
+        var inScope = chainStages.Where(s => s.StageSeq >= startSeq).ToList();
+        if (inScope.Count == 0)
+        {
+            return false;
+        }
+
+        // ★ 在范围链内**任何**一段带工序 ⇒ 不是纯 LT 尾段（含 A1 混合链）⇒ 立即 false，行为不变。
+        //   这一步同时保住了条件③的原始用途：在范围内有行却没排上，仍按未排留待单独整改。
+        foreach (var step in inScope)
+        {
+            if (materialOpStagesInGraphs.Contains(step.StageCode))
+            {
+                return false;
+            }
+        }
+
+        // 逐段 LT + WORK 推进：与 IsRoutelessTimingOnly ② 逐字同源
+        var cu = request.PlanningStart;
+        var ltFacts = request.StageLeadTimes
+            .Where(f => f.MaterialId == demand.MaterialId)
+            .ToDictionary(f => f.StageCode, f => f, StringComparer.Ordinal);
+
+        foreach (var step in inScope)
+        {
+            if (!ltFacts.TryGetValue(step.StageCode, out var lt))
+            {
+                return false;
+            }
+
+            if (!StageTimingNodeBuilder.TryAdvanceByWorkHoursWithFactory(
+                    request, demand, step.StageCode, cu, lt.LeadTimeHours, out var cuEnd, out _,
+                    out var usedFactory, lt.IsLeadTimeOnly,
+                    stageFactoryIdByDemandStage: constraints.StageFactoryIdByDemandStage))
+            {
+                return false;
+            }
+
+            cu = cuEnd;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// **2026-12-16 D1-a 第二步（v1.9 执行函 §6 第 84 行「支持 LT→OP」）：链首无 OP 段 ⇒ 推进起点。**
+    ///
+    /// <para><b>补的缺口</b>：起点 Stage 在权威链内、本身**合法无工序**，而**链序在后**的 Stage 有工序
+    /// ⇒ `GetOperationsFromStage` 按起点裁出空列表 ⇒ 全候选空 ⇒ `P2_NO_OPERATIONS` **整条误判未排**。
+    /// 实测 CYL/PV999745 的 251 裁空里 A1 **21 条**（BJ_MACH 13 / BJ_EXTRU 8）即此形状。</para>
+    ///
+    /// <para><b>与第一步的分工</b>：第一步（r15096）在 Phase1 把链首段以 `FromStageCode = 空` **登记**；
+    /// 本步消费它 —— ①把起点推进到该段的 `ToStageCode`（首个有 Routing 的 Stage）；
+    /// ②把链首各 leg 的 LT 按 Stage 真实厂/Dept/WORK 小时**逐段推**成硬下界
+    /// （见 <see cref="TryResolveRoutelessHeadFloor"/>，施加在 `ScheduleDemandOperationsCore`）。
+    /// **两件必须同时做**：只推进起点会让 Task 在 `PlanningStart` 即开工＝**跳过前置工艺时间**，比未排更坏。</para>
+    ///
+    /// <para><b>为什么不走 `RoutelessLeadTimePolicy`</b>：`FindLegs:184` 要求 from/to **均非空**
+    /// ⇒ 链首段（From 空）与链尾段（To 空）它一律取不到。本处**直接读登记表**，
+    /// 推时仍用与 `IsRoutelessTimingOnly` / Phase5 **同一个** `TryAdvanceByWorkHoursWithFactory`。</para>
+    ///
+    /// <para><b>不放宽任何真实缺配</b>：缺链 / 起点不在链内 / 有工序级起点 / 链首段未登记 /
+    /// 任一 leg 缺 LT 或 WORK 推不动 / 目标 Stage 不在本候选图内 ⇒ 一律 false（**保持原未排**）。
+    /// **A/B 续排**（`IsContinuation`）与**带 PI 身份**的需求一律不推进：前者起点是执行进度事实、
+    /// 后者 PI 数量闸按 `(PI, 物料, StartStageCode)` 记账，改起点会把量记到别的 Stage 账上。</para>
+    /// </summary>
+    /// <param name="headToStageCode">推进后的起点 Stage（= 链首段的 `ToStageCode`）。</param>
+    private static bool TryResolveRoutelessHeadAdvance(
+        LogicalProductionDemand demand,
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        DemandChainResolver.Index chainIndex,
+        RoutingGraph graph,
+        out string headToStageCode)
+    {
+        headToStageCode = string.Empty;
+
+        // 续排起点 = 执行进度事实（5号位 交付），不是可推导的工艺位置 ⇒ 不猜、不改身份。
+        if (demand.IsContinuation)
+        {
+            return false;
+        }
+
+        // PI 法定数量闸的目标 Stage 就是 StartStageCode（`FormExecutionBatches`）⇒ 本轮不动带 PI 的需求。
+        if (!string.IsNullOrWhiteSpace(demand.ProductionInstructionNo))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(demand.StartStageCode))
+        {
+            return false;
+        }
+
+        // 有工序级起点 ⇒ 无法把它映射到推进后的 Stage（与既有 routeless 判定同口径，保守未排）。
+        if (!string.IsNullOrWhiteSpace(demand.StartOperationCode))
+        {
+            return false;
+        }
+
+        if (!constraints.RoutelessLeadStepsByDemand.TryGetValue(demand.LogicalDemandKey, out var steps)
+            || steps is null)
+        {
+            return false;
+        }
+
+        // 链首段：`FromStageCode` 为空（Phase1 `BuildRoutelessLeadSteps` 的对称分支登记）。
+        ConstraintContext.RoutelessLeadStep? head = null;
+        foreach (var step in steps)
+        {
+            if (step.FromStageCode.Length == 0 && step.ToStageCode.Length > 0)
+            {
+                head = step;
+                break;
+            }
+        }
+
+        if (head is null || head.Value.Legs is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        var toStage = head.Value.ToStageCode;
+
+        // 目标 Stage 必须**真有工序**，否则推进后仍裁空（不做无意义的改道）。
+        var hasOpsAtTarget = false;
+        foreach (var key in graph.Operations.Keys)
+        {
+            if (string.Equals(key.StageCode, toStage, StringComparison.Ordinal))
+            {
+                hasOpsAtTarget = true;
+                break;
+            }
+        }
+
+        if (!hasOpsAtTarget)
+        {
+            return false;
+        }
+
+        // 权威链：目标必须**严格在起点之后**（链序），且起点自身在链内。
+        if (!DemandChainResolver.TryResolve(chainIndex, demand, out var chainStages, out _)
+            || chainStages.Count == 0)
+        {
+            return false;
+        }
+
+        var startSeq = int.MaxValue;
+        var toSeq = int.MaxValue;
+        foreach (var s in chainStages)
+        {
+            if (string.Equals(s.StageCode, demand.StartStageCode, StringComparison.Ordinal) && s.StageSeq < startSeq)
+            {
+                startSeq = s.StageSeq;
+            }
+
+            if (string.Equals(s.StageCode, toStage, StringComparison.Ordinal) && s.StageSeq < toSeq)
+            {
+                toSeq = s.StageSeq;
+            }
+        }
+
+        if (startSeq == int.MaxValue || toSeq == int.MaxValue || toSeq <= startSeq)
+        {
+            return false;
+        }
+
+        // 链首各 leg 必须逐段可证（缺 LT / WORK 推不动 ⇒ 不推进，保持原未排，**不臆造 0 或 72h**）。
+        if (!TryResolveRoutelessHeadFloor(demand, request, constraints, head.Value.Legs, out _))
+        {
+            return false;
+        }
+
+        headToStageCode = toStage;
+        return true;
+    }
+
+    /// <summary>
+    /// 把**链首无 OP 段**的提前期按 Stage 真实厂/Dept/WORK 小时逐段推成**硬下界**。
+    ///
+    /// <para>从 `request.PlanningStart` 起算 —— 链首段之前没有任何真实 Task，它就是本需求的时间原点。
+    /// 与 `IsRoutelessTimingOnly:466` / `IsInScopePureLeadTimeTail:581` **同源同函数**，
+    /// 保证「放行的下界」与「Phase5 真能产出的 StageTiming 段」不是两套算法。</para>
+    ///
+    /// <para><b>LT = 0 是合法命中值</b>（时间确定、不需要 WORK 窗），由
+    /// `TryAdvanceByWorkHoursWithFactory:939` 原样处理；**缺 LT**（`LeadTimeResolved=false`）
+    /// 或 WORK 推不动 ⇒ 返回 false，调用方**不得**据此排程。</para>
+    /// </summary>
+    private static bool TryResolveRoutelessHeadFloor(
+        LogicalProductionDemand demand,
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        IReadOnlyList<ConstraintContext.RoutelessLeadLeg> legs,
+        out DateTime floor)
+        // 2026-12-16：链首段推时收进 `RoutelessLeadTimePolicy.TryAdvanceLegs` 唯一实现 ——
+        //   Phase5 压实/段优化要读同一条下界（见 `AdvanceHead`），各写一份迟早分叉（本类立类原则）。
+        //   语义逐字不变：从 PlanningStart 起逐 leg 推，任一未解析/推不动 ⇒ false、floor 原值。
+        => RoutelessLeadTimePolicy.TryAdvanceLegs(
+            request, constraints, demand, legs, request.PlanningStart, out floor);
+
     private static void RecordPhase2Block(ConstraintContext constraints, string? demandKey, string text)
     {
         if (string.IsNullOrEmpty(demandKey)) return;
@@ -1516,6 +1786,11 @@ internal class PhaseTwoInitialScheduler
             //   真实记忆化还要求占用基线/前置承接/Setup 邻居等另外几项相等，只会比这个数更小。
             //   纯观测：不影响候选顺序、不影响择优、不改任何上下文。
             var opSignatureSeen = new HashSet<string>(StringComparer.Ordinal);
+            // ── 2026-12-16 D1-a 第二步：链首无 OP 段推进后的**有效起点 Stage**（逐候选 Path 一份）──
+            //   未推进的候选沿用原 `StartStageCode` ⇒ 既有行为逐字不变。
+            //   下游 `RunCandidate` 据此把链首 LT 推成硬下界（见 `ScheduleDemandOperationsCore`），
+            //   保证「按哪个 Stage 裁的工序」与「按哪个 Stage 前置的时间」**同源**。
+            var effectiveStartStageByCandidate = new Dictionary<int, string>();
             foreach (var (pathKey, graph) in candidatePaths)
             {
                 var ops = GetOperationsFromStage(
@@ -1525,6 +1800,40 @@ internal class PhaseTwoInitialScheduler
                     constraints,
                     out var reason,
                     actualDemand.RequiredStageCode);
+
+                // ── 2026-12-16 D1-a 第二步（v1.9 执行函 §6 第 84 行「支持 **LT→OP**」）──────────
+                //   实测 251 条裁空里 **21 条混合链**：起点 Stage 在权威链内、本身合法无工序行
+                //   （BJ_EXTRU 8 / BJ_MACH 13），链序在后的 Stage 有工序行 ⇒ 曾被整条误判 P2_NO_OPERATIONS。
+                //   现按冻结推进起点到**首个有 OP 的阶段**；链首无 OP 段的 LT 由第一步（r15096）
+                //   在 Phase1 以 `FromStageCode=空` 登记，本步在 `ScheduleDemandOperationsCore`
+                //   把它推成**硬下界**（正排/倒排/MIXED 同一收口）⇒ **不会**在 PlanningStart 即开工。
+                //   ⚠ 权威层级更正：Phase1 原注释「链首…本次不扩」是 **2026-10-29 那一轮的自我限制**，
+                //     v1.9 文末「本版完整替代 v1.8 实施要求」⇒ 以 v1.9 为准，此项属已分派的活儿。
+                //   任一前提不成立（缺链/缺LT/WORK推不动/续排/带PI/目标Stage无工序）⇒ **保持原未排**。
+                var effectiveStartStage = actualDemand.StartStageCode;
+                //   ⚠ 闸**只看 `ops.Count == 0`，不看 `reason`**：起点 Stage 在图里不存在时
+                //     `GetOperationsFromStage:3818` 给的是**业务失败原因**（"StartStageCode 不存在于 Routing"），
+                //     而 `reason == null` 专指**图有环**（技术失败）。A1 恰恰是前者
+                //     ⇒ 若把推进挂在 `reason == null` 上，本修复**永远进不去**（实测已中招并改正）。
+                //     有环时 `TryResolveRoutelessHeadAdvance` 仍会放行，但随后按新起点重裁**依旧为空**
+                //     ⇒ 落回下方既有 `ops.Count == 0 && reason == null` 的 P2_ROUTING_CYCLE 分支，口径不变。
+                if (ops.Count == 0
+                    && TryResolveRoutelessHeadAdvance(
+                        actualDemand, request, constraints, chainIndex, graph, out var headToStage))
+                {
+                    ops = GetOperationsFromStage(
+                        headToStage,
+                        actualDemand.StartOperationCode,
+                        graph,
+                        constraints,
+                        out reason,
+                        actualDemand.RequiredStageCode);
+
+                    if (ops.Count > 0)
+                    {
+                        effectiveStartStage = headToStage;
+                    }
+                }
 
                 if (ops.Count == 0 && reason == null)
                 {
@@ -1585,6 +1894,7 @@ internal class PhaseTwoInitialScheduler
                 }
 
                 plannedCandidates.Add((pathKey, graph, ops));
+                effectiveStartStageByCandidate[plannedCandidates.Count - 1] = effectiveStartStage;
 
                 // 2026-11-07 v5.0 A3：登记本条候选（下标在 Add 之前 = 原下标）。
                 SolverDiagnostics.CountRoutingCandidate(
@@ -1593,6 +1903,22 @@ internal class PhaseTwoInitialScheduler
 
             if (plannedCandidates.All(p => p.Ops.Count == 0))
             {
+                // ── 2026-12-16 D1（v1.9 §1「合法无 OP 按 Stage WORK LT」）──
+                //   图是**物料级**共享的：同物料邻需求从工序段起排就会把图建出来，
+                //   于是本需求走不到 `:1427` 的无图分支，起点段合法无 OP 却被判 P2_NO_OPERATIONS。
+                //   此处补一次**在范围链内纯 LT 尾段**判定：成立则与无图分支同处理（`continue`，
+                //   不计未排、不造 Task，由 Phase5 `StageTimingNodeBuilder` 产 StageTiming 段）。
+                //   ⚠ 只放行「在范围链内一段工序都没有」；混合链（链序在后有 OP）仍返回 false，
+                //     行为逐字不变（那类须先扩 R09-③ 到链首，已列请示）。
+                var opStagesInGraphs = new HashSet<string>(
+                    plannedCandidates.SelectMany(p => p.Graph.Operations.Keys.Select(k => k.StageCode)),
+                    StringComparer.Ordinal);
+                if (IsInScopePureLeadTimeTail(
+                        actualDemand, request, constraints, chainIndex, opStagesInGraphs))
+                {
+                    continue;
+                }
+
                 // S26：全部候选的 StartStage/StartOperation 均非法 ⇒ 业务 Unscheduled（非技术失败，不静默回退）
                 result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
                 RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
@@ -2170,7 +2496,8 @@ internal class PhaseTwoInitialScheduler
                     planCandidates, actualDemand, plannedCandidates, direction, constraints,
                     resourceOccupancy, result.ScheduledTasks, allocationTaskShare, demandByKey,
                     request, dynamicMaterialFloor, stageOverlap, mergeAllowed, batchPolicy,
-                    cancellationToken);
+                    cancellationToken,
+                    effectiveStartStageByCandidate: effectiveStartStageByCandidate);
                 formation = pickedBatchPlan.Formation;
             }
 
@@ -2447,7 +2774,8 @@ internal class PhaseTwoInitialScheduler
                     constraints.ChosenBatchRoutePaths, constraints.ChosenRoutePaths,
                     reservationSink: batchSupplyCommitted,
                     reservationDetailSink: batchSupplyCommittedDetails,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken,
+                    effectiveStartStageByCandidate: effectiveStartStageByCandidate);
                 SolverDiagnostics.HotspotEnd(swRunDirect, SolverDiagnostics.Hotspot.LandingRunDirect);
             }
 
@@ -3008,6 +3336,9 @@ internal class PhaseTwoInitialScheduler
         // 2026-12-09（0号位 v2.30 §G6）：PI 累计账随结果交出，供检查点保全。
         //   纯只读快照（键 `PI|MaterialId|Stage`），不改账、不改任何判定。
         result.PiStageCommitted = piStageLedger.Snapshot();
+        // 2026-12-16（0号位 v1.9 §6.2 / H2）：逐需求归属明细一并交给 Phase5，
+        //   使「局部撤销某需求」能精确扣回 PI 账，而不是按净量瞎减、误扣同键其它需求。
+        result.PiStageCommittedByDemand = piStageLedger.SnapshotByDemand();
 
         return result;
     }
@@ -4069,7 +4400,8 @@ internal class PhaseTwoInitialScheduler
         bool isTrial = false,   // 2026-10-20 二十八刀：`scheduledTasks` 是**试排副本**（候选擂台）还是权威真表
         IDictionary<string, decimal>? reservationSink = null,   // v2.21 §3.1-3：本方案逐批实际预留（仅落定调用方传入）
         IDictionary<(string ChildKey, string SourceId), decimal>? reservationDetailSink = null,   // v2.23 §2.1：同上，逐来源明细
-        CancellationToken cancellationToken = default)   // 2026-10-26 第十二刀：取消令牌（透传给 `RunDemandSchedule` → 合批擂台锚点循环）
+        CancellationToken cancellationToken = default,   // 2026-10-26 第十二刀：取消令牌（透传给 `RunDemandSchedule` → 合批擂台锚点循环）
+        IReadOnlyDictionary<int, string>? effectiveStartStageByCandidate = null)   // 2026-12-16 D1-a 第二步：逐候选「链首推进后的起点 Stage」；null/未命中 ⇒ 沿用原起点（零回归）
     {
         // 2026-10-19 性能定位：本方法总调用次数（两个调用点：`:846` 多批落定路径 + `:1641` 批方案候选试排）。
         SolverDiagnostics.CountRunBatchPlanInvocation();
@@ -4107,6 +4439,9 @@ internal class PhaseTwoInitialScheduler
         // v2.21 §3.1-3：本方案内**逐批**累计的共享供给预留（额度必须跨批累加，
         //   否则第二批会把第一批已吃掉的份额再算一遍）。
         var batchSupplyAccumulated = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        // 2026-12-16：本方案内**已落定批**的净量累计，供逐批必要量做累计差分（消除截断误差累积）。
+        //   只在真实落定点递增（与 batchSupplyAccumulated 同两处），失败批不计入。
+        var landedAttemptQty = 0m;
         // 0号位 v2.23 §2.1：与上面同源的**逐来源**明细（成功批才累计；落定调用方据此提交）。
         var batchSupplyAccumulatedDetails = new Dictionary<(string ChildKey, string SourceId), decimal>();
         var batchSupplyFallbackReported = new HashSet<string>(StringComparer.Ordinal);
@@ -4175,7 +4510,9 @@ internal class PhaseTwoInitialScheduler
                 parentNetOutputQty: actualDemand.NetOutputQty,
                 extraConsumedByChild: batchSupplyAccumulated,
                 // 0号位 v2.24 §2.1-1：逐来源份额同样叠进只读视图，否则第二批起被迫回落旧前缀。
-                extraConsumedBySource: batchSupplyAccumulatedDetails);
+                extraConsumedBySource: batchSupplyAccumulatedDetails,
+                // 2026-12-16：已落定批净量累计 ⇒ 本批必要量按累计差分算，总和不产生截断残差。
+                attemptedQtyBefore: landedAttemptQty);
             if (batchSupplyStatus == SharedSupplyFloorStatus.SupplyUnreached)
             {
                 constraints.TraceNotes.Add(new SolveTraceNote
@@ -4416,10 +4753,40 @@ internal class PhaseTwoInitialScheduler
                 SolverDiagnostics.HotspotEnd(swPrep, SolverDiagnostics.Hotspot.TrialPrep);
 
                 long swDemand = SolverDiagnostics.HotspotStart();
+                // ── 2026-12-16 D1-a 第二步：本候选若按「链首无 OP 段」推进过起点，
+                //   把该段 LT 推成**硬下界**并入物料下界（`batchFloor` 本就是「只抬不降」的物料时间下界）。
+                //   收口在 `ScheduleDemandOperationsCore` ⇒ 正排 / 倒排 / MIXED **三条路同一约束**。
+                //   未推进的候选 floor 原样 ⇒ 既有行为逐字不变。
+                var candidateFloor = batchFloor;
+                if (effectiveStartStageByCandidate is not null
+                    && effectiveStartStageByCandidate.TryGetValue(candidateIndex, out var effStartStage)
+                    && !string.Equals(effStartStage, batchDemand.StartStageCode, StringComparison.Ordinal)
+                    && constraints.RoutelessLeadStepsByDemand.TryGetValue(
+                        batchDemand.LogicalDemandKey, out var headSteps))
+                {
+                    foreach (var headStep in headSteps)
+                    {
+                        if (headStep.FromStageCode.Length != 0
+                            || !string.Equals(headStep.ToStageCode, effStartStage, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        if (TryResolveRoutelessHeadFloor(
+                                batchDemand, request, constraints, headStep.Legs, out var headFloor)
+                            && headFloor > candidateFloor)
+                        {
+                            candidateFloor = headFloor;
+                        }
+
+                        break;
+                    }
+                }
+
                 var produced = RunDemandSchedule(
                     batchDemand, ops, graph, candidateDirection, trialConstraints, trialOccupancy,
                     trialTasks, trialShares, demandByKey, request.PlanningStart, request.PlanningEnd,
-                    batchFloor, stageOverlap, allowMergeForThisBatch,
+                    candidateFloor, stageOverlap, allowMergeForThisBatch,
                     out var mergedIntoTask, out replacedTaskTable, batch.BatchDraftKey,
                     requireIdentityPreserving, trialOccupancyPristine, request, batchGroupsIndex,
                     cancellationToken);
@@ -4859,10 +5226,16 @@ internal class PhaseTwoInitialScheduler
                         batchSupplyAccumulatedDetails.GetValueOrDefault(d.Key) + d.Value;
                 }
 
+                // 2026-12-16：Merge 落定同样计入已落定净量（与上面预留累计同一落定点）。
+                landedAttemptQty += batch.NetOutputQty;
+
                 // Merge 成功：本批无新 Task（份额已并入既有 Task），继续下一批。
                 landedBatchIndices.Add(batchIndex);
                 continue;
             }
+
+            // 2026-12-16：新 Task 落定同样计入已落定净量（与下面预留累计同一落定点）。
+            landedAttemptQty += batch.NetOutputQty;
 
             landedBatchIndices.Add(batchIndex);
             SolverDiagnostics.CountTaskTableAppended();
@@ -5056,7 +5429,8 @@ internal class PhaseTwoInitialScheduler
         StageOverlapParams stageOverlap,
         bool mergeAllowed,
         BatchPolicyRuleSnapshot? policy,   // R-2：经济软层需要经济 Min/Max/Preferred
-        CancellationToken cancellationToken = default)   // 2026-10-26 第十二刀：取消令牌（透传给每个候选的 `RunBatchPlan`）
+        CancellationToken cancellationToken = default,   // 2026-10-26 第十二刀：取消令牌（透传给每个候选的 `RunBatchPlan`）
+        IReadOnlyDictionary<int, string>? effectiveStartStageByCandidate = null)   // 2026-12-16 D1-a 第二步：原样透传给 `RunBatchPlan`
     {
         var realTimeline = constraints.ProductTimeline;
         var traceNotesWatermark = constraints.TraceNotes.Count;
@@ -5154,7 +5528,8 @@ internal class PhaseTwoInitialScheduler
                     trialOccupancyPristine, isTrial: true,
                     reservationSink: trialReservations,
                     reservationDetailSink: trialReservationDetails,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken,
+                    effectiveStartStageByCandidate: effectiveStartStageByCandidate);
             }
             finally
             {
@@ -6337,7 +6712,28 @@ internal class PhaseTwoInitialScheduler
             // 不占资源、保留工艺时间走链 —— 以 currentEndTime 为锚倒推产 ResourceId=NULL 的 Task，不判失败。
             if (IsNonResourceMode(operation.OperationPlanningMode))
             {
-                var nonResourceTask = CreateNonResourceTask(demand, operation, currentEndTime, backward: true, batchDraftKey);
+                // ── 2026-12-16 D1-a 第二步：非资源工序倒排**同样服从物料/前置硬下界** ──
+                //   【实测缺口】本分支此前**完全不读** `materialEarliestTime`：锚点直接取 `currentEndTime`
+                //   （交期派生）⇒ 交期紧时 Task 开工可早于物料可用/前置工艺完成时刻。
+                //   有限产能资源分支有这道闸（`candidateStart < materialEarliestTime ⇒ 放弃该资源`），
+                //   非资源分支没有 ⇒ 同一份下界两类工序**口径不一致**。
+                //   本次把链首无 OP 段的 LT 推成硬下界后，该缺口会让 A1 修复退化成**半修**
+                //   （反例 `A1第二步_倒排交期早于前置完成_仍不得早于链首LT下界` 实测开工 00:50 < 下界 07:00）。
+                //   【口径】与资源分支同向：**宁可延到交期之后（如实产延期），也不得早于硬下界**。
+                //   资源分支是「放弃 ⇒ 未排」，非资源工序不占资源、没有「找不到槽」这回事，
+                //   故取**下界夹取**（把锚点抬到刚好让开工落在下界上），不新造未排。
+                var nonResourceFloor = materialEarliestTime > planningStart ? materialEarliestTime : planningStart;
+                var nonResourceAnchor = currentEndTime;
+                if (nonResourceFloor > DateTime.MinValue)
+                {
+                    var probe = CreateNonResourceTask(demand, operation, nonResourceAnchor, backward: true, batchDraftKey);
+                    if (probe.PlannedStartTime < nonResourceFloor)
+                    {
+                        nonResourceAnchor += nonResourceFloor - probe.PlannedStartTime;
+                    }
+                }
+
+                var nonResourceTask = CreateNonResourceTask(demand, operation, nonResourceAnchor, backward: true, batchDraftKey);
                 tasks.Insert(0, nonResourceTask);   // 倒序插入
                 // 更新倒排锚：本工序开始时间（含 LagTime）
                 currentEndTime = nonResourceTask.PlannedStartTime;
@@ -8947,7 +9343,16 @@ internal class PhaseTwoInitialScheduler
     public sealed class PiStageCommitLedger
     {
         private readonly Dictionary<(string Pi, int MaterialId, string Stage), decimal> _committed = new();
-        private readonly List<((string Pi, int MaterialId, string Stage) Key, decimal Qty)> _journal = new();
+        private readonly List<((string Pi, int MaterialId, string Stage) Key, decimal Qty, string? DemandKey)> _journal = new();
+
+        // ── 2026-12-16（0号位 v1.9 §6.2 / H2「释放/重建 PiStageCommit」）：**逐需求归属明细** ──
+        //   原账只有 (PI × 物料 × Stage) 的**聚合**累计：同一键上多个需求的登记被加在一起，
+        //   Phase5 局部撤销某个需求时**无从知道该扣多少**（按净量直接减会误扣同键其它需求）。
+        //   故登记时同时记下「这笔量属于哪个需求」，键 = `LogicalDemandKey`
+        //   （与四本共享供给账的 Parent、Task.SourceDraftId **同一身份口径**）。
+        //   ⚠ 纯增量：不传 demandKey 时本表不写，聚合账与日志行为逐字不变。
+        private readonly Dictionary<string, Dictionary<(string Pi, int MaterialId, string Stage), decimal>> _byDemand =
+            new(StringComparer.Ordinal);
 
         /// <summary>该 (PI × 物料 × Stage) 在本 Run 内**已形成批**的累计量（无记录 ⇒ 0）。</summary>
         public decimal Committed(string pi, int materialId, string stage)
@@ -8956,14 +9361,30 @@ internal class PhaseTwoInitialScheduler
         /// <summary>已登记身份条目数（= 日志长度；供测试与诊断）。</summary>
         public int JournalLength => _journal.Count;
 
-        /// <summary>按身份登记一批已形成的量（非正量不登记）。</summary>
-        public void Commit(string pi, int materialId, string stage, decimal qty)
+        /// <summary>
+        /// 按身份登记一批已形成的量（非正量不登记）。
+        /// <para><paramref name="demandKey"/>（2026-12-16，v1.9 H2）：本笔登记所属需求的
+        /// `LogicalDemandKey`。传入即同时记**逐需求归属**，供 Phase5 局部撤销时精确扣回；
+        /// 不传（null/空）⇒ 只记聚合账，行为与改前逐字一致。</para>
+        /// </summary>
+        public void Commit(string pi, int materialId, string stage, decimal qty, string? demandKey = null)
         {
             if (qty <= 0m) return;
 
             var key = (pi, materialId, stage);
             _committed[key] = Committed(pi, materialId, stage) + qty;
-            _journal.Add((key, qty));
+            _journal.Add((key, qty, demandKey));
+
+            if (!string.IsNullOrEmpty(demandKey))
+            {
+                if (!_byDemand.TryGetValue(demandKey!, out var perKey))
+                {
+                    perKey = new Dictionary<(string Pi, int MaterialId, string Stage), decimal>();
+                    _byDemand[demandKey!] = perKey;
+                }
+                perKey[key] = perKey.TryGetValue(key, out var pv) ? pv + qty : qty;
+            }
+
             SolverDiagnostics.CountPiStageLedgerCommit();
         }
 
@@ -8981,9 +9402,21 @@ internal class PhaseTwoInitialScheduler
 
             for (var i = _journal.Count - 1; i >= mark; i--)
             {
-                var (key, qty) = _journal[i];
+                var (key, qty, demandKey) = _journal[i];
                 var remain = _committed[key] - qty;
                 if (remain == 0m) _committed.Remove(key); else _committed[key] = remain;
+
+                // 逐需求归属与聚合账**同笔对称扣回**（v1.9 H2）：否则撤销后归属明细虚高，
+                //   Phase5 再按它扣就会把别人的量扣掉。
+                if (!string.IsNullOrEmpty(demandKey)
+                    && _byDemand.TryGetValue(demandKey!, out var perKey)
+                    && perKey.TryGetValue(key, out var pv))
+                {
+                    var left = pv - qty;
+                    if (left > 0m) perKey[key] = left; else perKey.Remove(key);
+                    if (perKey.Count == 0) _byDemand.Remove(demandKey!);
+                }
+
                 _journal.RemoveAt(i);
             }
             SolverDiagnostics.CountPiStageLedgerRollback();
@@ -9005,12 +9438,40 @@ internal class PhaseTwoInitialScheduler
             return snapshot;
         }
 
+        /// <summary>
+        /// **逐需求归属只读快照**（2026-12-16，0号位 v1.9 §6.2 / H2）：
+        /// `LogicalDemandKey → [(PI, 物料, Stage, 该需求在该键上的累计量)]`。
+        /// <para>Phase5 局部撤销某需求时据此**精确扣回**它自己那几笔，不动同键其它需求。
+        /// 只读：不登记、不回滚、不改内部字典。</para>
+        /// <para>⚠ 与 <see cref="Snapshot"/> 的关系：本表逐需求求和 == 聚合账（同笔登记、同笔回滚）。
+        /// 未传 demandKey 的登记**不在本表**（历史调用方 / 测试夹具），此时聚合账仍完整。</para>
+        /// </summary>
+        public Dictionary<string, List<(string Pi, int MaterialId, string Stage, decimal Qty)>> SnapshotByDemand()
+        {
+            var snapshot = new Dictionary<string, List<(string Pi, int MaterialId, string Stage, decimal Qty)>>(
+                _byDemand.Count, StringComparer.Ordinal);
+            foreach (var kv in _byDemand)
+            {
+                var rows = new List<(string Pi, int MaterialId, string Stage, decimal Qty)>(kv.Value.Count);
+                foreach (var e in kv.Value) rows.Add((e.Key.Pi, e.Key.MaterialId, e.Key.Stage, e.Value));
+                snapshot[kv.Key] = rows;
+            }
+
+            return snapshot;
+        }
+
         /// <summary>候选试排隔离：深拷贝一份独立账（试排的登记不污染真实账）。</summary>
         public PiStageCommitLedger Clone()
         {
             var copy = new PiStageCommitLedger();
             copy._journal.AddRange(_journal);
             foreach (var kv in _committed) copy._committed[kv.Key] = kv.Value;
+            foreach (var kv in _byDemand)
+            {
+                var perKey = new Dictionary<(string Pi, int MaterialId, string Stage), decimal>(kv.Value.Count);
+                foreach (var e in kv.Value) perKey[e.Key] = e.Value;
+                copy._byDemand[kv.Key] = perKey;
+            }
             return copy;
         }
     }
@@ -9467,7 +9928,8 @@ internal class PhaseTwoInitialScheduler
         //   登记粒度 = **需求级批形成**（不是逐 Operation）⇒ 同一批展开成 N 条 Task 只扣**一次**。
         if (ledger is not null && !string.IsNullOrWhiteSpace(piNo) && !string.IsNullOrWhiteSpace(targetStage))
         {
-            ledger.Commit(piNo!, demand.MaterialId, targetStage!, total);
+            // v1.9 H2：带上需求身份，供 Phase5 局部撤销时精确扣回（不改变聚合账数值）。
+            ledger.Commit(piNo!, demand.MaterialId, targetStage!, total, demand.LogicalDemandKey);
         }
 
         // 2026-10-12（应 2号位《门禁通电接线回执》§三）：**有策略路径的「放行」也必须有计数器**。
@@ -9655,7 +10117,9 @@ internal class PhaseTwoInitialScheduler
         // 过闸 ⇒ 登记本 Run 新增 Stage 批的累计占用（与正常路径同口径：一次批形成 = 至多一次登记）。
         if (ledger is not null && !string.IsNullOrWhiteSpace(demand.StartStageCode))
         {
-            ledger.Commit(demand.ProductionInstructionNo!, demand.MaterialId, demand.StartStageCode, qc);
+            // v1.9 H2：与正常路径同口径带上需求身份（B-010 兜底批同样要能被精确撤销）。
+            ledger.Commit(demand.ProductionInstructionNo!, demand.MaterialId, demand.StartStageCode, qc,
+                demand.LogicalDemandKey);
         }
 
         // 适用 ⇒ **一个** Stage 执行批候选（Q_C 原值，不伪造 Min/Max/Preferred、不额外优化拆合）。
@@ -10161,10 +10625,15 @@ internal class PhaseTwoInitialScheduler
         decimal attemptQty = 0m,
         decimal parentNetOutputQty = 0m,
         IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null,
-        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null,
+        // 2026-12-16（0号位 补丁说明「修首个错误提交点」）：本方案内**已落定批**的净量累计。
+        //   用于把逐批必要量改为**累计差分**，消除各批独立除法的截断误差累积。
+        //   默认 0 ⇒ 单批/首批与改前逐字相同。
+        decimal attemptedQtyBefore = 0m)
         => TryApplySharedSupplyFloorCore(
             request, scheduledTasks, demandKey, constraints, pendingReservations, fallbackReported,
-            ref floor, out _, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource);
+            ref floor, out _, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource,
+            attemptedQtyBefore);
 
     /// <summary>
     /// 同上，并带出**检查时选中的逐来源份额**（0号位 v2.23 §2.1）。
@@ -10182,10 +10651,12 @@ internal class PhaseTwoInitialScheduler
         decimal attemptQty = 0m,
         decimal parentNetOutputQty = 0m,
         IReadOnlyDictionary<string, decimal>? extraConsumedByChild = null,
-        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null,
+        decimal attemptedQtyBefore = 0m)
         => TryApplySharedSupplyFloorCore(
             request, scheduledTasks, demandKey, constraints, pendingReservations, fallbackReported,
-            ref floor, out reservationDetails, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource);
+            ref floor, out reservationDetails, attemptQty, parentNetOutputQty, extraConsumedByChild, extraConsumedBySource,
+            attemptedQtyBefore);
 
     private static SharedSupplyFloorStatus TryApplySharedSupplyFloorCore(
         DomainSolveRequest request,
@@ -10203,7 +10674,8 @@ internal class PhaseTwoInitialScheduler
         //   只加总量（v2.21 的 `extraConsumedByChild`）会让「总量含先批、来源账不含」
         //   ⇒ 逐来源分支必然对不上 ⇒ 第二批起被迫回落旧前缀（顺序错位的根源）。
         //   这里把逐来源也叠成**只读覆盖层**，全局账一动不动。
-        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null)
+        IReadOnlyDictionary<(string ChildKey, string SourceId), decimal>? extraConsumedBySource = null,
+        decimal attemptedQtyBefore = 0m)
     {
         reservationDetails = new Dictionary<(string ChildKey, string SourceId), decimal>();
         var edges = new List<(string ChildKey, decimal RequiredQty, decimal LagMinutes)>();
@@ -10276,8 +10748,19 @@ internal class PhaseTwoInitialScheduler
             {
                 var own = ownCommittedByChild.TryGetValue(e.ChildKey, out var ownQty) ? ownQty : 0m;
                 var remaining = Math.Max(0m, e.RequiredQty - own);
+                // ── 2026-12-16（0号位 补丁说明「若账写入/回滚不符，修首个错误提交点」）──────────
+                //   实测根因：本行原为 `RequiredQty * attemptQty / parentNetOutputQty`，**每批独立除法**。
+                //   父件净量不能整除时（实测 201 = 3×67），各批 28 位截断误差**不互相补偿**，
+                //   三批以上累加即偏离整值 ±1E-28（Run999622 失败边 24512→769699 实测
+                //   available=1.9999999999999999999999999999、shortfall=1E-28）。
+                //   修法：**累计差分**（望远镜求和）
+                //     need_i = R×(前批累计+本批)/N − R×(前批累计)/N
+                //   ⇒ Σ need_i ≡ R×(已落定总量)/N；全部落定时精确等于 R，消除累积残差。
+                //   **不改容差、不放松校验、不删必要边**；部分落定时 Σ<R 的差额仍是真实未排，不补造。
+                //   attemptedQtyBefore 默认 0 ⇒ 单批/首批与改前逐字相同。
                 var need = parentNetOutputQty > 0m
-                    ? e.RequiredQty * attemptQty / parentNetOutputQty
+                    ? e.RequiredQty * (attemptedQtyBefore + attemptQty) / parentNetOutputQty
+                      - e.RequiredQty * attemptedQtyBefore / parentNetOutputQty
                     : Math.Min(remaining, attemptQty);
                 requestedQtyByChild[e.ChildKey] = Math.Min(remaining, Math.Max(0m, need));
             }
@@ -14303,6 +14786,17 @@ internal class InitialScheduleResult
     /// 早期出口（全域成环）不填，保持空表 —— 不伪造。</para>
     /// </summary>
     public Dictionary<string, decimal> PiStageCommitted { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// **PI 累计账的逐需求归属**（2026-12-16，0号位 v1.9 §6.2 / H2）：
+    /// `LogicalDemandKey → [(PI, MaterialId, Stage, Qty)]`，由 <see cref="PiStageCommitLedger.SnapshotByDemand"/> 产出。
+    /// <para>用途：Phase5 局部撤销（缺料剔除 / 共享供给硬闸 / DEPORD 隔离）时，按**该需求自己那几笔**
+    /// 精确扣回 <see cref="PiStageCommitted"/>，不动同 (PI×物料×Stage) 键上其它需求的量。</para>
+    /// <para>⚠ 与聚合账同笔登记、同笔回滚 ⇒ 逐需求求和 == 聚合账。
+    /// 早期出口不填（保持空表，不伪造）；未带需求身份的登记不在本表。</para>
+    /// </summary>
+    public Dictionary<string, List<(string Pi, int MaterialId, string Stage, decimal Qty)>> PiStageCommittedByDemand
+    { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 2026-11-26（0号位 v1.8 §2.1）：各需求**已合法落定的净产出总量**，
