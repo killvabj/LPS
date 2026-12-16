@@ -273,17 +273,28 @@ public sealed class K06LocalRevokeEndToEndTests
         });
     }
 
+    // ══════════════════════════════════════════════════════════
+    // 0号位 f7bf0904 共同版收口函 §2.1-A / §2.3 行①②：假替代供给不得保留失供父祖。
+    //   旧 HasProvablySufficientAlternative 按 G 自身 DemandKey 取 AllocationLineage 直接 Sum(Quantity)≥净量
+    //   就保留 G —— G 自身 NEW_REQUIREMENT/库存/晚到采购/别物料库存都被当成「替代」，
+    //   不核**必要子件物料**（P 产出的 200）的真实合法足量及时来源。
+    //   裁决：「不要因为任何父件自己的库存/需求量就放过其生产 Task 的必需物料」。
+    //   ⇒ 下列假替代例**改前必红**（旧实现误保留 G），改后 G 真实失供进闭包计 U。
+    //   原「父祖有足量合法替代供给_须保留不误撤」拿 O_G 库存 5 当替代、未证同边/时点/来源账，
+    //   经 0号位 判定为**无效例**，就地修正为假替代须撤（本段第一例）。
+    // ══════════════════════════════════════════════════════════
+
     /// <summary>
-    /// **§2.1 下半 / §2.5 矩阵第2行（改前必红）**：G 虽消费被撤的 P，但**另有足量且时间合法的
-    /// 既有替代供给（库存 5 ≥ G 净 5）** ⇒ P 撤后 G 仍齐套，**必须保留 G，不得误撤**。
-    /// 裁决：「若有真实已存在的合法替代来源，且量、时间、血缘在原允许范围内均可证明，允许保留」。
+    /// **§2.3 行①（假替代·G 自身库存，改前必红）**：G 自身 O_G 库存 5（物料 400，G 的产出）**不是**
+    /// 所缺必要子件 P 物料 200 的替代。P 撤后 G 真实失供 ⇒ 必须进闭包（Task 被剔、计真实 U5），
+    /// 不得靠 G 自身订单血缘总量误保留。独立 Q 与子件 C 存活；G 的四账对称扣回闭合。
     /// </summary>
     [Fact]
-    public void 父祖有足量合法替代供给_须保留不误撤()
+    public void 假替代_G自身库存5_不认替代_G真实失供U()
     {
         var (req, ctx, tasks, shares, deps) = AncestorFixture();
 
-        // 给 G 既有合法替代供给：库存 5（时间合法 AvailableTime=null 即期初可用），覆盖 G 净 5。
+        // G 自身产出物料 400 的库存 5（期初可用）——与所缺 P 物料 200 无关，不是合法替代。
         req = new DomainSolveRequest
         {
             PlanningStart = req.PlanningStart,
@@ -293,8 +304,8 @@ public sealed class K06LocalRevokeEndToEndTests
             {
                 new AllocationLineage
                 {
-                    AllocationSequence = 13, DemandKey = "O_G", SupplyType = "INVENTORY",
-                    Quantity = 5m, AvailableTime = null
+                    AllocationSequence = 13, DemandKey = "O_G", MaterialId = 400,
+                    SupplyType = "INVENTORY", Quantity = 5m, AvailableTime = null
                 }
             }).ToList()
         };
@@ -306,12 +317,289 @@ public sealed class K06LocalRevokeEndToEndTests
 
         // P 仍被撤（真实缺料）。
         Assert.DoesNotContain(tasks, t => t.SourceDraftId == Parent);
-        // ★ G 有足量合法替代 ⇒ 必须保留，不得误撤。
+        // ★ G 自身库存不是必要子件物料的替代 ⇒ G 真实失供，必须进闭包（不得误保留）。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == "G");
+        var gU = materialU.Where(u => u.DraftId == "G").Sum(u => u.UnscheduledQty);
+        Assert.True(gU == 5m, $"G 失供应计真实 U5，实际 {gU}。err={err}");
+        // 独立 Q 与子件 C 存活；局部隔离后可继续。
+        Assert.Contains(tasks, t => t.SourceDraftId == Indep);
+        Assert.Contains(tasks, t => t.SourceDraftId == Child);
+        Assert.True(ok, $"假替代不认、G 局部撤销后应可继续，实际 err={err}");
+        // G 的四账对称扣回闭合（G 被撤 ⇒ 其消费 P 的份额清空）。
+        Assert.False(ctx.SharedSupplyCommittedByEdge.ContainsKey(("G", Parent)));
+        Assert.False(ctx.SharedSupplyConsumedQty.ContainsKey(Parent));
+    }
+
+    /// <summary>
+    /// **§2.3 行①（假替代·G 自身 NEW_REQUIREMENT，改前必红）**：NEW_REQUIREMENT 是需求自身生产占位
+    /// （BuildTimeline L166 明确非物料供给），G 自身 NEW_REQUIREMENT 5 更不构成 P 物料 200 的替代。
+    /// P 撤后 G 真实失供 ⇒ 进闭包计 U5。证旧实现连 NEW_REQUIREMENT 都当替代的洞已封。
+    /// </summary>
+    [Fact]
+    public void 假替代_G自身NEW_REQUIREMENT5_不认替代_G真实失供U()
+    {
+        var (req, ctx, tasks, shares, deps) = AncestorFixture();
+
+        req = new DomainSolveRequest
+        {
+            PlanningStart = req.PlanningStart,
+            LogicalProductionDemands = req.LogicalProductionDemands,
+            MaterialRequirementLinks = req.MaterialRequirementLinks,
+            AllocationLineage = req.AllocationLineage.Concat(new[]
+            {
+                new AllocationLineage
+                {
+                    AllocationSequence = 13, DemandKey = "O_G", MaterialId = 400,
+                    SupplyType = "NEW_REQUIREMENT", Quantity = 5m, AvailableTime = Day.AddDays(20)
+                }
+            }).ToList()
+        };
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal),
+            new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal));
+
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == Parent);
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == "G");
+        var gU = materialU.Where(u => u.DraftId == "G").Sum(u => u.UnscheduledQty);
+        Assert.True(gU == 5m, $"NEW_REQUIREMENT 非物料供给，G 失供应计真实 U5，实际 {gU}。err={err}");
+        Assert.Contains(tasks, t => t.SourceDraftId == Indep);
+        Assert.Contains(tasks, t => t.SourceDraftId == Child);
+        Assert.True(ok, $"假替代不认、G 局部撤销后应可继续，实际 err={err}");
+    }
+
+    /// <summary>
+    /// **§2.3 行②（真替代·同必要边合法足量及时真实来源）**：G 消费被撤 P 的产出，但 P 物料 200
+    /// **另有真实库存 5（期初可用、量足、G 的真实足迹归属其上、来源存活闭合）** ⇒ P 的生产 Task 撤后
+    /// G 仍齐套，**必须保留 G、不得误撤**，且四账闭合、不计 U。
+    /// 与假替代例对照：替代判据认的是**必要子件物料的真实来源**，不是 G 自身订单血缘总量。
+    /// </summary>
+    [Fact]
+    public void 真替代_P物料库存合法足量及时_G保留账闭合()
+    {
+        var (req, ctx, tasks, shares, deps) = AncestorFixture();
+
+        // P 物料 200 的真实库存 5（期初可用），来源键 LINEAGE:11（P 的 AllocationSequence=11）。
+        req = new DomainSolveRequest
+        {
+            PlanningStart = req.PlanningStart,
+            LogicalProductionDemands = req.LogicalProductionDemands,
+            MaterialRequirementLinks = req.MaterialRequirementLinks,
+            AllocationLineage = req.AllocationLineage.Concat(new[]
+            {
+                new AllocationLineage
+                {
+                    AllocationSequence = 11, DemandKey = "O_P", MaterialId = 200,
+                    SupplyType = "INVENTORY", Quantity = 5m, AvailableTime = null
+                }
+            }).ToList()
+        };
+
+        // G 的真实消费足迹归属到 P 的库存来源 LINEAGE:11（存活），而非被撤的 TASK:#DOWN。
+        ctx.SharedSupplyCommittedByParentSource.Remove(("G", Parent, "TASK:#DOWN"));
+        ctx.SharedSupplyCommittedByParentSource[("G", Parent, "LINEAGE:11")] = 5m;
+        ctx.SharedSupplyConsumedBySource.Remove((Parent, "TASK:#DOWN"));
+        ctx.SharedSupplyConsumedBySource[(Parent, "LINEAGE:11")] = 5m;
+        ctx.SharedSupplyConsumedQty[Parent] = 5m;
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal),
+            new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal));
+
+        // P 的生产 Task 仍被撤（P 消费 C 真实缺料）。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == Parent);
+        // ★ G 有同必要边真实合法足量及时来源 ⇒ 保留，不误撤、不计 U。
         Assert.Contains(tasks, t => t.SourceDraftId == "G");
         Assert.DoesNotContain(materialU, u => u.DraftId == "G");
+        Assert.True(ok, $"真替代 G 保留后应可继续，实际 err={err}");
         // 独立 Q 与子件 C 存活。
         Assert.Contains(tasks, t => t.SourceDraftId == Indep);
         Assert.Contains(tasks, t => t.SourceDraftId == Child);
+        // 四账闭合：G 消费 P 库存 5 的份额/来源/总量对称保留，来源存活。
+        Assert.Equal(5m, ctx.SharedSupplyCommittedByEdge[("G", Parent)]);
+        Assert.Equal(5m, ctx.SharedSupplyCommittedByParentSource[("G", Parent, "LINEAGE:11")]);
+        Assert.Equal(5m, ctx.SharedSupplyConsumedBySource[(Parent, "LINEAGE:11")]);
+        Assert.Equal(5m, ctx.SharedSupplyConsumedQty[Parent]);
+    }
+
+    /// <summary>
+    /// **§2.3 行②（真替代·多父逐父辨明，改前必红）**：P 有两个消费父件 G、H。P 物料 200 有真实库存 5
+    /// （LINEAGE:11，期初可用）。G 的真实足迹归属库存 LINEAGE:11（存活）；H 的足迹归属 P 的生产 TASK:#DOWN。
+    /// P 因消费 C 缺料被撤 ⇒ 生产 TASK:#DOWN 消失 ⇒ 子件级账本错位（H 足迹失效）使 (G,P)/(H,P) 同被 flag。
+    /// 替代判据须**逐父**按真实足迹辨明：G 库存来源存活足量及时 ⇒ **保留 G**；H 足迹失效 ⇒ 撤 H 计 U5。
+    /// 旧实现按 G 自身订单血缘（G 无自身血缘）⇒ 误判 G 无替代 ⇒ **连 G 一起误撤**（改前必红）。
+    /// 本例钉住新判据 TRUE 路径（真实替代可证 ⇒ 保留），且只撤真正失供的 H，不连坐。
+    /// </summary>
+    [Fact]
+    public void 真替代_多父_G库存来源存活保留_H生产来源失效撤_逐父辨明()
+    {
+        var (req, ctx, tasks, shares, deps) = AncestorFixture();
+
+        // P 物料 200 真实库存 5（LINEAGE:11）；追加父件 H（物料 500，净 5，消费 P 5）。
+        req = new DomainSolveRequest
+        {
+            PlanningStart = req.PlanningStart,
+            LogicalProductionDemands = req.LogicalProductionDemands.Concat(new[]
+            {
+                new LogicalProductionDemand
+                {
+                    LogicalDemandKey = "H", DemandKey = "O_H", AllocationSequence = 14,
+                    MaterialId = 500, DemandSequence = 14, NetOutputQty = 5m
+                }
+            }).ToList(),
+            MaterialRequirementLinks = req.MaterialRequirementLinks.Concat(new[]
+            {
+                new MaterialRequirementLink { ConsumerLogicalDemandKey = "H", ProducerLogicalDemandKey = Parent }
+            }).ToList(),
+            AllocationLineage = req.AllocationLineage.Concat(new[]
+            {
+                new AllocationLineage
+                {
+                    AllocationSequence = 11, DemandKey = "O_P", MaterialId = 200,
+                    SupplyType = "INVENTORY", Quantity = 5m, AvailableTime = null
+                }
+            }).ToList()
+        };
+
+        // G 足迹改归属 P 库存 LINEAGE:11（存活）；H 足迹归属 P 生产 TASK:#DOWN（撤后失效）。
+        ctx.SharedSupplyCommittedByParentSource.Remove(("G", Parent, "TASK:#DOWN"));
+        ctx.SharedSupplyCommittedByParentSource[("G", Parent, "LINEAGE:11")] = 5m;
+        ctx.SharedSupplyConsumedBySource.Remove((Parent, "TASK:#DOWN"));
+        ctx.SharedSupplyConsumedBySource[(Parent, "LINEAGE:11")] = 5m;
+
+        ctx.CrossMaterialParentToChildren["H"] = new List<string> { Parent };
+        ctx.CrossMaterialEdges[("H", Parent)] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "H", ChildKey = Parent, RequiredQty = 5m, LagMinutes = 0m }
+        };
+        ctx.SharedSupplyCommittedByEdge[("H", Parent)] = 5m;
+        ctx.SharedSupplyCommittedByParentSource[("H", Parent, "TASK:#DOWN")] = 5m;
+        ctx.SharedSupplyConsumedBySource[(Parent, "TASK:#DOWN")] = 5m;
+        ctx.SharedSupplyConsumedQty[Parent] = 10m;   // G5（库存）+ H5（生产）
+
+        tasks.Add(T("HTASK", "H", 500, 5m, "CN_ASSY", "M401", null, startHour: 9));
+        shares.Add(new AllocationTaskShare { FinalDraftId = "HTASK", AllocationSequence = 14, ComponentQty = 5m });
+        deps.Add(Dep("DOWN", "HTASK", 200, 500, 5m));
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal),
+            new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal));
+
+        // P 生产 Task 被撤。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == Parent);
+        // ★ G 库存来源存活足量及时 ⇒ 保留、不计 U（旧实现误撤 G）。
+        Assert.Contains(tasks, t => t.SourceDraftId == "G");
+        Assert.DoesNotContain(materialU, u => u.DraftId == "G");
+        // H 生产来源失效 ⇒ 撤、计真实 U5。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == "H");
+        var hU = materialU.Where(u => u.DraftId == "H").Sum(u => u.UnscheduledQty);
+        Assert.True(hU == 5m, $"H 失供应计真实 U5，实际 {hU}。err={err}");
+        // 独立 Q 与子件 C 存活；局部隔离后可继续。
+        Assert.Contains(tasks, t => t.SourceDraftId == Indep);
+        Assert.Contains(tasks, t => t.SourceDraftId == Child);
+        Assert.True(ok, $"逐父辨明后应可继续，实际 err={err}");
+        // G 四账闭合（库存来源存活）；H 账已撤。
+        Assert.Equal(5m, ctx.SharedSupplyCommittedByEdge[("G", Parent)]);
+        Assert.Equal(5m, ctx.SharedSupplyCommittedByParentSource[("G", Parent, "LINEAGE:11")]);
+        Assert.Equal(5m, ctx.SharedSupplyConsumedBySource[(Parent, "LINEAGE:11")]);
+        Assert.Equal(5m, ctx.SharedSupplyConsumedQty[Parent]);
+        Assert.False(ctx.SharedSupplyCommittedByEdge.ContainsKey(("H", Parent)));
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 0号位 f7bf0904 共同版收口函 §2.1-B / §2.3 行③：DEPORD 与 K06 须共用同一安全闭包。
+    //   DEPORD 分支只撤一次违例下游、删相关边、用旧 ready/旧落定量复核 timing，无父祖迭代。
+    //   若 P 因 DEPORD 被撤且 G 实际依赖 P，仅删 P→G 边不能证明 G 仍有供给 ⇒ G 失供须进闭包计真实 U，
+    //   不能留 G 声称产出。下例**改前必红**（旧实现只删边留 G）。
+    // ══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// **§2.3 行③（DEPORD 父祖闭包，改前必红）**：C 自产 100（无库存），P 消费 C 80（足量），
+    /// 但 P 早于 C 齐套时点 ⇒ DEPORD 撤 P；G 消费 P 5（P 存活时足量、G 合法排在 P 后）。
+    /// P 撤后 G 真实失供 ⇒ 须复用同一闭包把 G 纳入（Task 被剔、计真实 U5），不能只删 P→G 边留 G。
+    /// 独立 Q 与子件 C 存活；无悬空依赖。
+    /// </summary>
+    [Fact]
+    public void DEPORD撤P_G依赖P失供_须进闭包计U_非仅删边留G()
+    {
+        var req = new DomainSolveRequest
+        {
+            PlanningStart = Day,
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = Child, DemandKey = "O_C", AllocationSequence = 10, MaterialId = 100, DemandSequence = 10, NetOutputQty = 100m },
+                new() { LogicalDemandKey = Parent, DemandKey = "O_P", AllocationSequence = 11, MaterialId = 200, DemandSequence = 11, NetOutputQty = 80m },
+                new() { LogicalDemandKey = "G", DemandKey = "O_G", AllocationSequence = 13, MaterialId = 400, DemandSequence = 13, NetOutputQty = 5m },
+                new() { LogicalDemandKey = Indep, DemandKey = "O_Q", AllocationSequence = 12, MaterialId = 300, DemandSequence = 12, NetOutputQty = 10m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 12, DemandKey = "O_Q", SupplyType = "INVENTORY", Quantity = 10m, AvailableTime = null }
+            },
+            MaterialRequirementLinks = new List<MaterialRequirementLink>
+            {
+                new() { ConsumerLogicalDemandKey = Parent, ProducerLogicalDemandKey = Child },
+                new() { ConsumerLogicalDemandKey = "G", ProducerLogicalDemandKey = Parent }
+            }
+        };
+        var ctx = new ConstraintContext();
+        ctx.CrossMaterialParentToChildren[Parent] = new List<string> { Child };
+        ctx.CrossMaterialParentToChildren["G"] = new List<string> { Parent };
+        ctx.CrossMaterialEdges[(Parent, Child)] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = Parent, ChildKey = Child, RequiredQty = 80m, LagMinutes = 0m }
+        };
+        ctx.CrossMaterialEdges[("G", Parent)] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "G", ChildKey = Parent, RequiredQty = 5m, LagMinutes = 0m }
+        };
+        // 四账：P 消费 C 80（C 自产 100 足量）；G 消费 P 5（P 产出 80 足量）⇒ K06 先跑时两边均足量、不触发。
+        ctx.SharedSupplyCommittedByEdge[(Parent, Child)] = 80m;
+        ctx.SharedSupplyCommittedByParentSource[(Parent, Child, "TASK:#UP")] = 80m;
+        ctx.SharedSupplyConsumedBySource[(Child, "TASK:#UP")] = 80m;
+        ctx.SharedSupplyConsumedQty[Child] = 80m;
+        ctx.SharedSupplyCommittedByEdge[("G", Parent)] = 5m;
+        ctx.SharedSupplyCommittedByParentSource[("G", Parent, "TASK:#DOWN")] = 5m;
+        ctx.SharedSupplyConsumedBySource[(Parent, "TASK:#DOWN")] = 5m;
+        ctx.SharedSupplyConsumedQty[Parent] = 5m;
+
+        var up = T("UP", Child, 100, 100m, "CN_MACH", "J101", null, startHour: 1);      // C 完工 hour2
+        var down = T("DOWN", Parent, 200, 80m, "CN_ASSY", "M102", null, startHour: 0);  // P 早于 C 齐套 ⇒ DEPORD
+        var grand = T("GRAND", "G", 400, 5m, "CN_ASSY", "M301", null, startHour: 9);    // G 合法排在 P 后
+        var ind = T("IND", Indep, 300, 10m, "CN_ASSY", "M201");
+        var tasks = new List<FinalTaskDraft> { up, down, grand, ind };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "UP", AllocationSequence = 10, ComponentQty = 100m },
+            new() { FinalDraftId = "DOWN", AllocationSequence = 11, ComponentQty = 80m },
+            new() { FinalDraftId = "GRAND", AllocationSequence = 13, ComponentQty = 5m },
+            new() { FinalDraftId = "IND", AllocationSequence = 12, ComponentQty = 10m }
+        };
+        var deps = new List<FinalTaskPeggingDraft> { Dep("UP", "DOWN", 100, 200, 80m), Dep("DOWN", "GRAND", 200, 400, 5m) };
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal),
+            new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal));
+
+        // P 因 DEPORD 被撤。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == Parent);
+        // ★ G 依赖被撤的 P ⇒ 失供，须进闭包（Task 被剔、计真实 U5），不能只删 P→G 边留 G 声称产出。
+        Assert.DoesNotContain(tasks, t => t.SourceDraftId == "G");
+        var gU = materialU.Where(u => u.DraftId == "G").Sum(u => u.UnscheduledQty);
+        Assert.True(gU == 5m, $"G 失供应计真实 U5，实际 {gU}。err={err}");
+        // 独立 Q 与子件 C 存活；无悬空依赖。
+        Assert.Contains(tasks, t => t.SourceDraftId == Indep);
+        Assert.Contains(tasks, t => t.SourceDraftId == Child);
+        var alive = new HashSet<string>(tasks.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+        Assert.All(deps, d =>
+        {
+            Assert.Contains(d.UpstreamFinalDraftId, alive);
+            Assert.Contains(d.DownstreamFinalDraftId, alive);
+        });
     }
 
     // ══════════════════════════════════════════════════════════
@@ -949,5 +1237,170 @@ public sealed class K06LocalRevokeEndToEndTests
             new HashSet<string>(StringComparer.Ordinal), mergeLineage);
         Assert.True(okFresh, $"撤销后状态全新重算应仍 ok（受影响范围等价），实际 err={errFresh}");
         Assert.Equal(ok, okFresh);
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // 0号位 f7bf0904 共同版收口函 §2.2：合批锁边界＋批身份（静态风险先反例验证）
+    // ══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// **§2.2 合批锁边界（改前必红）**：合批 Task 锚点 A 被**锁定**（ExecutionLockId=777），
+    /// 成员 B 消费 C 真实不足（需 80 / 供 50）被局部撤销。存活锚点 A 不在撤销集合（toRevoke={B}），
+    /// 旧锁定守卫只查 toRevoke ⇒ 漏查存活锚点；ReduceSharedTaskForRevokedMembers 仍把**锁定物理批**
+    /// Quantity 100→60 ⇒ 静默改锁（锁校验只钉时间不钉量，故放行）。
+    /// 裁决「锁定物理批不改、不能因锚点不在撤销集合就减量锁定 Task、不安全局部合法闭包撤销或硬拒、不静默改锁」：
+    /// 须保持 FAILED 且锁定 Task 原值不动（Quantity/PlannedProcessQty 仍 100、ExecutionLockId 仍在）。
+    /// </summary>
+    [Fact]
+    public void 合批存活锚点被锁定_成员被撤_不得减量锁定物理批_保持FAILED()
+    {
+        var req = new DomainSolveRequest
+        {
+            PlanningStart = Day,
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "C", DemandKey = "O_C", AllocationSequence = 10, MaterialId = 100, DemandSequence = 10, NetOutputQty = 50m },
+                new() { LogicalDemandKey = "A", DemandKey = "O_A", AllocationSequence = 11, MaterialId = 200, DemandSequence = 11, NetOutputQty = 60m },
+                new() { LogicalDemandKey = "B", DemandKey = "O_B", AllocationSequence = 14, MaterialId = 200, DemandSequence = 14, NetOutputQty = 40m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 10, DemandKey = "O_C", SupplyType = "INVENTORY", Quantity = 50m, AvailableTime = null },
+                new() { AllocationSequence = 11, DemandKey = "O_A", SupplyType = "INVENTORY", Quantity = 60m, AvailableTime = null }
+            }
+        };
+        var ctx = new ConstraintContext();
+        ctx.CrossMaterialParentToChildren["B"] = new List<string> { "C" };
+        ctx.CrossMaterialEdges[("B", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "B", ChildKey = "C", RequiredQty = 80m, LagMinutes = 0m }
+        };
+        // 四账：B 已消费 C=50，但本边必要 80 ⇒ 真实不足。
+        ctx.SharedSupplyCommittedByEdge[("B", "C")] = 50m;
+        ctx.SharedSupplyCommittedByParentSource[("B", "C", "LINEAGE:10")] = 50m;
+        ctx.SharedSupplyConsumedBySource[("C", "LINEAGE:10")] = 50m;
+        ctx.SharedSupplyConsumedQty["C"] = 50m;
+
+        var up = T("UP", "C", 100, 50m, "CN_MACH", "J101");
+        // 合批 Task：锚点 A **锁定**（ExecutionLockId=777），Quantity=100（A60+B40），B 经 mergeLineage 并入。
+        var merged = T("MERGED", "A", 200, 100m, "CN_ASSY", "M102", lockId: 777L, startHour: 5);
+        var tasks = new List<FinalTaskDraft> { up, merged };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "UP", AllocationSequence = 10, ComponentQty = 50m },
+            new() { FinalDraftId = "MERGED", AllocationSequence = 11, ComponentQty = 60m },
+            new() { FinalDraftId = "MERGED", AllocationSequence = 14, ComponentQty = 40m }
+        };
+        var deps = new List<FinalTaskPeggingDraft> { Dep("UP", "MERGED", 100, 200, 80m) };
+        var mergeLineage = new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal)
+        {
+            ["MERGED"] = new List<(string, decimal)> { ("B", 40m) }
+        };
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal), mergeLineage);
+
+        // 锁定物理批不得被减量：无法安全隔离 ⇒ 保持 FAILED，锁定 Task 原值不动。
+        Assert.False(ok, $"存活锚点被锁定，成员被撤不得静默减量锁定物理批，应保持 FAILED。err={err}");
+        var survived = Assert.Single(tasks, t => t.FinalDraftId == "MERGED");
+        Assert.Equal(100m, survived.Quantity);
+        Assert.Equal(100m, survived.PlannedProcessQty);
+        Assert.Equal(777L, survived.ExecutionLockId);
+        // 锁定批未被改 ⇒ B 的份额/血缘也不得被静默剔除（保持原 FAILED，原账原样）。
+        Assert.Contains(shares, s => s.FinalDraftId == "MERGED" && s.AllocationSequence == 14 && s.ComponentQty == 40m);
+        Assert.True(mergeLineage.ContainsKey("MERGED"));
+    }
+
+    /// <summary>
+    /// **§2.2 批身份 / §2.3 行⑤（静态风险验证：已保护则不改）**：合批 Task 带 StageExecutionBatchDraftKey/
+    /// StageExecutionBatchQty（整批声明量，合批时含成员份额）＋ExecutionBatchDraftKey，成员 B 消费 C 真实不足被局部撤销、
+    /// 存活锚点 A 减量。按原批/合批契约（L2-b 同批 StageExecutionBatchQty 必须一致；check#8 量闭合用真实需求构成
+    /// GetTaskDemandComposition，**不拿 StageExecutionBatchQty 当量值**，见生产注释 M_01 整批 50=A30+B20）：
+    /// WithReducedQuantity 须**保留批身份**（StageExecutionBatchDraftKey/StageExecutionBatchQty/ExecutionBatchDraftKey 原值），
+    /// 只减 per-task Quantity/PlannedProcessQty/ATS；减量后量闭合仍 ok、A 真实构成 60、B 计真实 U40、批身份一致。
+    /// 本例以真实函数证「保留批身份」正确（已保护，不改）；同时核 ATS/U/份额/血缘一致（禁只断言 Task 被删）。
+    /// </summary>
+    [Fact]
+    public void 合批成员被撤_存活锚点减量_批身份StageExecutionBatchQty保留_量闭合一致()
+    {
+        var req = new DomainSolveRequest
+        {
+            PlanningStart = Day,
+            LogicalProductionDemands = new List<LogicalProductionDemand>
+            {
+                new() { LogicalDemandKey = "C", DemandKey = "O_C", AllocationSequence = 10, MaterialId = 100, DemandSequence = 10, NetOutputQty = 50m },
+                new() { LogicalDemandKey = "A", DemandKey = "O_A", AllocationSequence = 11, MaterialId = 200, DemandSequence = 11, NetOutputQty = 60m },
+                new() { LogicalDemandKey = "B", DemandKey = "O_B", AllocationSequence = 14, MaterialId = 200, DemandSequence = 14, NetOutputQty = 40m }
+            },
+            AllocationLineage = new List<AllocationLineage>
+            {
+                new() { AllocationSequence = 10, DemandKey = "O_C", SupplyType = "INVENTORY", Quantity = 50m, AvailableTime = null },
+                new() { AllocationSequence = 11, DemandKey = "O_A", SupplyType = "INVENTORY", Quantity = 60m, AvailableTime = null }
+            }
+        };
+        var ctx = new ConstraintContext();
+        ctx.CrossMaterialParentToChildren["B"] = new List<string> { "C" };
+        ctx.CrossMaterialEdges[("B", "C")] = new List<ConstraintContext.CrossMaterialEdge>
+        {
+            new() { ParentKey = "B", ChildKey = "C", RequiredQty = 80m, LagMinutes = 0m }
+        };
+        ctx.SharedSupplyCommittedByEdge[("B", "C")] = 50m;
+        ctx.SharedSupplyCommittedByParentSource[("B", "C", "LINEAGE:10")] = 50m;
+        ctx.SharedSupplyConsumedBySource[("C", "LINEAGE:10")] = 50m;
+        ctx.SharedSupplyConsumedQty["C"] = 50m;
+
+        var up = T("UP", "C", 100, 50m, "CN_MACH", "J101");
+        // 合批 Task：锚点 A，Quantity=100（A60+B40），带**批身份**（整批声明量 100）。
+        var merged = new FinalTaskDraft
+        {
+            FinalDraftId = "MERGED", SourceDraftId = "A", MaterialId = 200, FactoryId = 1,
+            StageCode = "CN_ASSY", OperationCode = "M102", RouteCode = "R", PathId = 1,
+            Quantity = 100m, PlannedProcessQty = 100m, UOM = "PCS",
+            PlannedStartTime = Day.AddHours(5), PlannedEndTime = Day.AddHours(6),
+            ExecutionBatchDraftKey = "EB1", StageExecutionBatchDraftKey = "SEB1", StageExecutionBatchQty = 100m
+        };
+        var tasks = new List<FinalTaskDraft> { up, merged };
+        var shares = new List<AllocationTaskShare>
+        {
+            new() { FinalDraftId = "UP", AllocationSequence = 10, ComponentQty = 50m },
+            new() { FinalDraftId = "MERGED", AllocationSequence = 11, ComponentQty = 60m },
+            new() { FinalDraftId = "MERGED", AllocationSequence = 14, ComponentQty = 40m }
+        };
+        var deps = new List<FinalTaskPeggingDraft> { Dep("UP", "MERGED", 100, 200, 80m) };
+        var mergeLineage = new Dictionary<string, List<(string DemandKey, decimal ShareQty)>>(StringComparer.Ordinal)
+        {
+            ["MERGED"] = new List<(string, decimal)> { ("B", 40m) }
+        };
+
+        var (ok, err, materialU) = PhaseFiveCompression.ValidateHardResultForTestWithMaterialU(
+            tasks, shares, deps, req, ctx,
+            new HashSet<string>(StringComparer.Ordinal), mergeLineage);
+
+        Assert.True(ok, $"合批成员局部撤销、批身份保留后量闭合应仍 ok，实际 err={err}");
+        var survived = Assert.Single(tasks, t => t.FinalDraftId == "MERGED");
+        // per-task 物理量减到 A 净 60；批身份（整批声明量/批键）原值保留。
+        Assert.Equal(60m, survived.Quantity);
+        Assert.Equal(60m, survived.PlannedProcessQty);
+        Assert.Equal("SEB1", survived.StageExecutionBatchDraftKey);
+        Assert.Equal(100m, survived.StageExecutionBatchQty);
+        Assert.Equal("EB1", survived.ExecutionBatchDraftKey);
+        Assert.Equal("A", survived.SourceDraftId);
+        // B 计真实 U40；A 合法保留不计 U；子件 C 存活。
+        var bU = materialU.Where(u => u.DraftId == "B").Sum(u => u.UnscheduledQty);
+        Assert.True(bU == 40m, $"被撤合批成员 B 应计真实 U40，实际 {bU}。err={err}");
+        Assert.DoesNotContain(materialU, u => u.DraftId == "A");
+        Assert.Contains(tasks, t => t.SourceDraftId == "C");
+        // ATS：B 份额（seq14）移除、A 份额（seq11=60）保留；血缘清。
+        Assert.DoesNotContain(shares, s => s.FinalDraftId == "MERGED" && s.AllocationSequence == 14);
+        Assert.Contains(shares, s => s.FinalDraftId == "MERGED" && s.AllocationSequence == 11 && s.ComponentQty == 60m);
+        Assert.False(mergeLineage.ContainsKey("MERGED"));
+        // 必要边依赖不悬空。
+        var alive = new HashSet<string>(tasks.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+        Assert.All(deps, d =>
+        {
+            Assert.Contains(d.UpstreamFinalDraftId, alive);
+            Assert.Contains(d.DownstreamFinalDraftId, alive);
+        });
     }
 }

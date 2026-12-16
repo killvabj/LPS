@@ -190,4 +190,48 @@ public sealed class K06SharedSupplyRevokeTests
         Assert.Equal(30m, c.SharedSupplyCommittedByParentSource[(P1, C, S1)]);
         Assert.Equal(40m, c.SharedSupplyConsumedBySource[(C, S1)]);
     }
+
+    // ── 0号位 f7bf0904 共同版收口函 §2.2 / §2.3 行4：Edge 正量但缺 ParentSource 明细 ⇒ 不对称，
+    //    不得借「两扣减字典空直接 true」删 Edge 遗留 Consumed 吞错账；负 ParentSource 跳过非证合法。 ──
+
+    /// <summary>
+    /// **§2.2 缺来源（改前必红）**：Edge(P1,C)=5 正量，但 ParentSource 完全缺行、Consumed 侧仍有量。
+    /// 旧 CanSafelyRevokeSharedSupply 只从已存在正 ParentSource 行算扣减 ⇒ 两扣减字典空 ⇒ 直接 true ⇒
+    /// RevokeSharedSupplyForParents 删 Edge 却遗留 Consumed 账（不满足四账对称）。须拒绝且一笔不动。
+    /// </summary>
+    [Fact]
+    public void Edge正量但缺ParentSource_扣回须拒绝且账原样不动_不得吞账()
+    {
+        var c = new ConstraintContext();
+        c.SharedSupplyCommittedByEdge[(P1, C)] = 5m;          // Edge 正量
+        // ParentSource 完全缺行（无任何 (P1,C,*) 明细）
+        c.SharedSupplyConsumedBySource[(C, S1)] = 5m;         // Consumed 侧仍有量
+        c.SharedSupplyConsumedQty[C] = 5m;
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.False(ok); // Edge 正量但无 ParentSource 明细 ⇒ 不对称，不得吞账
+        // 一笔不动：Edge 不得被删（旧实现删 Edge 遗留 Consumed ⇒ 账分歧）。
+        Assert.Equal(5m, c.SharedSupplyCommittedByEdge[(P1, C)]);
+        Assert.Equal(5m, c.SharedSupplyConsumedBySource[(C, S1)]);
+        Assert.Equal(5m, c.SharedSupplyConsumedQty[C]);
+    }
+
+    /// <summary>
+    /// **§2.2 负来源（改前必红）**：ParentSource 含负量行 ⇒ 错账，不得「qty&lt;=0 即跳过」当已合法。
+    /// 须拒绝且账原样不动（负行保留，不被静默跳过吞掉）。
+    /// </summary>
+    [Fact]
+    public void 负ParentSource_扣回须拒绝不得跳过吞账()
+    {
+        var c = Baseline();
+        c.SharedSupplyCommittedByParentSource[(P1, C, S1)] = -5m;   // 负账（原 30 → -5）
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.False(ok); // 负 ParentSource 非证合法 ⇒ 拒绝
+        Assert.Equal(-5m, c.SharedSupplyCommittedByParentSource[(P1, C, S1)]);  // 负行原样保留
+        Assert.Equal(50m, c.SharedSupplyCommittedByEdge[(P1, C)]);
+        Assert.Equal(60m, c.SharedSupplyConsumedQty[C]);
+    }
 }

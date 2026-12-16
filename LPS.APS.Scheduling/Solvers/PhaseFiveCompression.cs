@@ -4079,10 +4079,38 @@ public DomainSolveResult Compress(
     /// </summary>
     private static bool CanSafelyRevokeSharedSupply(ConstraintContext constraints, IEnumerable<string> parentKeys)
     {
+        var parents = parentKeys.Where(k => !string.IsNullOrEmpty(k))
+                                .Distinct(StringComparer.Ordinal).ToList();
+
+        // ── 0号位 f7bf0904 共同版收口函 §2.2：Edge↔ParentSource 对称预检 ＋ 负来源拒绝 ──────────
+        //   旧实现只从已存在正 ParentSource 行算扣减 ⇒ Edge(P,C) 正量但 ParentSource 全缺行时两扣减字典空、
+        //   直接 true，随后删 Edge 遗留 Consumed 账（不满足四账对称）；负 ParentSource 被 qty<=0 跳过非证合法。
+        //   此处先证：① 受影响父件无负 ParentSource；② 每个正量 Edge(parent,child) 都有 ParentSource 明细
+        //   且 Σ来源 == Edge（对称）。证不了 ⇒ false 一笔不动，调用方保持 FAILED。对称账恒通过 ⇒ 零回归。
+        foreach (var parent in parents)
+        {
+            foreach (var k in constraints.SharedSupplyCommittedByParentSource.Keys
+                         .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)))
+            {
+                if (constraints.SharedSupplyCommittedByParentSource[k] < 0m) return false; // 负来源 ⇒ 错账
+            }
+
+            foreach (var ek in constraints.SharedSupplyCommittedByEdge.Keys
+                         .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList())
+            {
+                var edgeQty = constraints.SharedSupplyCommittedByEdge[ek];
+                if (edgeQty <= 0m) continue;
+                var sourceSum = constraints.SharedSupplyCommittedByParentSource
+                    .Where(kv => string.Equals(kv.Key.Parent, parent, StringComparison.Ordinal)
+                              && string.Equals(kv.Key.Child, ek.Child, StringComparison.Ordinal))
+                    .Sum(kv => kv.Value);
+                if (sourceSum != edgeQty) return false; // 缺明细/不对称 ⇒ 不得借 Remove 吞账
+            }
+        }
+
         var deductBySource = new Dictionary<(string Child, string Source), decimal>();
         var deductByChild = new Dictionary<string, decimal>(StringComparer.Ordinal);
-        foreach (var parent in parentKeys.Where(k => !string.IsNullOrEmpty(k))
-                                         .Distinct(StringComparer.Ordinal))
+        foreach (var parent in parents)
         {
             foreach (var k in constraints.SharedSupplyCommittedByParentSource.Keys
                          .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList())
@@ -7869,95 +7897,154 @@ public DomainSolveResult Compress(
             request, tasks, constraints, reportSupplyGaps: true, landedOriginalShareByDemand,
             out var knownInsufficientEdges, out _, out _, out var hardBlockedLedgerPairs);
 
-        // 0号位 v2.24 §2.2 反例③：已被证明「已知不足」的边，不得因算不出时点而退回 upEnd 静默放行。
-        var insufficientViolation = CheckKnownInsufficientEdges(
-            knownInsufficientEdges, tasks, taskDependencies, constraints);
-        if (insufficientViolation != null)
+        // ── 0号位 f7bf0904 共同版收口函 §2.1-B：K06 与 DEPORD 共用同一「被撤真实供给 → 父祖失供闭包」迭代 ──
+        //   裁决原文：「复用当前已实现的局部闭包函数/迭代逻辑，不重新设计 Phase5。K06 与 DEPORD（及既有 check#5
+        //   受影响范围）都按被撤真实供给、依赖、四账、合批血缘追溯受影响需求。每轮生成新的真实必要量、ready、
+        //   hardBlocked、依赖、Task/ATS 与 Timing；复验使用本轮新值……不得仅删除边或重用旧时点。」
+        //   本函数把原 K06 闭包迭代**逐字**抽出共用（K06 路径行为一字不变）：seed = 本次触发被撤的父件集合，
+        //   reasonCode = 触发诊断（K06 缺料 / DEPORD 越序）。迭代内锁定/账安全守卫证不了 ⇒ Converged=false
+        //   （调用方保持原 FAILED，不放松校验）；每轮重算必要量/ready/hardBlocked 并按真实失供扩父祖
+        //   （有可证足量替代者保留），有界收敛。返回本轮重算后的边/ready/hardBlocked/落定量，
+        //   供调用方以**本轮新值**复验（DEPORD 不再复用旧时点）。
+        //   父祖失供扩闭包沿用 §2.1：只对「子件已被撤」的边扩，既有真实错账仍由 CheckUnprovableLedgerEdges 硬拒。
+        HashSet<string> CollectViolatingParents(
+            IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> edges)
         {
-            // ── 2026-12-16（0号位 补丁说明：真实 U 局部处理）──────────────────────────
-            //   要求原文：「真实 U 局部处理须保护共享、锁、批、资源占用、全部账及父祖依赖，
-            //   **复核无误才可继续，否则保持 FAILED**」。
-            //   本段：对**真正被使用**（存在 TaskDependency 配对）的违例父件做局部撤销 ——
-            //   剔其 Task/Share/Dependency + 对称扣回四账 + 计真实 U；随后**复核**。
-            //   复核仍有违例 ⇒ **保持原 FAILED**（不放松校验、不删必要边、不动容差）。
-            //   锁定 Task 一律不撤（见下方 locked 守卫）；无法安全撤 ⇒ 保持 FAILED。
-            // ── 0号位 r15099 裁决 v1.2 §2.1：父祖真实依赖闭包，不是删除悬空边 ──────────────
-            //   P 依赖 C、G 依赖 P：P 撤销后仅删 P→G 的边**不能证明 G 仍有供给**。
-            //   故从真正被撤的供给出发，撤销后**重算**缺料（§2.4：不复用旧 knownInsufficientEdges/缓存），
-            //   失供且无合法替代的父祖纳入受影响闭包再撤，迭代到稳定；**有界收敛**。
-            //   锁定/不可安全隔离 ⇒ 保持原硬拒绝。独立合法需求不牵连。
-            HashSet<string> CollectViolatingParents(
-                IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> edges)
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            var byId = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
+            foreach (var t in tasks) byId[t.FinalDraftId] = t;
+            foreach (var e in edges)
             {
-                var set = new HashSet<string>(StringComparer.Ordinal);
-                var byId = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
-                foreach (var t in tasks) byId[t.FinalDraftId] = t;
-                foreach (var e in edges)
+                foreach (var dep in taskDependencies)
                 {
-                    foreach (var dep in taskDependencies)
-                    {
-                        if (!byId.TryGetValue(dep.DownstreamFinalDraftId, out var dn)) continue;
-                        if (!byId.TryGetValue(dep.UpstreamFinalDraftId, out var up)) continue;
-                        if (!string.Equals(dn.SourceDraftId, e.Parent, StringComparison.Ordinal)) continue;
-                        if (!string.Equals(up.SourceDraftId, e.Child, StringComparison.Ordinal)) continue;
-                        set.Add(e.Parent);
-                    }
-
-                    // 0号位 v1.9 H2「缺 TaskDependency 但有真实账」：依赖行缺失不等于未消费，
-                    //   按四账真实消费足迹补齐，否则依赖行缺失时撤不了、只能整域 FAILED。
-                    if (!set.Contains(e.Parent)
-                        && constraints.SharedSupplyCommittedByEdge
-                            .TryGetValue((e.Parent, e.Child), out var consumedEdge)
-                        && consumedEdge > 0m)
-                    {
-                        set.Add(e.Parent);
-                    }
+                    if (!byId.TryGetValue(dep.DownstreamFinalDraftId, out var dn)) continue;
+                    if (!byId.TryGetValue(dep.UpstreamFinalDraftId, out var up)) continue;
+                    if (!string.Equals(dn.SourceDraftId, e.Parent, StringComparison.Ordinal)) continue;
+                    if (!string.Equals(up.SourceDraftId, e.Child, StringComparison.Ordinal)) continue;
+                    set.Add(e.Parent);
                 }
-                return set;
-            }
 
-            // §2.1 下半 / §2.5 矩阵第2行：消费父件若有**真实足量且时间合法的既有替代供给**，保留、不误撤。
-            //   此处用「库存血缘量 ≥ 需求净量」这一可明确证明的替代判据（期初可用、量足、血缘在原范围内）；
-            //   方向可靠——只在替代可证时保留，不会把失供件误放。其它来源替代（其它子件产出）待后续按同口径补。
-            bool HasProvablySufficientAlternative(string parentKey)
-            {
-                var lpds = request.LogicalProductionDemands
-                    .Where(d => string.Equals(d.LogicalDemandKey, parentKey, StringComparison.Ordinal)).ToList();
-                var net = lpds.Sum(d => d.NetOutputQty);
-                if (net <= 0m) return true;
-                var demandKeys = lpds.Select(d => d.DemandKey).ToHashSet(StringComparer.Ordinal);
-                var lineageSupply = (request.AllocationLineage ?? Array.Empty<AllocationLineage>())
-                    .Where(l => l?.DemandKey is string dk && demandKeys.Contains(dk))
-                    .Sum(l => l.Quantity);
-                return lineageSupply >= net;
+                // 0号位 v1.9 H2「缺 TaskDependency 但有真实账」：依赖行缺失不等于未消费，
+                //   按四账真实消费足迹补齐，否则依赖行缺失时撤不了、只能整域 FAILED。
+                if (!set.Contains(e.Parent)
+                    && constraints.SharedSupplyCommittedByEdge
+                        .TryGetValue((e.Parent, e.Child), out var consumedEdge)
+                    && consumedEdge > 0m)
+                {
+                    set.Add(e.Parent);
+                }
             }
+            return set;
+        }
 
-            var currentEdges = knownInsufficientEdges;
-            var toRevoke = CollectViolatingParents(currentEdges);
-            if (toRevoke.Count == 0)
+        (bool Converged,
+         IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> FinalEdges,
+         IReadOnlyDictionary<(string Parent, string Child), DateTime> FinalReady,
+         IReadOnlySet<(string Parent, string Child)> FinalHardBlockedPairs,
+         IReadOnlyDictionary<string, decimal> FinalLandedShare)
+        RunSupplyClosure(HashSet<string> seedToRevoke, string reasonCode)
+        {
+            // ── 0号位 f7bf0904 共同版收口函 §2.1-A：替代判据按**必要子件物料的真实来源**， ──
+            //   不得用父件自身订单血缘总量（旧实现 Sum(G 自身 AllocationLineage.Quantity)≥净量 就保留 G，
+            //   把 G 自身 NEW_REQUIREMENT/库存/晚到采购/别物料库存都当替代 —— 那不是所缺子件物料的供给）。
+            //   裁决：「不要因为任何父件自己的库存/需求量就放过其生产 Task 的必需物料」。
+            //   现复用真实必要边 + 子件来源时间线 + 四账：只有原承接范围内该必要子件供给实际合法、量足、
+            //   时点满足（含适用 LT/交接）、未被其它消费者占用且本父来源归属可闭合，才保留 G；
+            //   证不了 ⇒ false（失供 G 按真实 U 入闭包），方向保守、绝不把失供件误放。
+            //   本父真实必要量按合法已落份额折算（与 TryComputeReadyTimesBySource 同源）；G 尚未被撤时其份额稳定。
+            var landedRequiredByEdgeForClosure =
+                BuildLandedRequiredByEdge(request, constraints, landedOriginalShareByDemand);
+            bool HasProvablySufficientAlternative(string parentKey, string childKey)
             {
-                return insufficientViolation;
+                // 边身份必须唯一可证（歧义/同父同子多边 ⇒ 不认替代，保守）。
+                if (constraints.CrossMaterialEdgeAmbiguous.Contains((parentKey, childKey))) return false;
+                if (!constraints.CrossMaterialEdges.TryGetValue((parentKey, childKey), out var edges)
+                    || edges.Count != 1) return false;
+                var edge = edges[0];
+                if (edge.RequiredQty <= 0m) return true;   // 无数量约束 ⇒ 不构成失供
+
+                // 必要子件 childKey 的**真实来源时间线**（库存/在途/存活产出）——复用同一份实现：
+                //   NEW_REQUIREMENT、未知时点非库存已在 BuildTimeline 内剔除 ⇒ 父件自身订单血缘不在此列。
+                var childLpd = request.LogicalProductionDemands
+                    .FirstOrDefault(d => string.Equals(d.LogicalDemandKey, childKey, StringComparison.Ordinal));
+                var childTasks = tasks
+                    .Where(t => t is not null && string.Equals(t.SourceDraftId, childKey, StringComparison.Ordinal))
+                    .ToList();
+                var childLineage = childLpd?.DemandKey is string cdk
+                    ? (request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+                        .Where(l => l?.DemandKey is string dk && string.Equals(dk, cdk, StringComparison.Ordinal))
+                        .ToList()
+                    : new List<AllocationLineage>();
+                var timeline = SharedSupplyLedger.BuildTimelineForDemandCore(
+                    request, childLpd, childTasks, childLineage, constraints);
+                if (timeline.Count == 0) return false;   // 必要子件无任何真实供给 ⇒ 无替代
+
+                // 本父真实必要量（按合法已落份额折算，与判定同源）。
+                var landedRequired = landedRequiredByEdgeForClosure.TryGetValue((parentKey, childKey), out var lr) ? lr : 0m;
+                var required = SharedSupplyLedger.RequiredQtyForEdge(edge.RequiredQty, landedRequired);
+
+                // 本父在子件各来源的**真实足迹**（四账）：核来源存活/容量/归属闭合 + 量足 + 齐套时点。
+                //   与主判定路径 TryComputeReadyTimesBySource 逐字同一份判据（TryComputeParentOwnReach）。
+                var ledgerIndex = SharedSupplyLedger.SupplyLedgerIndex.Build(constraints);
+                var byParentSource = ledgerIndex.ForChild(childKey);
+                if (!TryComputeParentOwnReach(timeline, byParentSource, parentKey, required, 0.0001m,
+                        out var reached, out _, out _)) return false;   // 来源失效/超容量 ⇒ 归属不闭合，不认替代
+                if (reached is null) return false;   // 本父真实足迹凑不够必要量 ⇒ 失供，无替代
+
+                // 时点满足（含适用 LT/交接）：齐套时点不得晚于本父实际消费（最早开始）时点。
+                var readyAt = reached.Value.AddMinutes((double)edge.LagMinutes);
+                var parentStart = tasks
+                    .Where(t => string.Equals(t.SourceDraftId, parentKey, StringComparison.Ordinal))
+                    .Select(t => (DateTime?)t.PlannedStartTime).Min();
+                if (parentStart is null || readyAt > parentStart.Value) return false;   // 替代晚到 ⇒ 不认
+
+                return true;
             }
 
             var revokedAll = new HashSet<string>(StringComparer.Ordinal);
             var closureGuardLimit = request.LogicalProductionDemands.Count + 1;
+            var toRevoke = seedToRevoke;
+            var currentEdges = new List<(string Parent, string Child, decimal Required, decimal Available)>();
+            IReadOnlyDictionary<(string Parent, string Child), DateTime> finalReady =
+                new Dictionary<(string Parent, string Child), DateTime>();
+            IReadOnlySet<(string Parent, string Child)> finalHardBlocked =
+                new HashSet<(string Parent, string Child)>();
+            IReadOnlyDictionary<string, decimal> finalLanded =
+                new Dictionary<string, decimal>(StringComparer.Ordinal);
             for (var closureIter = 0; closureIter < closureGuardLimit && toRevoke.Count > 0; closureIter++)
             {
                 // 锁定保护：任一被撤候选命中锁定 Task ⇒ 不做局部撤销，保持 FAILED。
                 var revokeTargets = tasks.Where(t => toRevoke.Contains(t.SourceDraftId)).ToList();
+                // ── 0号位 f7bf0904 §2.2 合批锁边界：存活锚点/成员 Task 虽不在 toRevoke，但 ──
+                //   ReduceSharedTaskForRevokedMembers 会按被撤成员份额**减量重建**它 —— 这也属「实际修改集合」。
+                //   裁决「锁定物理批不改、不能因锚点不在撤销集合就减量锁定 Task、不静默改锁、不安全硬拒」：
+                //   按 Reduce 同一条件（被撤份额>0 且减量后非负、原量>0 ⇒ 将重建）核锁，命中则保持 FAILED。
+                //   （SplitMergedTasksForRevokedAnchors 改的是锚点 SourceDraftId∈toRevoke，已被 revokeTargets/toRevoke 覆盖。）
+                var reduceWillRebuild = new List<FinalTaskDraft>();
+                foreach (var kv in mergeLineage)
+                {
+                    var removedShare = kv.Value.Where(c => toRevoke.Contains(c.DemandKey)).Sum(c => c.ShareQty);
+                    if (removedShare <= 0m) continue;
+                    var mt = tasks.FirstOrDefault(t => string.Equals(t.FinalDraftId, kv.Key, StringComparison.Ordinal));
+                    if (mt is null) continue;
+                    if (mt.Quantity - removedShare >= 0m && mt.Quantity > 0m) reduceWillRebuild.Add(mt);
+                }
                 var hasLocked = revokeTargets.Any(t => t.ExecutionLockId is not null)
                                 || toRevoke.Any(p => constraints.LockedTasks.Keys
-                                    .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
+                                    .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)))
+                                || reduceWillRebuild.Any(t => t.ExecutionLockId is not null
+                                    || constraints.LockedTasks.Keys
+                                        .Any(k => string.Equals(k.DraftId, t.SourceDraftId, StringComparison.Ordinal)));
                 if (hasLocked)
                 {
-                    return insufficientViolation;
+                    return (false, currentEdges, finalReady, finalHardBlocked, finalLanded);
                 }
 
                 // §2.3：扣账安全预检必须在删 Task/份额**之前**——来源明细缺键/扣后剩余为负 ⇒ 错账，
                 //   无法安全撤销 ⇒ 保持 FAILED，不得借 Remove/clamp 吞错账（裁决 v1.2 §2.3）。
                 if (!CanSafelyRevokeSharedSupply(constraints, toRevoke))
                 {
-                    return insufficientViolation;
+                    return (false, currentEdges, finalReady, finalHardBlocked, finalLanded);
                 }
 
                 // §2.3 Case A：锚点被撤但合批 Task 有合法存活成员 ⇒ 拆分保留（重指派锚点＋按锚点份额减量），
@@ -7981,9 +8068,12 @@ public DomainSolveResult Compress(
                 ReduceSharedTaskForRevokedMembers(tasks, allocationShares, mergeLineage, toRevoke, request);
 
                 // 真实 U（§2.2 增量口径：扣已报、仅追加差额）。
+                //   §2.1-B：第 0 轮用触发诊断（K06 缺料 / DEPORD 越序）；其后各轮是「被撤供给→父祖失供」
+                //   的供给闭包传播，统一记 PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED（K06 触发时全程同码，行为不变）。
+                var iterReason = closureIter == 0 ? reasonCode : "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED";
                 foreach (var p in toRevoke)
                 {
-                    AppendRevokeUnscheduledIncrement(p, "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED",
+                    AppendRevokeUnscheduledIncrement(p, iterReason,
                         request, allocationShares, unscheduledTasks, materialInsufficientUnscheduled);
                 }
 
@@ -8008,9 +8098,12 @@ public DomainSolveResult Compress(
                     if (!demandKeyBySeqRe.TryGetValue(share.AllocationSequence, out var shareDemand)) continue;
                     landedShareRe[shareDemand] = landedShareRe.GetValueOrDefault(shareDemand) + share.ComponentQty;
                 }
-                ComputeLedgerReadyTimes(request, tasks, constraints, reportSupplyGaps: true, landedShareRe,
+                var nextReady = ComputeLedgerReadyTimes(request, tasks, constraints, reportSupplyGaps: true, landedShareRe,
                     out var nextEdges, out var nextRefused, out var nextHardBlockedChildren, out var nextHardBlocked);
                 currentEdges = nextEdges;
+                finalReady = nextReady;
+                finalHardBlocked = nextHardBlocked;
+                finalLanded = landedShareRe;
 
                 // 失供父祖扩进闭包（排除已撤，避免重复）；无新增 ⇒ 收敛退出。
                 var next = CollectViolatingParents(nextEdges);
@@ -8019,7 +8112,7 @@ public DomainSolveResult Compress(
                 //   仍由 CheckUnprovableLedgerEdges 硬拒，不借闭包放行。
                 foreach (var pair in nextHardBlocked)
                 {
-                    if (revokedAll.Contains(pair.Child) && !HasProvablySufficientAlternative(pair.Parent))
+                    if (revokedAll.Contains(pair.Child) && !HasProvablySufficientAlternative(pair.Parent, pair.Child))
                         next.Add(pair.Parent);
                 }
                 // §2.1：子件被撤后时间线为空 ⇒ 归 EmptyTimeline（只进 refused，不进 hardBlockedPairs）。
@@ -8031,7 +8124,7 @@ public DomainSolveResult Compress(
                     foreach (var kv in constraints.CrossMaterialEdges)
                     {
                         if (string.Equals(kv.Key.Child, child, StringComparison.Ordinal)
-                            && !HasProvablySufficientAlternative(kv.Key.Parent))
+                            && !HasProvablySufficientAlternative(kv.Key.Parent, kv.Key.Child))
                             next.Add(kv.Key.Parent);
                     }
                 }
@@ -8039,9 +8132,43 @@ public DomainSolveResult Compress(
                 toRevoke = next;
             }
 
+            return (true, currentEdges, finalReady, finalHardBlocked, finalLanded);
+        }
+
+        // 0号位 v2.24 §2.2 反例③：已被证明「已知不足」的边，不得因算不出时点而退回 upEnd 静默放行。
+        var insufficientViolation = CheckKnownInsufficientEdges(
+            knownInsufficientEdges, tasks, taskDependencies, constraints);
+        if (insufficientViolation != null)
+        {
+            // ── 2026-12-16（0号位 补丁说明：真实 U 局部处理）──────────────────────────
+            //   要求原文：「真实 U 局部处理须保护共享、锁、批、资源占用、全部账及父祖依赖，
+            //   **复核无误才可继续，否则保持 FAILED**」。
+            //   本段：对**真正被使用**（存在 TaskDependency 配对）的违例父件做局部撤销 ——
+            //   剔其 Task/Share/Dependency + 对称扣回四账 + 计真实 U；随后**复核**。
+            //   复核仍有违例 ⇒ **保持原 FAILED**（不放松校验、不删必要边、不动容差）。
+            //   锁定 Task 一律不撤（见下方 locked 守卫）；无法安全撤 ⇒ 保持 FAILED。
+            // ── 0号位 r15099 裁决 v1.2 §2.1：父祖真实依赖闭包，不是删除悬空边 ──────────────
+            //   P 依赖 C、G 依赖 P：P 撤销后仅删 P→G 的边**不能证明 G 仍有供给**。
+            //   故从真正被撤的供给出发，撤销后**重算**缺料（§2.4：不复用旧 knownInsufficientEdges/缓存），
+            //   失供且无合法替代的父祖纳入受影响闭包再撤，迭代到稳定；**有界收敛**。
+            //   锁定/不可安全隔离 ⇒ 保持原硬拒绝。独立合法需求不牵连。
+            // §2.1-B：复用共用闭包 RunSupplyClosure（与 DEPORD 同一份迭代，逐字抽出，K06 行为不变）。
+            //   seed = 真正被使用（存在 TaskDependency 配对或四账真实消费）的违例父件。
+            var toRevoke = CollectViolatingParents(knownInsufficientEdges);
+            if (toRevoke.Count == 0)
+            {
+                return insufficientViolation;
+            }
+
+            var closure = RunSupplyClosure(toRevoke, "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED");
+            if (!closure.Converged)
+            {
+                return insufficientViolation;
+            }
+
             // 复核（用重算后的边）：仍有违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
             var recheck = CheckKnownInsufficientEdges(
-                currentEdges, tasks, taskDependencies, constraints);
+                closure.FinalEdges, tasks, taskDependencies, constraints);
             if (recheck != null)
             {
                 return insufficientViolation;
@@ -8069,52 +8196,37 @@ public DomainSolveResult Compress(
             //   此处对违例**下游需求**做局部隔离：剔其 Task/Share/Dependency + 回滚四账 +
             //   清合批成员 + 登记已剔除 + 计真实 U，随后**复核**；
             //   仍有违例或命中锁定 ⇒ **保持原 FAILED**，不放宽 DEPORD、不伪造时间。
+            // §2.1-B：DEPORD 与 K06 共用同一闭包 RunSupplyClosure —— 撤违例下游(depSink)后，
+            //   按被撤真实供给、依赖、四账、合批血缘**迭代追溯失供父祖**（如 G 依赖被撤的 P），
+            //   不再只删 P→G 边留 G 声称产出。锁定/账安全守卫在闭包内逐轮检查（与 K06 一致）。
             var depSink = new HashSet<string>(StringComparer.Ordinal);
             CheckTaskDependencies(tasks, taskDependencies, ledgerReadyForValidation,
                 constraints.DemandMaterialFloor, constraints, request, landedOriginalShareByDemand,
                 violatingDownstreamSink: depSink);
-
-            var depTargets = tasks.Where(t => depSink.Contains(t.SourceDraftId)).ToList();
-            var depLocked = depTargets.Any(t => t.ExecutionLockId is not null)
-                            || depSink.Any(p => constraints.LockedTasks.Keys
-                                .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
-            if (depSink.Count == 0 || depLocked)
+            if (depSink.Count == 0)
             {
                 return dependencyViolation;
             }
 
-            // §2.3 三路径一致：扣账安全预检须在删 Task/份额之前；证不了 ⇒ 保持原 FAILED，不吞错账。
-            if (!CanSafelyRevokeSharedSupply(constraints, depSink))
+            var depClosure = RunSupplyClosure(depSink, "PHASE5_DEPORD_LOCAL_ISOLATED");
+            if (!depClosure.Converged)
             {
                 return dependencyViolation;
             }
 
-            // §2.3 Case A（与 K06 路径一致）：锚点被撤但合批 Task 有合法存活成员 ⇒ 拆分保留，不连坐。
-            var depSplitIds = SplitMergedTasksForRevokedAnchors(tasks, allocationShares, mergeLineage, depSink, request);
-            var depIds = new HashSet<string>(
-                depTargets.Where(t => !depSplitIds.Contains(t.FinalDraftId)).Select(t => t.FinalDraftId), StringComparer.Ordinal);
-            tasks.RemoveAll(t => depIds.Contains(t.FinalDraftId));
-            allocationShares.RemoveAll(s => depIds.Contains(s.FinalDraftId));
-            taskDependencies.RemoveAll(d =>
-                depIds.Contains(d.UpstreamFinalDraftId) || depIds.Contains(d.DownstreamFinalDraftId));
-            RevokeSharedSupplyForParents(constraints, depSink);
-            RevokePiStageCommitForParents(piLedgerSource, constraints, depSink, tasks);
-            foreach (var p in depSink) materialRemovedDemandKeys.Add(p);
-            // §2.3 三路径一致：存活合批 Task 按真实成员份额减物理量/ATS＋清血缘（共用 helper）。
-            foreach (var id in depIds) mergeLineage.Remove(id);
-            ReduceSharedTaskForRevokedMembers(tasks, allocationShares, mergeLineage, depSink, request);
-            // 0号位 r15099 裁决 v1.2 §2.2：与 K06 路径同一增量口径（扣已报、仅追加差额），共用 helper。
-            foreach (var p in depSink)
-            {
-                AppendRevokeUnscheduledIncrement(p, "PHASE5_DEPORD_LOCAL_ISOLATED",
-                    request, allocationShares, unscheduledTasks, materialInsufficientUnscheduled);
-            }
-
-            // 复核：仍有 DEPORD 违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
+            // 复核用**本轮新值**（闭包重算的 ready/落定量/缺料），不复用旧时点、不只删边（裁决 §2.1-B）：
+            //   ① DEPORD 时序——以本轮 ready 复验存活依赖；仍有违例 ⇒ 保持原 FAILED。
             var depRecheck = CheckTaskDependencies(
-                tasks, taskDependencies, ledgerReadyForValidation, constraints.DemandMaterialFloor,
-                constraints, request, landedOriginalShareByDemand);
+                tasks, taskDependencies, depClosure.FinalReady, constraints.DemandMaterialFloor,
+                constraints, request, depClosure.FinalLandedShare);
             if (depRecheck != null)
+            {
+                return dependencyViolation;
+            }
+            //   ② 供给缺料——撤供给后不得遗留「已知不足」边（完整受影响范围复验）。
+            var depSupplyRecheck = CheckKnownInsufficientEdges(
+                depClosure.FinalEdges, tasks, taskDependencies, constraints);
+            if (depSupplyRecheck != null)
             {
                 return dependencyViolation;
             }

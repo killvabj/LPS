@@ -207,7 +207,7 @@ public class BOMResultPullService : IBOMResultPullService
 
                 // Step 5c-2（2026-11-17 P1）：仍 ACTIVE 的旧 PV，其 link 批必须跟随当前 BOM/Stage；
                 //   能按 ResolvedBOMNO 命中当前 ROOT Workset 的自动重绑；命不中的留给 LoadBomSnapshot fail-closed。
-                var rebound = await RebindActivePvLinksToCurrentBatchAsync(sqlConn, sqlTx, batchNo);
+                var rebound = await RebindActivePvLinksToCurrentBatchAsync(sqlConn, sqlTx, batchNo, planVersionIds);
                 if (rebound > 0)
                 {
                     _logger.LogInformation(
@@ -540,44 +540,83 @@ public class BOMResultPullService : IBOMResultPullService
     ///
     /// 规则：
     ///   · 只动 `PlanVersion.Status='ACTIVE'` 的 PV；新 PV/失败 PV 不碰；
-    ///   · 只按 `ResolvedBOMNO` 命中当前 `APS_BOM_STAGE_PATH_RAW` 的 `ROOT` Workset 才更新；
-    ///   · 命中不了不猜、不删；留给 `LoadBomSnapshotAsync` 的 BatchMismatch fail-closed。
+    ///   · 只按 `ResolvedBOMNO` 命中当前 `APS_BOM_STAGE_PATH_RAW` 的 `ROOT` BOMNO 才更新；
+    ///   · **必须**当前批存在该 OrderCanonical 的新明细（`CROSS APPLY cur`）才重绑：
+    ///     `RequestDetailId` 与 `RepWorksetId` 都取该订单在当前批**自己的**值（新 PV 链接上的值）。
+    ///     `cur` 只认本夜新建 Domain PV 的链接（`r2.PlanVersionId IN @PlanVersionIds`）——
+    ///     旧 PV 链接已被本方法改写过，若允许当 `cur` 来源会自我引用（12-15 批实测有 15,146 行
+    ///     跨代链接能匹配到**另一个旧 PV** 的跨代行）。
+    ///     `cur` 取不到（已关/已取消单不在新批明细里）⇒ **不重绑、保持旧值**，不得写半套
+    ///     （旧批明细号配新批批号 = 跨代；同 BOMNO 的 MIN(WorksetId) 是别人的 workset）。
+    ///   · 未重绑的行留给 `LoadBomSnapshotAsync` 的 BatchMismatch fail-closed。
     /// </summary>
+    /// <remarks>
+    /// 2026-12-16 修复（5号位 P0《OrderBomRequestLink 跨代重绑》）：
+    ///   原 SQL 用 `OUTER APPLY` + `COALESCE(cur.RequestDetailId, 旧值)`，且 `RepWorksetId = root.WorksetId`
+    ///   （当前批同 BOMNO 的 `MIN(WorksetId)`）——实测两处都会把链接指到别人的请求：
+    ///   ① 无当前批明细的订单（12-15 批 82,570 行，RequestDetailId 留旧代）：5号位 P03 树按明细号打不开；
+    ///   ② `MIN(WorksetId)` 是 BOMNO 级最小值、不是该订单自己的 workset：12-15 批重绑 184,028 行中
+    ///      175,656 行其 workset 的 ROOT 行物料与该订单物料不符（同 BOMNO 的 workset 按物料/工厂分链：
+    ///      如 BOMNO 202604301 的 386 个 workset 分 4 种链，MIN=5927 属另一张 PI）。
+    ///   现改为 `CROSS APPLY` + 同时取 `cur.RequestDetailId / cur.RepWorksetId`，`root` 只用于
+    ///   「该 BOMNO 仍在当前批 ROOT 里」的存在性判断（去掉 `MIN(WorksetId)`）。
+    /// </remarks>
     private async Task<int> RebindActivePvLinksToCurrentBatchAsync(
-        SqlConnection connection, SqlTransaction transaction, string batchNo)
+        SqlConnection connection, SqlTransaction transaction, string batchNo, IReadOnlyList<int> planVersionIds)
     {
+        // 本夜新建 PV 的链接 = 本批 `GenerateOrderBomRequestLinkAsync` 刚生成的那批（订单自己的 RequestDetailId /
+        // RepWorksetId 来源）；`cur` 若不加此限定，会匹配到此前被本方法改过的旧 PV 链接（自我引用）。
         const string sql = @"
             UPDATE r
                SET r.BatchNo = @BatchNo,
-                   r.RepWorksetId = root.WorksetId,
-                   -- A（2026-11-17）：RequestDetailId 也必须跟当前批；优先取当前批同 OrderCanonical 的
-                   --   **其它 PV** 链接（避免拿本行旧值自证）；取不到则保留旧值并在接货日志留缺口。
-                   r.RequestDetailId = COALESCE(cur.RequestDetailId, r.RequestDetailId),
+                   r.RepWorksetId = cur.RepWorksetId,
+                   r.RequestDetailId = cur.RequestDetailId,
                    r.SyncedAt = GETDATE()
             FROM dbo.OrderBomRequestLink r
             INNER JOIN (
-                SELECT BOMNO, MIN(WorksetId) AS WorksetId
+                SELECT DISTINCT BOMNO
                 FROM dbo.APS_BOM_STAGE_PATH_RAW
                 WHERE BatchNo = @BatchNo
                   AND StageScopeType = N'ROOT'
-                GROUP BY BOMNO
             ) root ON root.BOMNO = r.ResolvedBOMNO
             INNER JOIN dbo.PlanVersion p
                 ON p.Id = r.PlanVersionId
                AND p.Status = N'ACTIVE'
-            OUTER APPLY (
-                SELECT TOP 1 r2.RequestDetailId
+            CROSS APPLY (
+                SELECT TOP 1 r2.RequestDetailId, r2.RepWorksetId
                 FROM dbo.OrderBomRequestLink r2
                 WHERE r2.BatchNo = @BatchNo
+                  AND r2.PlanVersionId IN @PlanVersionIds
                   AND r2.OrderCanonicalId = r.OrderCanonicalId
                   AND r2.PlanVersionId <> r.PlanVersionId
                   AND r2.ResolvedBOMNO IS NOT NULL
+                  AND r2.RepWorksetId IS NOT NULL
                 ORDER BY r2.SyncedAt DESC, r2.Id DESC
             ) cur
             WHERE r.BatchNo <> @BatchNo;";
 
-        return await connection.ExecuteAsync(
-            sql, new { BatchNo = batchNo }, transaction: transaction);
+        var updated = await connection.ExecuteAsync(
+            sql, new { BatchNo = batchNo, PlanVersionIds = planVersionIds }, transaction: transaction);
+
+        // 观测：本批重绑不上的 ACTIVE 旧 PV 链接（无当前批明细 / BOMNO 不在当前批 ROOT）留痕。
+        //   这些行保持旧 BatchNo，由 LoadBomSnapshotAsync 的 BatchMismatch fail-closed 拦截。
+        var leftover = await connection.ExecuteScalarAsync<int>(
+            @"SELECT COUNT(*)
+              FROM dbo.OrderBomRequestLink r
+              INNER JOIN dbo.PlanVersion p
+                  ON p.Id = r.PlanVersionId
+                 AND p.Status = N'ACTIVE'
+              WHERE r.BatchNo <> @BatchNo
+                AND r.ResolvedBOMNO IS NOT NULL",
+            new { BatchNo = batchNo }, transaction: transaction);
+        if (leftover > 0)
+        {
+            _logger.LogWarning(
+                "OrderBomRequestLink 旧 ACTIVE PV 重绑：仍有 {Leftover} 行未重绑（当前批无该订单明细/Workset，保持旧批号 ⇒ BatchMismatch fail-closed）: BatchNo={BatchNo}",
+                leftover, batchNo);
+        }
+
+        return updated;
     }
 
     private async Task GenerateOrderBomRequestLinkAsync(
