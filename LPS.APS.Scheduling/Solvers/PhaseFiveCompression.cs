@@ -1583,7 +1583,9 @@ public DomainSolveResult Compress(
         {
             return false;
         }
-        return constraints.MissingDepartmentContextMaterialIds.Contains(demand.MaterialId);
+        // MSDC Stage 级隔离（裁决 v1.2 §4）：改**需求级**归因——只有必要链穿过缺/冲突 MSDC Stage 的需求
+        //   才记缺部门；同物料独立完整合法链需求不连坐（不再按 MaterialId 整物料归因）。Reason 字面值不变。
+        return constraints.MissingDepartmentContextDemandKeys.Contains(demandKey);
     }
 
     /// <summary>
@@ -3979,7 +3981,7 @@ public DomainSolveResult Compress(
     /// <para>⚠ 本方法只回滚账，不删 Task/Share/Dependency、不判业务合法性；
     /// 调用方须在同一事务边界内完成其余写集撤销与复核。</para>
     /// </summary>
-    internal static void RevokeSharedSupplyForParentsForTest(
+    internal static bool RevokeSharedSupplyForParentsForTest(
         ConstraintContext constraints, IEnumerable<string> parentKeys)
         => RevokeSharedSupplyForParents(constraints, parentKeys);
 
@@ -4067,8 +4069,53 @@ public DomainSolveResult Compress(
         }
     }
 
-    private static void RevokeSharedSupplyForParents(ConstraintContext constraints, IEnumerable<string> parentKeys)
+    /// <summary>
+    /// **0号位 r15099 裁决 v1.2 §2.3：扣回来源账前的安全预检（不许 Remove/clamp 吞错账）。**
+    /// <para>聚合本次待撤父件对各 (子件,来源) 的扣减量，逐一证明：consumed 侧明细**真实存在**、
+    /// 扣后**剩余非负**（各维对称）；子件级 consumedQty 同样存在且够扣。任一不满足 ⇒ 返回 false，
+    /// 调用方**保持 FAILED**，不得像旧实现那样「缺键静默跳过 / left≤0 即 Remove」把错账吞掉。</para>
+    /// <para>必须在删除 Task/份额**之前**调用（否则失败时状态已脏）；与 §2.4 暂存回滚同向。
+    /// 对称账（Σcommitted=consumed）恒通过，既有合法撤销零回归。</para>
+    /// </summary>
+    private static bool CanSafelyRevokeSharedSupply(ConstraintContext constraints, IEnumerable<string> parentKeys)
     {
+        var deductBySource = new Dictionary<(string Child, string Source), decimal>();
+        var deductByChild = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var parent in parentKeys.Where(k => !string.IsNullOrEmpty(k))
+                                         .Distinct(StringComparer.Ordinal))
+        {
+            foreach (var k in constraints.SharedSupplyCommittedByParentSource.Keys
+                         .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList())
+            {
+                var qty = constraints.SharedSupplyCommittedByParentSource[k];
+                if (qty <= 0m) continue;
+                var csKey = (k.Child, k.SourceId);
+                deductBySource[csKey] = deductBySource.GetValueOrDefault(csKey) + qty;
+                deductByChild[k.Child] = deductByChild.GetValueOrDefault(k.Child) + qty;
+            }
+        }
+
+        foreach (var kv in deductBySource)
+        {
+            if (!constraints.SharedSupplyConsumedBySource.TryGetValue(kv.Key, out var cs)) return false; // 缺键
+            if (cs < kv.Value) return false;   // 扣后剩余为负 ⇒ 错账，不得吞
+        }
+        foreach (var kv in deductByChild)
+        {
+            if (!constraints.SharedSupplyConsumedQty.TryGetValue(kv.Key, out var cq)) return false;
+            if (cq < kv.Value) return false;
+        }
+        return true;
+    }
+
+    private static bool RevokeSharedSupplyForParents(ConstraintContext constraints, IEnumerable<string> parentKeys)
+    {
+        // 0号位 r15099 裁决 v1.2 §2.3：扣回来源账先证「待撤来源明细真实存在、各维对称、剩余非负、容量不超」；
+        //   证不了 ⇒ 返回 false 且**一笔不动**（原子），由调用方保持 FAILED。
+        //   不得借下方 left≤0 即 Remove / 缺键静默跳过吞掉错账。check#5 / K06 / DEPORD 三路径共用本安全原则。
+        //   对称账（Σcommitted == consumed）恒通过 ⇒ 既有合法撤销零回归。
+        if (!CanSafelyRevokeSharedSupply(constraints, parentKeys)) return false;
+
         foreach (var parent in parentKeys.Where(k => !string.IsNullOrEmpty(k))
                                          .Distinct(StringComparer.Ordinal).ToList())
         {
@@ -4101,6 +4148,224 @@ public DomainSolveResult Compress(
                 .Where(k => string.Equals(k.Parent, parent, StringComparison.Ordinal)).ToList();
             foreach (var k in edgeKeys) constraints.SharedSupplyCommittedByEdge.Remove(k);
         }
+
+        return true;
+    }
+
+    /// <summary>
+    /// §2.3 共享合批减量：FinalTaskDraft 为 init-only，重建实例（镜像 WithCriticalPath 全字段，漏拷=身份/批键丢失）。
+    /// 按 newQty/oldQty 同比缩 Quantity / PlannedProcessQty / EffectiveProcessMinutes / Duration 的**加工分量**，
+    /// Setup 与 PlannedStart/End 占用窗原样保留（减量后占用窗不小于实际所需，方向保守、不凭空造重叠；
+    /// Timing 按真实份额精缩属 §2.4 全量重验后续）。
+    /// </summary>
+    private static FinalTaskDraft WithReducedQuantity(FinalTaskDraft task, decimal newQty, decimal ratio, string? newSourceDraftId = null)
+        => new FinalTaskDraft
+        {
+            FinalDraftId = task.FinalDraftId,
+            // §2.3 Case A：锚点被撤、合法成员存活时把锚点重指派到存活成员（null ⇒ 原锚点不变，Case B 零回归）。
+            SourceDraftId = newSourceDraftId ?? task.SourceDraftId,
+            MaterialId = task.MaterialId,
+            FactoryId = task.FactoryId,
+            StageCode = task.StageCode,
+            OperationCode = task.OperationCode,
+            OperationSeq = task.OperationSeq,
+            TaskType = task.TaskType,
+            IsCriticalPath = task.IsCriticalPath,
+            ResourceId = task.ResourceId,
+            ResourceCode = task.ResourceCode,
+            RouteCode = task.RouteCode,
+            PathId = task.PathId,
+            Quantity = newQty,
+            PlannedProcessQty = task.PlannedProcessQty * ratio,
+            UOM = task.UOM,
+            PlannedStartTime = task.PlannedStartTime,
+            PlannedEndTime = task.PlannedEndTime,
+            SetupTime = task.SetupTime,
+            EffectiveProcessMinutes = task.EffectiveProcessMinutes * ratio,
+            Duration = task.Duration.HasValue ? (task.Duration.Value - task.SetupTime) * ratio + task.SetupTime : null,
+            SetupSource = task.SetupSource,
+            Priority = task.Priority,
+            IsVirtual = task.IsVirtual,
+            ExecutionBatchDraftKey = task.ExecutionBatchDraftKey,
+            ContinuationKey = task.ContinuationKey,
+            StageExecutionBatchDraftKey = task.StageExecutionBatchDraftKey,
+            StageExecutionBatchQty = task.StageExecutionBatchQty,
+            ExistingMESPlanReleaseId = task.ExistingMESPlanReleaseId,
+            ExecutionLockId = task.ExecutionLockId
+        };
+
+    /// <summary>
+    /// **0号位 r15099 裁决 v1.2 §2.3：共享合批撤销成员须同步减存活 Task 的物理加工量与 ATS，不只清血缘。**
+    /// <para>旧实现仅清 <c>mergeLineage</c> 贡献，存活合批 Task 的 <c>Quantity</c>/<c>PlannedProcessQty</c>
+    /// 与其 <c>allocationShares</c> 仍含被撤成员份额 ⇒ 凭空多产、ATS 虚高、被撤成员因份额仍在而漏计 U。</para>
+    /// <para>现口径：对每个存活合批 Task，按被撤成员**真实血缘份额**合计 removedShare，
+    /// <c>Quantity -= removedShare</c>、<c>PlannedProcessQty</c> 按 newQty/oldQty 同比缩（保持投入/产出比），
+    /// 并移除该 Task 上属于被撤成员 AllocationSequence 的份额；血缘同步剔除被撤贡献（空则删键）。
+    /// 锚点自身份额不动 ⇒ 合法成员保留（「能安全拆分时保留合法成员」）。</para>
+    /// <para>占用窗由 Task 派生：减量后保留原 Start/End/Setup 只让占用窗不小于实际所需，方向保守、不凭空造重叠
+    /// （与既有「撤销后存活 Task 占用窗不被改动」反例同口径）。Timing 按真实份额精缩属 §2.4 全量重验后续。</para>
+    /// <para>K06 已知不足与 DEPORD 两条局部撤销路径**共用本函数**（裁决 §2.3 一致安全原则、优先复用）。</para>
+    /// </summary>
+    private static void ReduceSharedTaskForRevokedMembers(
+        List<FinalTaskDraft> tasks,
+        List<AllocationTaskShare> allocationShares,
+        Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
+        HashSet<string> revokedKeys,
+        DomainSolveRequest request)
+    {
+        if (mergeLineage.Count == 0 || revokedKeys.Count == 0) return;
+
+        var taskById = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
+        foreach (var t in tasks)
+        {
+            if (!string.IsNullOrEmpty(t.FinalDraftId)) taskById[t.FinalDraftId] = t;
+        }
+        // 被撤成员需求 → 其 AllocationSequence（份额按 seq 归属）。
+        var revokedSeqs = new HashSet<long>();
+        foreach (var d in request.LogicalProductionDemands)
+        {
+            if (d?.LogicalDemandKey is string lk && revokedKeys.Contains(lk))
+                revokedSeqs.Add(d.AllocationSequence);
+        }
+
+        foreach (var key in mergeLineage.Keys.ToList())
+        {
+            var contributions = mergeLineage[key];
+            var removedShare = contributions.Where(c => revokedKeys.Contains(c.DemandKey)).Sum(c => c.ShareQty);
+            var kept = contributions.Where(c => !revokedKeys.Contains(c.DemandKey)).ToList();
+
+            if (removedShare > 0m && taskById.TryGetValue(key, out var task))
+            {
+                var oldQty = task.Quantity;
+                var newQty = oldQty - removedShare;
+                if (newQty >= 0m && oldQty > 0m)
+                {
+                    // init-only ⇒ 重建实例并替换列表元素（FinalDraftId 唯一）。
+                    var rebuilt = WithReducedQuantity(task, newQty, newQty / oldQty);
+                    var idx = tasks.FindIndex(t => string.Equals(t.FinalDraftId, key, StringComparison.Ordinal));
+                    if (idx >= 0) tasks[idx] = rebuilt;
+                    // 移除该 Task 上被撤成员 seq 的份额（ATS 同步）；锚点/合法成员份额不动。
+                    allocationShares.RemoveAll(s =>
+                        string.Equals(s.FinalDraftId, key, StringComparison.Ordinal)
+                        && revokedSeqs.Contains(s.AllocationSequence));
+                }
+            }
+
+            if (kept.Count == 0) mergeLineage.Remove(key);
+            else if (kept.Count != contributions.Count) mergeLineage[key] = kept;
+        }
+    }
+
+    /// <summary>
+    /// **0号位 r15099 裁决 v1.2 §2.3 Case A：合批锚点被撤、合法成员存活 ⇒ 拆分保留合法成员，不整 Task 连坐。**
+    /// <para>旧实现按 <c>SourceDraftId ∈ revokedKeys</c> 命中合批 Task 后整条 <c>RemoveAll</c> ⇒
+    /// 并入该 Task 的**合法成员**份额一并被删、产出被连坐撤销（成员本不违例）。
+    /// 裁决「能安全拆分时保留合法成员，不能安全拆分时撤销确受影响的合法批闭包并记录各成员真实 U」。</para>
+    /// <para>现口径：对每个「锚点被撤且有合法存活成员」的合批 Task——
+    /// 锚点份额＝<c>Quantity − Σ合批成员份额</c>（锚点是隐式残差）；把 <c>Quantity</c> 减到**仅存活成员份额之和**、
+    /// <c>SourceDraftId</c> 重指派到首个存活成员（其份额转为新的隐式残差锚点）、加工分量按 newQty/oldQty 同比缩；
+    /// 只移除被撤需求（锚点＋被撤成员）AllocationSequence 的份额，存活成员份额不动；
+    /// 血缘剔除新锚点与被撤成员、保留其它存活成员（空则删键）。</para>
+    /// <para>返回**已拆分保留**的 Task FinalDraftId 集合，调用方据此把它们从整撤集合排除。
+    /// 无合法存活成员（survivors 空）或减量后非正 ⇒ 不拆，交回原整撤路径（保守）。
+    /// 拆分后状态仍须过复核（CheckKnownInsufficientEdges/CheckTaskDependencies/数量闭合）；
+    /// 不能安全拆分时复核失败 ⇒ 保持 FAILED（与既有「复核不过保持 FAILED」同口径）。
+    /// 占用窗保留原 Start/End/Setup（conservative，不造重叠）；Timing 精缩属 §2.4 后续。
+    /// K06 已知不足与 DEPORD 两条局部撤销路径**共用本函数**（§2.3 一致安全原则）。</para>
+    /// </summary>
+    private static HashSet<string> SplitMergedTasksForRevokedAnchors(
+        List<FinalTaskDraft> tasks,
+        List<AllocationTaskShare> allocationShares,
+        Dictionary<string, List<(string DemandKey, decimal ShareQty)>> mergeLineage,
+        HashSet<string> revokedKeys,
+        DomainSolveRequest request)
+    {
+        var splitIds = new HashSet<string>(StringComparer.Ordinal);
+        if (mergeLineage.Count == 0 || revokedKeys.Count == 0) return splitIds;
+
+        // 被撤需求 → AllocationSequence（份额按 seq 归属）。
+        var revokedSeqs = new HashSet<long>();
+        foreach (var d in request.LogicalProductionDemands)
+        {
+            if (d?.LogicalDemandKey is string lk && revokedKeys.Contains(lk))
+                revokedSeqs.Add(d.AllocationSequence);
+        }
+
+        foreach (var task in tasks.ToList())
+        {
+            // 只处理「锚点被撤」的合批 Task（SourceDraftId 命中且有合批血缘）。
+            if (string.IsNullOrEmpty(task.SourceDraftId) || !revokedKeys.Contains(task.SourceDraftId)) continue;
+            if (!mergeLineage.TryGetValue(task.FinalDraftId, out var contributions)) continue;
+
+            var survivors = contributions.Where(c => !revokedKeys.Contains(c.DemandKey)).ToList();
+            if (survivors.Count == 0) continue;   // 无合法存活成员 ⇒ 原整撤路径。
+
+            var oldQty = task.Quantity;
+            var newQty = survivors.Sum(c => c.ShareQty);   // 仅保留合法成员份额（锚点＋被撤成员份额一并减）。
+            if (newQty <= 0m || oldQty <= 0m) continue;     // 无法安全拆分 ⇒ 原整撤路径。
+
+            var newAnchor = survivors[0].DemandKey;
+            var rebuilt = WithReducedQuantity(task, newQty, newQty / oldQty, newAnchor);
+            var idx = tasks.FindIndex(t => string.Equals(t.FinalDraftId, task.FinalDraftId, StringComparison.Ordinal));
+            if (idx < 0) continue;
+            tasks[idx] = rebuilt;
+            splitIds.Add(task.FinalDraftId);
+
+            // 只移被撤需求（锚点＋被撤成员）seq 的份额；存活成员份额不动。
+            allocationShares.RemoveAll(s =>
+                string.Equals(s.FinalDraftId, task.FinalDraftId, StringComparison.Ordinal)
+                && revokedSeqs.Contains(s.AllocationSequence));
+
+            // 新锚点转为隐式残差 ⇒ 从成员列表剔除；保留其它存活成员（空则删键）。
+            var kept = survivors.Where(c => !string.Equals(c.DemandKey, newAnchor, StringComparison.Ordinal)).ToList();
+            if (kept.Count == 0) mergeLineage.Remove(task.FinalDraftId);
+            else mergeLineage[task.FinalDraftId] = kept;
+        }
+        return splitIds;
+    }
+
+    /// <summary>
+    /// **0号位 r15099 裁决 v1.2 §2.2：已有 U 记录时仍须补本次撤销量（增量不丢不重）。**
+    /// <para>旧实现：只要 <paramref name="unscheduledTasks"/> 或 <paramref name="materialInsufficientUnscheduled"/>
+    /// 已有该需求记录就 `continue` ⇒ 本次撤销新增的未排量被吞（Q100/S60/U40 撤 S60 后仍 U40，应 U100）。</para>
+    /// <para>现口径（裁决逐字）：「按真实 LogicalDemandKey、互斥合法终态份额及真实剩余净量计算最终缺口，
+    /// **扣已报 U，仅追加差额**」。最终缺口 = 净量 − 撤销后存活份额；已报 U = 预存 + 本次已登记；
+    /// 仅当差额 &gt; 0 才追加，故不丢（补差额）不重（差额为 0 不再加）。
+    /// 同 AllocationSequence 多需求归属沿用既有按 seq 归集口径，不跨 Stage/OP 重复计量。</para>
+    /// <para>K06 已知不足与 DEPORD 两条局部撤销路径**共用本函数**（裁决 §2.3「一致安全原则、优先复用」）。</para>
+    /// </summary>
+    private static void AppendRevokeUnscheduledIncrement(
+        string parentKey,
+        string reason,
+        DomainSolveRequest request,
+        List<AllocationTaskShare> allocationShares,
+        IReadOnlyList<UnscheduledTaskResult> unscheduledTasks,
+        List<UnscheduledTaskResult> materialInsufficientUnscheduled)
+    {
+        var demands = request.LogicalProductionDemands
+            .Where(d => string.Equals(d.LogicalDemandKey, parentKey, StringComparison.Ordinal))
+            .ToList();
+        var net = demands.Sum(d => d.NetOutputQty);
+        var seqs = demands.Select(d => d.AllocationSequence).ToHashSet();
+        var survived = allocationShares.Where(s => seqs.Contains(s.AllocationSequence))
+                                       .Sum(s => s.ComponentQty);
+        var finalGap = net - survived;
+        if (finalGap <= 0m) return;
+
+        var alreadyReported =
+            unscheduledTasks.Where(u => string.Equals(u.DraftId, parentKey, StringComparison.Ordinal))
+                            .Sum(u => u.UnscheduledQty)
+            + materialInsufficientUnscheduled.Where(u => string.Equals(u.DraftId, parentKey, StringComparison.Ordinal))
+                                             .Sum(u => u.UnscheduledQty);
+        var increment = finalGap - alreadyReported;
+        if (increment <= 0m) return;
+
+        materialInsufficientUnscheduled.Add(new UnscheduledTaskResult
+        {
+            DraftId = parentKey,
+            Reason = reason,
+            UnscheduledQty = increment
+        });
     }
 
     private static ValidationResult? CheckKnownInsufficientEdges(
@@ -7478,6 +7743,20 @@ public DomainSolveResult Compress(
                 }
             }
 
+            // §2.3 三路径一致：缺料剔除同样须先证四账可安全对称扣回，再删 Task/份额；
+            //   证不了（来源明细缺键 / 扣后剩余为负）⇒ 真实全局错账，保持 FAILED，不借 Remove/clamp 吞账。
+            if (!CanSafelyRevokeSharedSupply(constraints, materialRemovedDemandKeys))
+            {
+                return new ValidationResult
+                {
+                    IsValid = false,
+                    ErrorMessage = "K06_SHARED_SUPPLY_REVOKE_UNSAFE|parents="
+                        + string.Join(",", materialRemovedDemandKeys)
+                        + " 缺料剔除须对称扣回四账，但待撤来源明细缺键或扣后剩余为负 ⇒ 真实错账，"
+                        + "不得借 Remove/clamp 吞账；保持 FAILED（0号位裁决 v1.2 §2.3）。"
+                };
+            }
+
             tasks.RemoveAll(t => removed.Contains(t.FinalDraftId));
             allocationShares.RemoveAll(s => removed.Contains(s.FinalDraftId));
             taskDependencies.RemoveAll(d =>
@@ -7602,99 +7881,167 @@ public DomainSolveResult Compress(
             //   剔其 Task/Share/Dependency + 对称扣回四账 + 计真实 U；随后**复核**。
             //   复核仍有违例 ⇒ **保持原 FAILED**（不放松校验、不删必要边、不动容差）。
             //   锁定 Task 一律不撤（见下方 locked 守卫）；无法安全撤 ⇒ 保持 FAILED。
-            var taskByIdForRevoke = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
-            foreach (var t in tasks) taskByIdForRevoke[t.FinalDraftId] = t;
-
-            var violatingParents = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in knownInsufficientEdges)
+            // ── 0号位 r15099 裁决 v1.2 §2.1：父祖真实依赖闭包，不是删除悬空边 ──────────────
+            //   P 依赖 C、G 依赖 P：P 撤销后仅删 P→G 的边**不能证明 G 仍有供给**。
+            //   故从真正被撤的供给出发，撤销后**重算**缺料（§2.4：不复用旧 knownInsufficientEdges/缓存），
+            //   失供且无合法替代的父祖纳入受影响闭包再撤，迭代到稳定；**有界收敛**。
+            //   锁定/不可安全隔离 ⇒ 保持原硬拒绝。独立合法需求不牵连。
+            HashSet<string> CollectViolatingParents(
+                IReadOnlyList<(string Parent, string Child, decimal Required, decimal Available)> edges)
             {
-                foreach (var dep in taskDependencies)
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                var byId = new Dictionary<string, FinalTaskDraft>(StringComparer.Ordinal);
+                foreach (var t in tasks) byId[t.FinalDraftId] = t;
+                foreach (var e in edges)
                 {
-                    if (!taskByIdForRevoke.TryGetValue(dep.DownstreamFinalDraftId, out var dn)) continue;
-                    if (!taskByIdForRevoke.TryGetValue(dep.UpstreamFinalDraftId, out var up)) continue;
-                    if (!string.Equals(dn.SourceDraftId, e.Parent, StringComparison.Ordinal)) continue;
-                    if (!string.Equals(up.SourceDraftId, e.Child, StringComparison.Ordinal)) continue;
-                    violatingParents.Add(e.Parent);
-                }
+                    foreach (var dep in taskDependencies)
+                    {
+                        if (!byId.TryGetValue(dep.DownstreamFinalDraftId, out var dn)) continue;
+                        if (!byId.TryGetValue(dep.UpstreamFinalDraftId, out var up)) continue;
+                        if (!string.Equals(dn.SourceDraftId, e.Parent, StringComparison.Ordinal)) continue;
+                        if (!string.Equals(up.SourceDraftId, e.Child, StringComparison.Ordinal)) continue;
+                        set.Add(e.Parent);
+                    }
 
-                // 0号位 v1.9 H2「缺 TaskDependency 但有真实账」：
-                //   依赖行缺失不等于未消费。硬闸的第二条判据按四账真实消费触发，
-                //   若此处只从 taskDependencies 取父件，依赖行缺失时 violatingParents 为空
-                //   ⇒ 撤不了、只能整域 FAILED。故按真实消费足迹补齐。
-                if (!violatingParents.Contains(e.Parent)
-                    && constraints.SharedSupplyCommittedByEdge
-                        .TryGetValue((e.Parent, e.Child), out var consumedEdge)
-                    && consumedEdge > 0m)
-                {
-                    violatingParents.Add(e.Parent);
+                    // 0号位 v1.9 H2「缺 TaskDependency 但有真实账」：依赖行缺失不等于未消费，
+                    //   按四账真实消费足迹补齐，否则依赖行缺失时撤不了、只能整域 FAILED。
+                    if (!set.Contains(e.Parent)
+                        && constraints.SharedSupplyCommittedByEdge
+                            .TryGetValue((e.Parent, e.Child), out var consumedEdge)
+                        && consumedEdge > 0m)
+                    {
+                        set.Add(e.Parent);
+                    }
                 }
+                return set;
             }
 
-            // 锁定保护：任一被撤候选命中锁定 Task ⇒ 不做局部撤销，保持 FAILED。
-            var revokeTargets = tasks.Where(t => violatingParents.Contains(t.SourceDraftId)).ToList();
-            var hasLocked = revokeTargets.Any(t => t.ExecutionLockId is not null)
-                            || violatingParents.Any(p => constraints.LockedTasks.Keys
-                                .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
-            if (violatingParents.Count == 0 || hasLocked)
+            // §2.1 下半 / §2.5 矩阵第2行：消费父件若有**真实足量且时间合法的既有替代供给**，保留、不误撤。
+            //   此处用「库存血缘量 ≥ 需求净量」这一可明确证明的替代判据（期初可用、量足、血缘在原范围内）；
+            //   方向可靠——只在替代可证时保留，不会把失供件误放。其它来源替代（其它子件产出）待后续按同口径补。
+            bool HasProvablySufficientAlternative(string parentKey)
+            {
+                var lpds = request.LogicalProductionDemands
+                    .Where(d => string.Equals(d.LogicalDemandKey, parentKey, StringComparison.Ordinal)).ToList();
+                var net = lpds.Sum(d => d.NetOutputQty);
+                if (net <= 0m) return true;
+                var demandKeys = lpds.Select(d => d.DemandKey).ToHashSet(StringComparer.Ordinal);
+                var lineageSupply = (request.AllocationLineage ?? Array.Empty<AllocationLineage>())
+                    .Where(l => l?.DemandKey is string dk && demandKeys.Contains(dk))
+                    .Sum(l => l.Quantity);
+                return lineageSupply >= net;
+            }
+
+            var currentEdges = knownInsufficientEdges;
+            var toRevoke = CollectViolatingParents(currentEdges);
+            if (toRevoke.Count == 0)
             {
                 return insufficientViolation;
             }
 
-            var revokeIds = new HashSet<string>(revokeTargets.Select(t => t.FinalDraftId), StringComparer.Ordinal);
-            tasks.RemoveAll(t => revokeIds.Contains(t.FinalDraftId));
-            allocationShares.RemoveAll(s => revokeIds.Contains(s.FinalDraftId));
-            taskDependencies.RemoveAll(d =>
-                revokeIds.Contains(d.UpstreamFinalDraftId) || revokeIds.Contains(d.DownstreamFinalDraftId));
-            RevokeSharedSupplyForParents(constraints, violatingParents);
-            RevokePiStageCommitForParents(piLedgerSource, constraints, violatingParents, tasks);
-
-            // 被局部撤销的需求必须同时登记为「已剔除」，否则三层数量闭合仍按**已排需求**
-            // 要求严格闭合（实际产出 0 ≠ 应排净量）⇒ DEMAND_STAGE_QTY_GAP ⇒ 局部隔离白做。
-            // 与 check #5 同一集合、同一语义（未排定 ⇒ 允许 Σ ≤ NetOutput）。
-            foreach (var p in violatingParents) materialRemovedDemandKeys.Add(p);
-
-            // 0号位 v1.9 H2：受影响闭包须含**共享合批成员**。
-            //   mergeLineage 按 FinalDraftId 键、值为该 Task 的合批贡献 (DemandKey, ShareQty)。
-            //   ① 被撤 Task 自身的合批登记整条移除；
-            //   ② 其它存活 Task 中**来自被撤需求**的贡献一并剔除，否则该需求虽已撤，
-            //      其量仍被当作合批成员参与数量闭合 ⇒ 虚增已排、U 对不上。
-            foreach (var id in revokeIds) mergeLineage.Remove(id);
-            foreach (var key in mergeLineage.Keys.ToList())
+            var revokedAll = new HashSet<string>(StringComparer.Ordinal);
+            var closureGuardLimit = request.LogicalProductionDemands.Count + 1;
+            for (var closureIter = 0; closureIter < closureGuardLimit && toRevoke.Count > 0; closureIter++)
             {
-                var kept = mergeLineage[key]
-                    .Where(c => !violatingParents.Contains(c.DemandKey))
-                    .ToList();
-                if (kept.Count == 0) mergeLineage.Remove(key);
-                else if (kept.Count != mergeLineage[key].Count) mergeLineage[key] = kept;
-            }
-
-            // 真实 U：需求净量 − 撤销后仍存活的份额（不补造、不倒推已满足）。
-            foreach (var p in violatingParents)
-            {
-                if (unscheduledTasks.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
-                if (materialInsufficientUnscheduled.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
-                var net = request.LogicalProductionDemands
-                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
-                    .Sum(d => d.NetOutputQty);
-                var seqs = request.LogicalProductionDemands
-                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
-                    .Select(d => d.AllocationSequence).ToHashSet();
-                var survived = allocationShares.Where(s => seqs.Contains(s.AllocationSequence))
-                                               .Sum(s => s.ComponentQty);
-                var u = net - survived;
-                if (u <= 0m) continue;
-                // 与 check #5 同一出口收集器（末尾并入未排清单，U-003 不得丢数）。
-                materialInsufficientUnscheduled.Add(new UnscheduledTaskResult
+                // 锁定保护：任一被撤候选命中锁定 Task ⇒ 不做局部撤销，保持 FAILED。
+                var revokeTargets = tasks.Where(t => toRevoke.Contains(t.SourceDraftId)).ToList();
+                var hasLocked = revokeTargets.Any(t => t.ExecutionLockId is not null)
+                                || toRevoke.Any(p => constraints.LockedTasks.Keys
+                                    .Any(k => string.Equals(k.DraftId, p, StringComparison.Ordinal)));
+                if (hasLocked)
                 {
-                    DraftId = p,
-                    Reason = "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED",
-                    UnscheduledQty = u
-                });
+                    return insufficientViolation;
+                }
+
+                // §2.3：扣账安全预检必须在删 Task/份额**之前**——来源明细缺键/扣后剩余为负 ⇒ 错账，
+                //   无法安全撤销 ⇒ 保持 FAILED，不得借 Remove/clamp 吞错账（裁决 v1.2 §2.3）。
+                if (!CanSafelyRevokeSharedSupply(constraints, toRevoke))
+                {
+                    return insufficientViolation;
+                }
+
+                // §2.3 Case A：锚点被撤但合批 Task 有合法存活成员 ⇒ 拆分保留（重指派锚点＋按锚点份额减量），
+                //   不整 Task 连坐合法成员。拆分成功的 Task 从整撤集合排除（其份额/血缘已在 helper 内同步）。
+                var splitIds = SplitMergedTasksForRevokedAnchors(tasks, allocationShares, mergeLineage, toRevoke, request);
+                var revokeIds = new HashSet<string>(
+                    revokeTargets.Where(t => !splitIds.Contains(t.FinalDraftId)).Select(t => t.FinalDraftId), StringComparer.Ordinal);
+                tasks.RemoveAll(t => revokeIds.Contains(t.FinalDraftId));
+                allocationShares.RemoveAll(s => revokeIds.Contains(s.FinalDraftId));
+                taskDependencies.RemoveAll(d =>
+                    revokeIds.Contains(d.UpstreamFinalDraftId) || revokeIds.Contains(d.DownstreamFinalDraftId));
+                RevokeSharedSupplyForParents(constraints, toRevoke);
+                RevokePiStageCommitForParents(piLedgerSource, constraints, toRevoke, tasks);
+
+                // 被局部撤销的需求登记「已剔除」（与 check #5 同集合/语义，未排定 ⇒ 允许 Σ ≤ NetOutput）。
+                foreach (var p in toRevoke) { materialRemovedDemandKeys.Add(p); revokedAll.Add(p); }
+
+                // 共享合批成员：被撤 Task 自身合批登记移除；存活合批 Task 按真实成员份额减物理量/ATS＋清血缘
+                //   （§2.3：不只清 mergeLineage，须同步减存活共享 Task 的 Quantity/PlannedProcessQty/份额）。
+                foreach (var id in revokeIds) mergeLineage.Remove(id);
+                ReduceSharedTaskForRevokedMembers(tasks, allocationShares, mergeLineage, toRevoke, request);
+
+                // 真实 U（§2.2 增量口径：扣已报、仅追加差额）。
+                foreach (var p in toRevoke)
+                {
+                    AppendRevokeUnscheduledIncrement(p, "PHASE5_SHARED_SUPPLY_LOCAL_UNCLOSED",
+                        request, allocationShares, unscheduledTasks, materialInsufficientUnscheduled);
+                }
+
+                // §2.4：撤销后**重建剩余真实必要量**并重算缺料，不复用旧缓存。
+                var landedShareRe = new Dictionary<string, decimal>(StringComparer.Ordinal);
+                var demandKeyBySeqRe = new Dictionary<long, string>();
+                var ambiguousSeqRe = new HashSet<long>();
+                foreach (var lpd in request.LogicalProductionDemands)
+                {
+                    if (lpd?.LogicalDemandKey is not string lpdKey) continue;
+                    if (demandKeyBySeqRe.TryGetValue(lpd.AllocationSequence, out var existingDemand)
+                        && !string.Equals(existingDemand, lpdKey, StringComparison.Ordinal))
+                    {
+                        ambiguousSeqRe.Add(lpd.AllocationSequence);
+                        continue;
+                    }
+                    demandKeyBySeqRe[lpd.AllocationSequence] = lpdKey;
+                }
+                foreach (var share in allocationShares)
+                {
+                    if (ambiguousSeqRe.Contains(share.AllocationSequence)) continue;
+                    if (!demandKeyBySeqRe.TryGetValue(share.AllocationSequence, out var shareDemand)) continue;
+                    landedShareRe[shareDemand] = landedShareRe.GetValueOrDefault(shareDemand) + share.ComponentQty;
+                }
+                ComputeLedgerReadyTimes(request, tasks, constraints, reportSupplyGaps: true, landedShareRe,
+                    out var nextEdges, out var nextRefused, out var nextHardBlockedChildren, out var nextHardBlocked);
+                currentEdges = nextEdges;
+
+                // 失供父祖扩进闭包（排除已撤，避免重复）；无新增 ⇒ 收敛退出。
+                var next = CollectViolatingParents(nextEdges);
+                // §2.1：失供也可能被归为「账不可证」（消费来源随撤销消失，如 G 消费的 P 产出被撤）。
+                //   只对「子件已被撤」的边扩闭包；既有真实错账（子件未被撤）不在此列，
+                //   仍由 CheckUnprovableLedgerEdges 硬拒，不借闭包放行。
+                foreach (var pair in nextHardBlocked)
+                {
+                    if (revokedAll.Contains(pair.Child) && !HasProvablySufficientAlternative(pair.Parent))
+                        next.Add(pair.Parent);
+                }
+                // §2.1：子件被撤后时间线为空 ⇒ 归 EmptyTimeline（只进 refused，不进 hardBlockedPairs）。
+                //   其消费父件因此失供，须扩闭包。仅对「子件已被撤」触发，不碰未撤子件的既有未证口径。
+                //   有可证足量替代供给的父件保留（§2.5 矩阵第2行）。
+                foreach (var child in nextRefused.Concat(nextHardBlockedChildren))
+                {
+                    if (!revokedAll.Contains(child)) continue;
+                    foreach (var kv in constraints.CrossMaterialEdges)
+                    {
+                        if (string.Equals(kv.Key.Child, child, StringComparison.Ordinal)
+                            && !HasProvablySufficientAlternative(kv.Key.Parent))
+                            next.Add(kv.Key.Parent);
+                    }
+                }
+                next.ExceptWith(revokedAll);
+                toRevoke = next;
             }
 
-            // 复核：仍有违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
+            // 复核（用重算后的边）：仍有违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。
             var recheck = CheckKnownInsufficientEdges(
-                knownInsufficientEdges, tasks, taskDependencies, constraints);
+                currentEdges, tasks, taskDependencies, constraints);
             if (recheck != null)
             {
                 return insufficientViolation;
@@ -7736,7 +8083,16 @@ public DomainSolveResult Compress(
                 return dependencyViolation;
             }
 
-            var depIds = new HashSet<string>(depTargets.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+            // §2.3 三路径一致：扣账安全预检须在删 Task/份额之前；证不了 ⇒ 保持原 FAILED，不吞错账。
+            if (!CanSafelyRevokeSharedSupply(constraints, depSink))
+            {
+                return dependencyViolation;
+            }
+
+            // §2.3 Case A（与 K06 路径一致）：锚点被撤但合批 Task 有合法存活成员 ⇒ 拆分保留，不连坐。
+            var depSplitIds = SplitMergedTasksForRevokedAnchors(tasks, allocationShares, mergeLineage, depSink, request);
+            var depIds = new HashSet<string>(
+                depTargets.Where(t => !depSplitIds.Contains(t.FinalDraftId)).Select(t => t.FinalDraftId), StringComparer.Ordinal);
             tasks.RemoveAll(t => depIds.Contains(t.FinalDraftId));
             allocationShares.RemoveAll(s => depIds.Contains(s.FinalDraftId));
             taskDependencies.RemoveAll(d =>
@@ -7744,32 +8100,14 @@ public DomainSolveResult Compress(
             RevokeSharedSupplyForParents(constraints, depSink);
             RevokePiStageCommitForParents(piLedgerSource, constraints, depSink, tasks);
             foreach (var p in depSink) materialRemovedDemandKeys.Add(p);
+            // §2.3 三路径一致：存活合批 Task 按真实成员份额减物理量/ATS＋清血缘（共用 helper）。
             foreach (var id in depIds) mergeLineage.Remove(id);
-            foreach (var key in mergeLineage.Keys.ToList())
-            {
-                var kept = mergeLineage[key].Where(c => !depSink.Contains(c.DemandKey)).ToList();
-                if (kept.Count == 0) mergeLineage.Remove(key);
-                else if (kept.Count != mergeLineage[key].Count) mergeLineage[key] = kept;
-            }
+            ReduceSharedTaskForRevokedMembers(tasks, allocationShares, mergeLineage, depSink, request);
+            // 0号位 r15099 裁决 v1.2 §2.2：与 K06 路径同一增量口径（扣已报、仅追加差额），共用 helper。
             foreach (var p in depSink)
             {
-                if (unscheduledTasks.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
-                if (materialInsufficientUnscheduled.Any(u => string.Equals(u.DraftId, p, StringComparison.Ordinal))) continue;
-                var net = request.LogicalProductionDemands
-                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
-                    .Sum(d => d.NetOutputQty);
-                var seqs = request.LogicalProductionDemands
-                    .Where(d => string.Equals(d.LogicalDemandKey, p, StringComparison.Ordinal))
-                    .Select(d => d.AllocationSequence).ToHashSet();
-                var survived = allocationShares.Where(s => seqs.Contains(s.AllocationSequence)).Sum(s => s.ComponentQty);
-                var u = net - survived;
-                if (u <= 0m) continue;
-                materialInsufficientUnscheduled.Add(new UnscheduledTaskResult
-                {
-                    DraftId = p,
-                    Reason = "PHASE5_DEPORD_LOCAL_ISOLATED",
-                    UnscheduledQty = u
-                });
+                AppendRevokeUnscheduledIncrement(p, "PHASE5_DEPORD_LOCAL_ISOLATED",
+                    request, allocationShares, unscheduledTasks, materialInsufficientUnscheduled);
             }
 
             // 复核：仍有 DEPORD 违例 ⇒ 保持原 FAILED（不得借局部隔离强行发布）。

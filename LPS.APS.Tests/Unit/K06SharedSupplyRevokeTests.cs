@@ -123,4 +123,71 @@ public sealed class K06SharedSupplyRevokeTests
         Assert.Equal(10m, c.SharedSupplyConsumedQty[C]);
         Assert.Equal(10m, c.SharedSupplyConsumedBySource[(C, S1)]);
     }
+
+    // ── 0号位 r15099 裁决 v1.2 §2.3：扣回来源账先证明细存在/各维对称/剩余非负；
+    //    证不了返回 false 且一笔不动，不得借 left≤0 即 Remove / 缺键静默跳过吞错账。
+    //    直调钩子绕过硬闸，直接打到 RevokeSharedSupplyForParents 的吞账路径（鉴别例）。 ──
+
+    [Fact]
+    public void 对称账_扣回返回true_契约钉住()
+    {
+        var c = Baseline();
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.True(ok);
+        Assert.Equal(10m, c.SharedSupplyConsumedQty[C]);
+    }
+
+    [Fact]
+    public void 来源账缺键_扣回须拒绝且账原样不动_不得吞错账()
+    {
+        var c = Baseline();
+        // committed 侧 P1 占 S1=30，但 consumed 侧缺 (C,S1) 键 ⇒ 明细不存在，无法对称扣回。
+        c.SharedSupplyConsumedBySource.Remove((C, S1));
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.False(ok); // 证不了安全 ⇒ 拒绝
+        // 一笔不动：committed 不得被 Remove（旧 void 实现会删 committed 却跳过 consumed ⇒ 账分歧）。
+        Assert.Equal(30m, c.SharedSupplyCommittedByParentSource[(P1, C, S1)]);
+        Assert.Equal(20m, c.SharedSupplyCommittedByParentSource[(P1, C, S2)]);
+        Assert.Equal(50m, c.SharedSupplyCommittedByEdge[(P1, C)]);
+        Assert.False(c.SharedSupplyConsumedBySource.ContainsKey((C, S1)));
+        Assert.Equal(20m, c.SharedSupplyConsumedBySource[(C, S2)]);
+        Assert.Equal(60m, c.SharedSupplyConsumedQty[C]);
+    }
+
+    [Fact]
+    public void 来源账不足_left负_扣回须拒绝不得Remove吞()
+    {
+        var c = Baseline();
+        // consumed (C,S1)=10 < P1 待扣 S1=30 ⇒ left=10-30=-20<0。
+        // 旧 void 实现 left≤0 即 Remove ⇒ 把真实剩余的 10 也吞掉、committed 30 被删 ⇒ 错账消失。
+        c.SharedSupplyConsumedBySource[(C, S1)] = 10m;
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.False(ok);
+        // 真实剩余 10 必须保留（不得被 Remove），committed 原值不动。
+        Assert.Equal(10m, c.SharedSupplyConsumedBySource[(C, S1)]);
+        Assert.Equal(30m, c.SharedSupplyCommittedByParentSource[(P1, C, S1)]);
+        Assert.Equal(50m, c.SharedSupplyCommittedByEdge[(P1, C)]);
+        Assert.Equal(60m, c.SharedSupplyConsumedQty[C]);
+    }
+
+    [Fact]
+    public void 子件级消费总量不足_扣回须拒绝且不动账()
+    {
+        var c = Baseline();
+        // 逐来源够扣（S1=40≥30、S2=20≥20），但子件级 ConsumedQty=40 < P1 待扣合计 50 ⇒ 维度不对称。
+        c.SharedSupplyConsumedQty[C] = 40m;
+
+        var ok = PhaseFiveCompression.RevokeSharedSupplyForParentsForTest(c, new[] { P1 });
+
+        Assert.False(ok);
+        Assert.Equal(40m, c.SharedSupplyConsumedQty[C]);
+        Assert.Equal(30m, c.SharedSupplyCommittedByParentSource[(P1, C, S1)]);
+        Assert.Equal(40m, c.SharedSupplyConsumedBySource[(C, S1)]);
+    }
 }

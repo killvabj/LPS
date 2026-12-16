@@ -2335,7 +2335,11 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
             //   洞=中间工序漏报而非剩余加工证据 ⇒ 不阻断，R2 落 Stage级自由；
             //   D=0/312 洞：925<…hTot=0<312 ⇒ 洞为在制证据，维持受控（v1.12"未知余额不转从头"不变）；
             //   B23 无洞单节点(100,hTot=60)：第一条件假 ⇒ 自由100 保持（12-14指定算例不破）。
-            var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m) && hTot < nodeGs.Max() - 0.0001m;
+            // 12-16《最后边界收口函》v1.0 收窄：H 覆盖式放宽**仅适用于无当前WO**（woKeys 以真实当前工单集合计，
+            //   不以报工是否正量代替）；有当前WO时维持旧判据（洞即阻断）——因 hCur 给当前WO的解释量与
+            //   历史上端 min/max 可能共享同一H，未经全量验证不扩大。正例15012898 woKeys=0 → 放宽生效不变。
+            var histPartial = nodeGs.Any(g2 => g2 > histPhys + 0.0001m)
+                && (woKeys.Count > 0 || hTot < nodeGs.Max() - 0.0001m);
             var netCurCoverage = Math.Max(pSumC - hCur, 0m);
             var freeCap = (histPartial || freeProducedH) ? 0m : Math.Max(M - ownerH - netCurCoverage, 0m);
             var freeRaw = Math.Max(M - accS - tailCur - ownerH - accManaged, 0m);

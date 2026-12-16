@@ -1,0 +1,57 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="fecf9dc7-e7c3-4991-9961-2e0acdfb2722" name="C02525@CN1000-7050D4HV 2026-12-16 17:31:02" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-16T17:31:02.3703328+08:00" queuing="2026-12-16T17:31:02.3703332+08:00" start="2026-12-16T17:31:01.5021165+08:00" finish="2026-12-16T17:31:02.3811237+08:00" />
+  <TestSettings name="default" id="8a6f3f17-74d1-4992-b929-f38e1c9037da">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-16_17_31_02" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="bff745fb-6561-453f-adaa-ebef1397080d" testId="3c7826e4-91c3-5301-76ed-6b33b1f29d48" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边" computerName="CN1000-7050D4HV" duration="00:00:00.0741101" startTime="2026-12-16T17:31:02.2910774+08:00" endTime="2026-12-16T17:31:02.2910892+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bff745fb-6561-453f-adaa-ebef1397080d">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.DoesNotContain() Failure: Filter matched in collection&#xD;
+                                                                                                                                                                                                                                                                                                                             ↓ (pos 2)&#xD;
+Collection: [FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }]</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LocalRevokeEndToEndTests.cs:line 263&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3c7826e4-91c3-5301-76ed-6b33b1f29d48">
+      <Execution id="bff745fb-6561-453f-adaa-ebef1397080d" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="父祖失供无替代_须进闭包计U_非仅删悬空边" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="3c7826e4-91c3-5301-76ed-6b33b1f29d48" executionId="bff745fb-6561-453f-adaa-ebef1397080d" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.11]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.33]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.34]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.45]       Assert.DoesNotContain() Failure: Filter matched in collection&#xD;
+[xUnit.net 00:00:00.45]                                                                                                                                                                                                                                                                                                                                    ↓ (pos 2)&#xD;
+[xUnit.net 00:00:00.45]       Collection: [FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }]&#xD;
+[xUnit.net 00:00:00.45]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.45]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LocalRevokeEndToEndTests.cs(263,0): at LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边()&#xD;
+[xUnit.net 00:00:00.45]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.45]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.45]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-16T17:31:02.2899996+08:00">
+        <Text>[xUnit.net 00:00:00.45]     LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

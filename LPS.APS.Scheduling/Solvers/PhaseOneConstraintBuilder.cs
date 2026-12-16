@@ -550,7 +550,8 @@ internal class PhaseOneConstraintBuilder
         var swReach = System.Diagnostics.Stopwatch.StartNew();
         var reachableStages = BuildReachableStages(
             request, routingOpsByMaterial, startStageLookup,
-            out var stageFactoryByDemandStage, out var stageFactoryIdByDemandStage);
+            out var stageFactoryByDemandStage, out var stageFactoryIdByDemandStage,
+            out var inScopeStagesByDemand);
         swReach.Stop();
         AddBreakdown("ApplyDept_BuildReachableStages", swReach.Elapsed.TotalMilliseconds);
         SolveProgressReporter.Report("P1", "BuildReachableStages", 0, 0, $"{swReach.Elapsed.TotalMilliseconds:F0}ms");
@@ -642,7 +643,53 @@ internal class PhaseOneConstraintBuilder
         }
         context.DepartmentByMaterialStage = deptContext;
 
-        // 2. 过滤 RoutingOperation：缺失 Material 整条剔除 + 部门不符剔除
+        // ── MSDC Stage 级隔离（0号位 裁决 v1.2 §4 MSDC，2026-12-16，line 78，已批准）──────────────
+        //   旧口径：任一在范围 Stage 缺/冲突 MSDC ⇒ MissingDepartmentContextMaterialIds 整物料连坐剔除。
+        //   本轮最小范围调整：工序按 **Stage 级**剔除（只有缺/冲突 Stage 的工序才剔），同物料其他拥有
+        //   独立完整合法加工链的需求不连坐。但「不能删缺行工序后当完整成功」——必要链穿过缺/冲突 Stage
+        //   的需求记入 MissingDepartmentContextDemandKeys，由 Phase2 **调度前**判 U（防 GetOperationsFromStage
+        //   丢弃缺行工序前后依赖后排部分链）。判定单调：需求在范围 Stage ⊆ 物料并集 ⇒ 只减少误阻断、不新增。
+        //   合法 LT-only（无 Routing 工序的 Stage）不进缺失判定 ⇒ 仍按真实执行厂 WORK 计时，无需部门。
+        var blockedStagesByMaterial = new Dictionary<int, HashSet<string>>();
+        foreach (var kv in context.MissingDepartmentContextStages)
+        {
+            blockedStagesByMaterial[kv.Key] = new HashSet<string>(kv.Value, StringComparer.Ordinal);
+        }
+        foreach (var (conflictMaterialId, conflictStageCode, _, _) in deptConflicts)
+        {
+            // 与上方冲突 fail-closed 同口径：只对本次求解在范围内的冲突 Stage 生效。
+            if (!reachableStages.TryGetValue(conflictMaterialId, out var conflictScope) ||
+                !conflictScope.Contains(conflictStageCode))
+            {
+                continue;
+            }
+            if (!blockedStagesByMaterial.TryGetValue(conflictMaterialId, out var conflictBlocked))
+            {
+                conflictBlocked = new HashSet<string>(StringComparer.Ordinal);
+                blockedStagesByMaterial[conflictMaterialId] = conflictBlocked;
+            }
+            conflictBlocked.Add(conflictStageCode);
+        }
+
+        foreach (var demand in request.LogicalProductionDemands)
+        {
+            if (string.IsNullOrEmpty(demand.LogicalDemandKey))
+            {
+                continue;
+            }
+            if (!inScopeStagesByDemand.TryGetValue(demand.LogicalDemandKey, out var demandInScope) ||
+                !blockedStagesByMaterial.TryGetValue(demand.MaterialId, out var blockedStages))
+            {
+                continue;
+            }
+            // 必要链（在范围 Stage）穿过任一缺/冲突 Stage ⇒ 无合法完整替代路径（V1 单路径）⇒ 局部 U。
+            if (demandInScope.Any(s => blockedStages.Contains(s)))
+            {
+                context.MissingDepartmentContextDemandKeys.Add(demand.LogicalDemandKey);
+            }
+        }
+
+        // 2. 过滤 RoutingOperation：缺/冲突 MSDC 的 Stage 工序剔除（Stage 级）+ 部门不符剔除
         // v5.0.16 冻结：Routing 三件套唯一键升级为含 ProductionDepartmentId 的三元/四元组；
         // 部门=「物料×阶段」联合属性，同物料同阶段不同部门有不同小工序集合，
         // 因此 validOperationKeys 必须带 ProductionDepartmentId，否则会把别的部门同名 Operation 的
@@ -652,12 +699,17 @@ internal class PhaseOneConstraintBuilder
 
         foreach (var op in request.RoutingOperations)
         {
-            if (context.MissingDepartmentContextMaterialIds.Contains(op.MaterialId))
-            {
-                continue; // 缺失 Context 的 Material 整条剔除，Phase2 无路由 → Unscheduled
-            }
-
             var stageCode = op.StageCode ?? string.Empty;
+
+            // MSDC Stage 级隔离（裁决 v1.2 §4）：只剔缺/冲突 MSDC 的 **Stage** 的工序，不再整物料连坐。
+            //   同物料 MSDC 齐全 Stage 的工序保留 ⇒ 独立完整合法链的需求照常排程；必要链穿过缺/冲突 Stage
+            //   的需求已由 MissingDepartmentContextDemandKeys 在 Phase2 调度前判 U（不排部分链当完整成功）。
+            //   下方 deptContext[stageCode] 安全：在范围且非缺/冲突的 Stage 必有 Context（缺失判定同口径）。
+            if (blockedStagesByMaterial.TryGetValue(op.MaterialId, out var opBlockedStages) &&
+                opBlockedStages.Contains(stageCode))
+            {
+                continue; // 缺/冲突 MSDC 的 Stage 工序剔除（Stage 级，非整物料）
+            }
 
             // P1-06 对齐：与第一轮同口径——无需求 Material 不参与部门锁定；范围外 Stage
             // （续排起点之前已完成）不参与，避免索引 deptContext 时 KeyNotFound。
@@ -729,11 +781,15 @@ internal class PhaseOneConstraintBuilder
         IReadOnlyDictionary<int, List<RoutingOperation>> opsByMaterial,
         IReadOnlyDictionary<(int MaterialId, string OperationCode), string[]> startStageLookup,
         out Dictionary<string, Dictionary<string, string>> stageFactoryByDemandStage,
-        out Dictionary<string, Dictionary<string, int>> stageFactoryIdByDemandStage)
+        out Dictionary<string, Dictionary<string, int>> stageFactoryIdByDemandStage,
+        out Dictionary<string, HashSet<string>> inScopeStagesByDemand)
     {
         var result = new Dictionary<int, HashSet<string>>();
         stageFactoryByDemandStage = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         stageFactoryIdByDemandStage = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        // MSDC Stage 级隔离（裁决 v1.2 §4）：逐需求在范围 Stage（① 权威链 ∪ ② Routing BFS），
+        //   供需求级阻断判定。物料级并集 result 的口径与取值**逐字不变**（先收逐需求集再并入）。
+        inScopeStagesByDemand = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
         // 预处理：物料 → 工序行 已在 `ApplyDepartmentLock` 建好并传入（2026-12-11）；
         //   此处只建依赖行索引（V1 默认 DEFAULT 路径）。
@@ -790,6 +846,50 @@ internal class PhaseOneConstraintBuilder
                 }
             }
 
+            // MSDC Stage 级隔离（裁决 v1.2 §4）：先收**逐需求**在范围 Stage（① 权威链 ∪ ② Routing BFS），
+            //   再并入物料级并集 result。并集满足交换/结合律 ⇒ 先逐需求收再并 ≡ 原直接并，
+            //   **物料级 result 取值与改前逐字一致**（零回归）；额外挂出逐需求集供需求级阻断判定。
+            var demandStages = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var stageCode in chainStages)
+            {
+                demandStages.Add(stageCode);
+            }
+
+            if (ops != null)
+            {
+                var depsForMaterial = depsByMaterial.TryGetValue(demand.MaterialId, out var dl)
+                    ? dl
+                    : new List<RoutingDependency>();
+
+                // 按 (RouteCode, PathId) **逐路径**计算可达 Stage 后取**并集**（v1.6 + Q1：PathId 进图键、禁止跨 Path 连边）。
+                // V1 装载层归一化为单路径（'DEFAULT'/1）⇒ 恰好一组，与旧实现（只取 'DEFAULT'）**行为等价**；
+                // V2 多路径 ⇒ 逐路径各算再并集：只并**集合**、不跨路径连边（并集是保守口径，
+                // 宁可判「该 Stage 在范围内」也不误报缺失，延续 P1-06 初衷）。
+                if (!compiledByMaterial.TryGetValue(demand.MaterialId, out var compiledPaths))
+                {
+                    compiledPaths = new List<CompiledPathGraph>();
+                    foreach (var pathGroup in ops.GroupBy(op => RoutePathKey.Of(op.RouteCode, op.PathId)))
+                    {
+                        compiledPaths.Add(CompilePathGraph(
+                            pathGroup,
+                            depsForMaterial.Where(d => d.RouteCode == pathGroup.Key.RouteCode
+                                                    && d.PathId == pathGroup.Key.PathId)));
+                    }
+
+                    compiledByMaterial[demand.MaterialId] = compiledPaths;
+                }
+
+                foreach (var compiled in compiledPaths)
+                {
+                    CollectReachableStagesForPath(compiled, demand, demandStages);
+                }
+            }
+
+            if (demandStages.Count > 0 && !string.IsNullOrEmpty(demand.LogicalDemandKey))
+            {
+                inScopeStagesByDemand[demand.LogicalDemandKey] = demandStages;
+            }
+
             if (ops == null && chainStages.Count == 0)
             {
                 continue; // 既无 Routing、又无 Stage 链 ⇒ 本次求解范围内没有 Stage
@@ -801,41 +901,9 @@ internal class PhaseOneConstraintBuilder
                 result[demand.MaterialId] = stageSet;
             }
 
-            foreach (var stageCode in chainStages)
+            foreach (var stageCode in demandStages)
             {
                 stageSet.Add(stageCode);
-            }
-
-            if (ops == null)
-            {
-                continue; // 该物料无 Routing：上面已并入 Stage 链，没有 BFS 可跑
-            }
-
-            var depsForMaterial = depsByMaterial.TryGetValue(demand.MaterialId, out var dl)
-                ? dl
-                : new List<RoutingDependency>();
-
-            // 按 (RouteCode, PathId) **逐路径**计算可达 Stage 后取**并集**（v1.6 + Q1：PathId 进图键、禁止跨 Path 连边）。
-            // V1 装载层归一化为单路径（'DEFAULT'/1）⇒ 恰好一组，与旧实现（只取 'DEFAULT'）**行为等价**；
-            // V2 多路径 ⇒ 逐路径各算再并集：只并**集合**、不跨路径连边（并集是保守口径，
-            // 宁可判「该 Stage 在范围内」也不误报缺失，延续 P1-06 初衷）。
-            if (!compiledByMaterial.TryGetValue(demand.MaterialId, out var compiledPaths))
-            {
-                compiledPaths = new List<CompiledPathGraph>();
-                foreach (var pathGroup in ops.GroupBy(op => RoutePathKey.Of(op.RouteCode, op.PathId)))
-                {
-                    compiledPaths.Add(CompilePathGraph(
-                        pathGroup,
-                        depsForMaterial.Where(d => d.RouteCode == pathGroup.Key.RouteCode
-                                                && d.PathId == pathGroup.Key.PathId)));
-                }
-
-                compiledByMaterial[demand.MaterialId] = compiledPaths;
-            }
-
-            foreach (var compiled in compiledPaths)
-            {
-                CollectReachableStagesForPath(compiled, demand, stageSet);
             }
         }
 
@@ -3053,6 +3121,17 @@ internal class ConstraintContext
     /// 对应的 Demand 应标记 Unscheduled，Reason = MISSING_PRODUCTION_DEPARTMENT_CONTEXT。
     /// </summary>
     public HashSet<int> MissingDepartmentContextMaterialIds { get; set; } = new();
+
+    /// <summary>
+    /// **MSDC Stage 级隔离（0号位 裁决 v1.2 §4 MSDC，2026-12-16，line 78，已批准）**：
+    /// 真实需要缺失/冲突 MSDC Stage 且无合法完整替代路径的需求 <c>LogicalDemandKey</c> 集合。
+    /// <para>旧口径任一在范围 Stage 缺 MSDC ⇒ <see cref="MissingDepartmentContextMaterialIds"/> 整物料连坐；
+    /// 本轮批准最小范围调整：工序按 **Stage 级**剔除（缺/冲突 Stage 的工序才剔），同物料其他拥有独立完整
+    /// 合法加工链的需求不连坐。但「不能删缺行工序后当完整成功」——必要链穿过缺/冲突 Stage 的需求由本集合
+    /// 在 Phase2 **调度前**判 U（否则 <c>GetOperationsFromStage</c> 丢弃缺行工序的前后依赖后会排部分链）。</para>
+    /// <para>判定单调：需求在范围 Stage ⊆ 物料并集 ⇒ 本集合阻断的需求 ⊆ 旧整物料连坐 ⇒ 只减少误阻断、不新增。</para>
+    /// </summary>
+    public HashSet<string> MissingDepartmentContextDemandKeys { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 0号位 2026-09-29 裁决 §5.3 落实（不静默）：同 (StageCode, OperationCode) 的 RoutingOperation 重复行计数。

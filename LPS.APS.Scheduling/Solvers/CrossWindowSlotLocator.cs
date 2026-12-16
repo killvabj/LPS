@@ -30,8 +30,12 @@ namespace LPS.APS.Scheduling.Solvers;
 ///     `PhaseFourLocalRepair.FindForwardSlot` 才会走到这里；该开关**只在**
 ///     `RepairUnscheduledDemands` 里「常规修复对本执行批一个 Task 都没排出」的那次重试中临时置位。
 ///     ⇒ **今天能排下的需求一个都不受影响**（14:18 实测：无条件开跨窗会让 6 个既有用例变形）。</item>
-///   <item><b>内层（本类自己的闸门）</b>：只有「时长**大于该资源任何一个日历窗**」才真跨。
-///     单窗只是「没抢到空档 / 被占用挤满」的情形**不会**走这里 —— 那些保持原判定（排不下就排不下）。</item>
+///   <item><b>内层（本类自己的闸门）</b>：原口径只有「时长**大于该资源任何一个日历窗**」才真跨。
+///     ── 0号位 裁决 v1.2 §4 G「有界跨窗救援」（已批准，2026-12-16）：调用方显式置
+///     <c>allowBoundedRescue=true</c>（仅 Phase4「常规修复 0 Task」重试）时，扩大到
+///     「时长≤最长窗但**每个单窗连续空档都装不下**、跨 OFF 累计确实够」的同资源同批救援；
+///     任一单窗仍装得下 ⇒ <c>AnySingleWindowFits</c> 守卫交回单窗路径（原单窗结果逐位不变）。
+///     默认 <c>false</c> ⇒ 与改前逐字相同；「没抢到空档 / 被占用挤满且跨 OFF 也不够」仍如实排不下。</item>
 /// </list>
 ///
 /// <para><b>纯函数</b>：不写占用表、不读库、不建虚拟 7×24 日历（§11.2）；调用方自己把返回的窗写进占用。</para>
@@ -55,7 +59,13 @@ internal static class CrossWindowSlotLocator
         DateTime earliestStart,
         TimeSpan duration,
         List<TimeWindow>? occupied,
-        int resourceId = -1)
+        int resourceId = -1,
+        // ── 0号位 裁决 v1.2 §4 G「有界跨窗救援」（已批准扩大原内层门槛，2026-12-16）──
+        //   默认 false ⇒ 内层闸门与改前逐字相同（时长≤最长窗即交回单窗路径）。
+        //   仅 Phase4「常规修复对本执行批 0 Task」的一次性重试显式置 true（见 FindForwardSlot 末尾，
+        //   外层已由 ConstraintContext.AllowCrossWindowSlot 收窄）；且仍须**任何单窗连续空档都装不下**
+        //   才真跨（AnySingleWindowFits 守卫）⇒ 原单窗/常规修复成功结果逐位不变。
+        bool allowBoundedRescue = false)
     {
         // 2026-11-20（本号位）：**纯观测**探针 —— 未 `BeginProbe()` 时 `_probe` 为 null，
         //   本方法行为与旧实现逐位一致（只多一次 ThreadStatic 读）。
@@ -75,7 +85,8 @@ internal static class CrossWindowSlotLocator
             var len = ascendingCalendar[i].End - ascendingCalendar[i].Start;
             if (len > longest) longest = len;
         }
-        if (duration <= longest)
+        // 默认（未放行有界救援）：时长≤最长窗 ⇒ 交回单窗路径，与改前逐字相同（先判，保证零行为变化）。
+        if (duration <= longest && !allowBoundedRescue)
         {
             probe?.Record(resourceId, CrossWindowLocateOutcome.DurationNotLongerThanLongestWindow,
                 duration.TotalMinutes, 0d, 0, 0, 0, earliestStart, null, longest.TotalMinutes);
@@ -88,6 +99,16 @@ internal static class CrossWindowSlotLocator
             // 罕见路径（只在单窗结构性装不下时进来，不是热路径）⇒ 排一次副本可接受；
             // 绝不改调用方列表（Phase5 `CompactGaps` 依赖列表实例不变）。
             occ = occ.OrderBy(w => w.Start).ToList();
+        }
+
+        // ── G 有界救援守卫（0号位 v1.2 §4）：放行后仍须「单窗内连续空档不足」才真跨 ──
+        //   任一单窗（计入占用后的连续空档）仍装得下 ⇒ 交回单窗路径，绝不抢单窗的活
+        //   ⇒ 原单窗/常规修复成功结果逐位不变。只有**每个**单窗都装不下，才落到下方跨 OFF 累计。
+        if (duration <= longest && AnySingleWindowFits(ascendingCalendar, earliestStart, duration, occ))
+        {
+            probe?.Record(resourceId, CrossWindowLocateOutcome.DurationNotLongerThanLongestWindow,
+                duration.TotalMinutes, 0d, 0, 0, 0, earliestStart, null, longest.TotalMinutes);
+            return null;
         }
 
         DateTime? start = null;
@@ -197,6 +218,43 @@ internal static class CrossWindowSlotLocator
             if (windows[i].Start < windows[i - 1].Start) return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// **G 有界救援守卫**（0号位 v1.2 §4）：是否存在**某一个**日历窗，计入占用后仍有
+    /// ≥ <paramref name="duration"/> 的**连续**空档（即单窗路径本就装得下）。
+    /// <para>找缝口径与 <c>PhaseFourLocalRepair.FindFirstAvailableSlot</c> 逐字一致
+    /// （占用按 Start 升序、互不重叠；从窗起点推进 cursor，遇占用块跳到块尾），
+    /// 另加「空档终点须仍在本窗内」的夹取。任一单窗装得下 ⇒ 返回 true ⇒ 调用方交回单窗路径，
+    /// 保证**原单窗/常规修复成功结果逐位不变**（不抢单窗的活）。</para>
+    /// <para>纯函数、只读；仅在「时长≤最长窗且已放行有界救援」的罕见路径调用，非热路径。</para>
+    /// </summary>
+    private static bool AnySingleWindowFits(
+        List<TimeWindow> ascendingCalendar,
+        DateTime earliestStart,
+        TimeSpan duration,
+        List<TimeWindow>? occupied)
+    {
+        foreach (var window in ascendingCalendar)
+        {
+            if (window.End <= earliestStart) continue;
+            var windowStart = window.Start > earliestStart ? window.Start : earliestStart;
+            if (window.End - windowStart < duration) continue;   // 连空窗都装不下，必被占用更装不下
+
+            var cursor = windowStart;
+            if (occupied is not null)
+            {
+                foreach (var occ in occupied)
+                {
+                    if (occ.End <= cursor) continue;             // 已结束的占用块
+                    if (occ.Start >= window.End) break;          // 占用已出本窗
+                    if (occ.Start >= cursor + duration) break;   // 本窗内已找到足够连续空档
+                    cursor = occ.End > cursor ? occ.End : cursor;
+                }
+            }
+            if (cursor + duration <= window.End) return true;    // 空档终点仍在本窗内 ⇒ 单窗装得下
+        }
+        return false;
     }
 
     // ────────────────────────────────────────────────────────────────────────

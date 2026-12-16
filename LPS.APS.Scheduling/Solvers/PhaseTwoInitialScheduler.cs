@@ -1685,6 +1685,24 @@ internal class PhaseTwoInitialScheduler
                 }
             }
 
+            // ── MSDC Stage 级隔离（裁决 v1.2 §4）：必要链穿过缺/冲突 MSDC Stage 的需求 **调度前**判 U ──
+            //   工序已按 Stage 级剔除（同物料独立完整链不连坐），但缺行工序的前后依赖会被
+            //   GetOperationsFromStage 丢弃 ⇒ 若放行会排部分链当完整成功（裁决禁止）。故此处先闸住：
+            //   记未排 + 留痕，Reason 由 Phase5 IsMissingDepartmentContext（需求级）补 MISSING_PRODUCTION_DEPARTMENT_CONTEXT。
+            //   合法 LT-only 需求不在本集合（无 Routing 工序的 Stage 不进缺失判定）⇒ 不误挡纯 LT 计时。
+            if (constraints.MissingDepartmentContextDemandKeys.Contains(actualDemand.LogicalDemandKey))
+            {
+                result.UnscheduledDemandKeys.Add(actualDemand.LogicalDemandKey);
+                RecordPhase2Block(constraints, actualDemand.LogicalDemandKey,
+                    Phase2BlockCodes.NoRouting,
+                    Phase2BlockCodes.NoRouting,
+                    Phase2BlockEvidence.FactInput,
+                    $"Phase2 出口=P2_NO_ROUTING：物料 {actualDemand.MaterialId} 本需求必要链穿过缺/冲突 MSDC 的 Stage"
+                    + "（MSDC Stage 级隔离，裁决 v1.2 §4）⇒ 无合法完整替代路径，局部未排；同物料独立完整合法链需求不连坐。"
+                    + "不删缺行工序后当完整成功，不伪造部门，不把有限工序缺数据变成 LT。");
+                continue;
+            }
+
             // ── 需求级路径候选解析（Path-aware，0号位 2026-10-07 裁决 Q-3 / §四）──
             //
             //   ① 需求**自带固定路径**（v1.6：「A/B 输入必须带真实固定 RouteCode / PathId / StartOperation」）
@@ -2014,7 +2032,7 @@ internal class PhaseTwoInitialScheduler
                         var cause = "(其它)";
                         var childDemand = demandByKey.GetValueOrDefault(childKey!);
                         if (childDemand is not null
-                            && constraints.MissingDepartmentContextMaterialIds.Contains(childDemand.MaterialId))
+                            && constraints.MissingDepartmentContextDemandKeys.Contains(childKey!))
                         {
                             cause = "缺部门";
                         }
@@ -6541,7 +6559,22 @@ internal class PhaseTwoInitialScheduler
         if (direction == "BACKWARD")
         {
             swDir = SolverDiagnostics.HotspotStart();
-            tasks = ScheduleBackward(demand, operations, routingGraph, constraints, resourceOccupancy, planningStart, planningEnd, dynamicMaterialFloor, stageOverlap, batchDraftKey, occupancyPristine, occupancyInsertLog);
+            // 倒排延后救援（0号位 裁决 v1.2 §4，2026-12-16）：
+            //   纯资源链 —— 原 ScheduleBackward 逐字不变；硬下界晚于交期致倒排失败时由 Phase4 既有正排救援兜底
+            //     （输出真实延期日期而非仅因迟交转 U；批方向登记 / 量下界 / Setup 邻接口径全部保持）。
+            //   含非资源工序（UNCONSTRAINED/WAIT_ONLY）的链 —— Phase4 资源切换对非资源工序无合格资源会
+            //     P4_RES_NO_SLOT 整链救不回（实测反例）；故复用 MIXED 的隔离+回滚原语 RunBackwardThenForwardOnIsolation
+            //     在 P2 对**同一完整合法链**正排救援：倒排成功原样返回（原正常倒排不变），失败才正排，
+            //     保留非资源标准时间/固定等待语义（CreateNonResourceTask：PRODUCTION、ResourceId=NULL、WAIT_ONLY ×1，
+            //     不改 ELAPSED）；真实缺料/无资格/无窗 ⇒ 正排同样失败 ⇒ 仍 U。锁定锚点经自决恒为 FORWARD，不进本分支。
+            if (operations.Any(o => IsNonResourceMode(o.OperationPlanningMode)))
+            {
+                tasks = RunBackwardThenForwardOnIsolation(demand, operations, routingGraph, constraints, resourceOccupancy, planningStart, planningEnd, dynamicMaterialFloor, stageOverlap, batchDraftKey, occupancyPristine, occupancyInsertLog);
+            }
+            else
+            {
+                tasks = ScheduleBackward(demand, operations, routingGraph, constraints, resourceOccupancy, planningStart, planningEnd, dynamicMaterialFloor, stageOverlap, batchDraftKey, occupancyPristine, occupancyInsertLog);
+            }
             SolverDiagnostics.HotspotEnd(swDir, SolverDiagnostics.Hotspot.ScheduleBackward);
         }
         else if (direction == "FORWARD")

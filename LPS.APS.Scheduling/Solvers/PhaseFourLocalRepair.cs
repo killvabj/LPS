@@ -1291,6 +1291,16 @@ internal class PhaseFourLocalRepair
                 continue;
             }
 
+            // MSDC Stage 级隔离（0号位 裁决 v1.2 §4 MSDC，2026-12-16）：必要链穿过缺/冲突 MSDC Stage 的需求
+            //   = 真实硬阻断，**NonRepairable**。缺行 Stage 的工序已按 Stage 级剔除 ⇒ 图残缺，若放行 Phase4
+            //   资源切换会用残图把剩余工序救回**部分链当完整成功**（裁决「不能删缺行工序后当完整成功」禁止）。
+            //   与 BATCH_POLICY/PI 硬失败同口径：保持 Unscheduled，不得被修复绕过。同物料独立完整链需求不在此集合。
+            if (constraints.MissingDepartmentContextDemandKeys.Contains(demandKey))
+            {
+                result.StillUnscheduledKeys.Add(demandKey);
+                continue;
+            }
+
             // 块4：父件缺料（子件未排成）→ 保持 Unscheduled，不得被修复绕过。
             var dynamicMaterialFloor = GetDynamicMaterialFloor(
                 demandKey, constraints, demandCompletion, out bool childUnavailable,
@@ -3975,7 +3985,7 @@ internal class PhaseFourLocalRepair
             }
 
             return constraints.AllowCrossWindowSlot
-                ? CrossWindowSlotLocator.Locate(calendar, earliestStart, duration, occupied, resourceId)
+                ? CrossWindowSlotLocator.Locate(calendar, earliestStart, duration, occupied, resourceId, allowBoundedRescue: true)
                 : null;
         }
 
@@ -3999,11 +4009,15 @@ internal class PhaseFourLocalRepair
         //   只有 `RepairUnscheduledDemands` 对「常规修复一个 Task 都没排出」的执行批做**一次**重试时，
         //   才临时把 `constraints.AllowCrossWindowSlot` 置 true 放行到这里
         //   ⇒ 今天能排下的结果一个都不动，跨窗只救今天出来 0 个 Task 的那类需求。
-        //   闸门还有第二层（`CrossWindowSlotLocator` 内部）：「时长 > 该资源最长日历窗」才真跨。
+        //   闸门还有第二层（`CrossWindowSlotLocator` 内部）：原口径「时长 > 该资源最长日历窗」才真跨；
+        //   ── 0号位 裁决 v1.2 §4 G（已批准，2026-12-16）：本处显式放行 `allowBoundedRescue:true`，
+        //     扩大到「时长≤最长窗但**每个单窗连续空档都装不下**、跨 OFF 累计确实够」的同资源同批救援；
+        //     任一单窗仍装得下 ⇒ Locator 内 AnySingleWindowFits 守卫交回单窗（原单窗结果逐位不变）。
+        //     外层 AllowCrossWindowSlot 仍只在「常规修复 0 Task」重试置 true ⇒ 已合法计划一个都不动。
         //   返回窗是真实墙钟一段，`End − Start` 大于有效加工；本文件与 Phase5 的**有效加工**消费点
         //   早已改走 `EffectiveProcessMinutes`（见 `:363` 注释），占用口径仍用原算式。
         return constraints.AllowCrossWindowSlot
-            ? CrossWindowSlotLocator.Locate(calendar, earliestStart, duration, occupied, resourceId)
+            ? CrossWindowSlotLocator.Locate(calendar, earliestStart, duration, occupied, resourceId, allowBoundedRescue: true)
             : null;
     }
 

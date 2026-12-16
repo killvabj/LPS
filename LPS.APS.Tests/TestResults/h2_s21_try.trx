@@ -1,0 +1,117 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="63628a4d-757b-4dca-9260-5dbdf35504a9" name="C02525@CN1000-7050D4HV 2026-12-16 17:32:48" runUser="SMC\C02525" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-12-16T17:32:48.1804907+08:00" queuing="2026-12-16T17:32:48.1804911+08:00" start="2026-12-16T17:32:47.3750462+08:00" finish="2026-12-16T17:32:48.1972330+08:00" />
+  <TestSettings name="default" id="67ba0877-ffc1-43a3-9477-70855567d258">
+    <Deployment runDeploymentRoot="C02525_CN1000-7050D4HV_2026-12-16_17_32_48" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="67e2b154-2089-4986-9777-55ebe059b703" testId="034e7675-1cc9-573e-7c12-bb6bd4b0bdd3" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.复核仍有违例_保持FAILED不强行发布" computerName="CN1000-7050D4HV" duration="00:00:00.0014124" startTime="2026-12-16T17:32:48.1362545+08:00" endTime="2026-12-16T17:32:48.1362546+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="67e2b154-2089-4986-9777-55ebe059b703" />
+    <UnitTestResult executionId="ff579472-f457-43da-9b0b-beedf287ffcf" testId="3c7826e4-91c3-5301-76ed-6b33b1f29d48" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边" computerName="CN1000-7050D4HV" duration="00:00:00.0062887" startTime="2026-12-16T17:32:48.1613302+08:00" endTime="2026-12-16T17:32:48.1613304+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="ff579472-f457-43da-9b0b-beedf287ffcf">
+      <Output>
+        <ErrorInfo>
+          <Message>Assert.DoesNotContain() Failure: Filter matched in collection&#xD;
+                                                                                                                                                                                                                                                                                                                             ↓ (pos 2)&#xD;
+Collection: [FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }]</Message>
+          <StackTrace>   at LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边() in D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LocalRevokeEndToEndTests.cs:line 263&#xD;
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+    <UnitTestResult executionId="233e5c39-ecec-44a7-bf91-bbb3e1e62f46" testId="456e1d71-b4a2-7627-4b92-eb2b28072925" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖级联_被撤父件的依赖不得悬空" computerName="CN1000-7050D4HV" duration="00:00:00.0011563" startTime="2026-12-16T17:32:48.1391545+08:00" endTime="2026-12-16T17:32:48.1391546+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="233e5c39-ecec-44a7-bf91-bbb3e1e62f46" />
+    <UnitTestResult executionId="fde75a0d-9da0-40d1-a85b-af8eccdccdd7" testId="5a3d90d9-df76-c661-d352-4c1322094c71" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.H2隔离不依赖H1_独立合法结果仍保留" computerName="CN1000-7050D4HV" duration="00:00:00.0004411" startTime="2026-12-16T17:32:48.1324680+08:00" endTime="2026-12-16T17:32:48.1324681+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="fde75a0d-9da0-40d1-a85b-af8eccdccdd7" />
+    <UnitTestResult executionId="4a15af17-c29d-47ce-abef-b5be175c38c9" testId="2fc0a51f-f224-6ad3-af13-cdb7b97d3518" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.已有U记录_撤销后须补增量_最终U100不丢不重" computerName="CN1000-7050D4HV" duration="00:00:00.0016229" startTime="2026-12-16T17:32:48.1379576+08:00" endTime="2026-12-16T17:32:48.1379577+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4a15af17-c29d-47ce-abef-b5be175c38c9" />
+    <UnitTestResult executionId="37dc05de-f2e7-4c01-9d57-55bd5815b921" testId="2a86e18f-d8bc-0fd7-36fa-0578ce1de0dc" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.缺依赖行但四账有真实消费_仍须隔离" computerName="CN1000-7050D4HV" duration="00:00:00.0666810" startTime="2026-12-16T17:32:48.1276880+08:00" endTime="2026-12-16T17:32:48.1276989+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="37dc05de-f2e7-4c01-9d57-55bd5815b921" />
+    <UnitTestResult executionId="bef8d35f-2808-412d-88a3-7f04dcd23daa" testId="21a0f8e9-85fe-b0b3-102c-88fb63c3f946" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.撤销后存活Task的占用窗与Setup不被改动" computerName="CN1000-7050D4HV" duration="00:00:00.0022100" startTime="2026-12-16T17:32:48.1413574+08:00" endTime="2026-12-16T17:32:48.1413575+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bef8d35f-2808-412d-88a3-7f04dcd23daa" />
+    <UnitTestResult executionId="83d09538-61df-444b-8f21-a0d0b6e5eeff" testId="8b40ee9a-1582-6be7-0162-836a7f8fdb37" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.真实不足_只撤违例父件_独立需求存活" computerName="CN1000-7050D4HV" duration="00:00:00.0004419" startTime="2026-12-16T17:32:48.1614775+08:00" endTime="2026-12-16T17:32:48.1614776+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="83d09538-61df-444b-8f21-a0d0b6e5eeff" />
+    <UnitTestResult executionId="4b830508-b290-4b27-9f32-4b7873419090" testId="1875ed1a-de6a-b824-576a-00800ee36fba" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.撤销须清理共享合批成员" computerName="CN1000-7050D4HV" duration="00:00:00.0023220" startTime="2026-12-16T17:32:48.1348359+08:00" endTime="2026-12-16T17:32:48.1348360+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="4b830508-b290-4b27-9f32-4b7873419090" />
+    <UnitTestResult executionId="8a846244-4553-4052-90d3-bfdbf6626f09" testId="c94d7bd1-6aa2-890b-4f71-6b9cea9fe87a" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.违例父件被锁定_保持FAILED不撤销" computerName="CN1000-7050D4HV" duration="00:00:00.0008411" startTime="2026-12-16T17:32:48.1293344+08:00" endTime="2026-12-16T17:32:48.1293345+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="8a846244-4553-4052-90d3-bfdbf6626f09" />
+    <UnitTestResult executionId="77e8888c-b9db-41f1-90ea-5cfb8733090b" testId="ca1c73ba-492e-e391-930b-12e2bf4382c4" testName="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.DEPORD违例_独立合法件不得连坐" computerName="CN1000-7050D4HV" duration="00:00:00.0037565" startTime="2026-12-16T17:32:48.1319726+08:00" endTime="2026-12-16T17:32:48.1319727+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="77e8888c-b9db-41f1-90ea-5cfb8733090b" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.已有U记录_撤销后须补增量_最终U100不丢不重" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="2fc0a51f-f224-6ad3-af13-cdb7b97d3518">
+      <Execution id="4a15af17-c29d-47ce-abef-b5be175c38c9" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="已有U记录_撤销后须补增量_最终U100不丢不重" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.真实不足_只撤违例父件_独立需求存活" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="8b40ee9a-1582-6be7-0162-836a7f8fdb37">
+      <Execution id="83d09538-61df-444b-8f21-a0d0b6e5eeff" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="真实不足_只撤违例父件_独立需求存活" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.缺依赖行但四账有真实消费_仍须隔离" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="2a86e18f-d8bc-0fd7-36fa-0578ce1de0dc">
+      <Execution id="37dc05de-f2e7-4c01-9d57-55bd5815b921" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="缺依赖行但四账有真实消费_仍须隔离" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖级联_被撤父件的依赖不得悬空" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="456e1d71-b4a2-7627-4b92-eb2b28072925">
+      <Execution id="233e5c39-ecec-44a7-bf91-bbb3e1e62f46" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="父祖级联_被撤父件的依赖不得悬空" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.撤销后存活Task的占用窗与Setup不被改动" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="21a0f8e9-85fe-b0b3-102c-88fb63c3f946">
+      <Execution id="bef8d35f-2808-412d-88a3-7f04dcd23daa" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="撤销后存活Task的占用窗与Setup不被改动" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="3c7826e4-91c3-5301-76ed-6b33b1f29d48">
+      <Execution id="ff579472-f457-43da-9b0b-beedf287ffcf" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="父祖失供无替代_须进闭包计U_非仅删悬空边" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.撤销须清理共享合批成员" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="1875ed1a-de6a-b824-576a-00800ee36fba">
+      <Execution id="4b830508-b290-4b27-9f32-4b7873419090" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="撤销须清理共享合批成员" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.复核仍有违例_保持FAILED不强行发布" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="034e7675-1cc9-573e-7c12-bb6bd4b0bdd3">
+      <Execution id="67e2b154-2089-4986-9777-55ebe059b703" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="复核仍有违例_保持FAILED不强行发布" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.DEPORD违例_独立合法件不得连坐" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="ca1c73ba-492e-e391-930b-12e2bf4382c4">
+      <Execution id="77e8888c-b9db-41f1-90ea-5cfb8733090b" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="DEPORD违例_独立合法件不得连坐" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.违例父件被锁定_保持FAILED不撤销" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="c94d7bd1-6aa2-890b-4f71-6b9cea9fe87a">
+      <Execution id="8a846244-4553-4052-90d3-bfdbf6626f09" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="违例父件被锁定_保持FAILED不撤销" />
+    </UnitTest>
+    <UnitTest name="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.H2隔离不依赖H1_独立合法结果仍保留" storage="d:\workspace_locallib\windsurf workspace\lps_svn\lps.aps.tests\bin\debug\net8.0\lps.aps.tests.dll" id="5a3d90d9-df76-c661-d352-4c1322094c71">
+      <Execution id="fde75a0d-9da0-40d1-a85b-af8eccdccdd7" />
+      <TestMethod codeBase="D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\bin\Debug\net8.0\LPS.APS.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner2/netcoreapp" className="LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests" name="H2隔离不依赖H1_独立合法结果仍保留" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="034e7675-1cc9-573e-7c12-bb6bd4b0bdd3" executionId="67e2b154-2089-4986-9777-55ebe059b703" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="3c7826e4-91c3-5301-76ed-6b33b1f29d48" executionId="ff579472-f457-43da-9b0b-beedf287ffcf" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="456e1d71-b4a2-7627-4b92-eb2b28072925" executionId="233e5c39-ecec-44a7-bf91-bbb3e1e62f46" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="5a3d90d9-df76-c661-d352-4c1322094c71" executionId="fde75a0d-9da0-40d1-a85b-af8eccdccdd7" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2fc0a51f-f224-6ad3-af13-cdb7b97d3518" executionId="4a15af17-c29d-47ce-abef-b5be175c38c9" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="2a86e18f-d8bc-0fd7-36fa-0578ce1de0dc" executionId="37dc05de-f2e7-4c01-9d57-55bd5815b921" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="21a0f8e9-85fe-b0b3-102c-88fb63c3f946" executionId="bef8d35f-2808-412d-88a3-7f04dcd23daa" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="8b40ee9a-1582-6be7-0162-836a7f8fdb37" executionId="83d09538-61df-444b-8f21-a0d0b6e5eeff" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="1875ed1a-de6a-b824-576a-00800ee36fba" executionId="4b830508-b290-4b27-9f32-4b7873419090" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="c94d7bd1-6aa2-890b-4f71-6b9cea9fe87a" executionId="8a846244-4553-4052-90d3-bfdbf6626f09" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestEntry testId="ca1c73ba-492e-e391-930b-12e2bf4382c4" executionId="77e8888c-b9db-41f1-90ea-5cfb8733090b" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="11" executed="11" passed="10" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v2.5.4.1+b9eacec401 (64-bit .NET 8.0.34)&#xD;
+[xUnit.net 00:00:00.10]   Discovering: LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.31]   Discovered:  LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.32]   Starting:    LPS.APS.Tests&#xD;
+[xUnit.net 00:00:00.44]       Assert.DoesNotContain() Failure: Filter matched in collection&#xD;
+[xUnit.net 00:00:00.44]                                                                                                                                                                                                                                                                                                                                    ↓ (pos 2)&#xD;
+[xUnit.net 00:00:00.44]       Collection: [FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }, FinalTaskDraft { ContinuationKey = null, Duration = null, EffectiveProcessMinutes = null, ExecutionBatchDraftKey = null, ExecutionLockId = null, ··· }]&#xD;
+[xUnit.net 00:00:00.44]       Stack Trace:&#xD;
+[xUnit.net 00:00:00.44]         D:\WorkSpace_LocalLib\Windsurf WorkSpace\LPS_SVN\LPS.APS.Tests\Unit\K06LocalRevokeEndToEndTests.cs(263,0): at LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边()&#xD;
+[xUnit.net 00:00:00.44]            at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)&#xD;
+[xUnit.net 00:00:00.44]            at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)&#xD;
+[xUnit.net 00:00:00.44]   Finished:    LPS.APS.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="CN1000-7050D4HV" outcome="Error" timestamp="2026-12-16T17:32:48.1904358+08:00">
+        <Text>[xUnit.net 00:00:00.44]     LPS.APS.Tests.Unit.K06LocalRevokeEndToEndTests.父祖失供无替代_须进闭包计U_非仅删悬空边 [FAIL]</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>
