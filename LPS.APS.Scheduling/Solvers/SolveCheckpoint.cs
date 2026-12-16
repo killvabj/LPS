@@ -86,9 +86,67 @@ internal static class SolveCheckpoint
         IEnumerable<string>? batchPolicyRejections = null,
         DateTime? nowUtc = null)
     {
+        var root = Directory;
+        if (string.IsNullOrWhiteSpace(root)) return null;
+
+        // 2026-12-16（0号位 CYL-T-20261215-01 执行函 §3 批准）：**防覆盖隔离**。
+        //   起因：Run 999622 十个域共用同一 APS_SOLVE_CHECKPOINT_DIR，落盘名为固定的
+        //   `{stage}.state.json`（不含 Run/PV/Domain）⇒ 后一域原子覆盖前一域，
+        //   整轮跑完只剩最后一域，G6「关键 P2/P4 现场保全」在多域下实际失效。
+        //   处置：环境变量入口按 `{Run}_{PV}_{Domain}/attempt{n}` 隔离；
+        //   **显式指定目录的 TryWriteStageTo 不改**（测试/探针契约保持不变）。
+        var dir = ResolveIsolatedDirectory(root!, request, stage);
+
         return TryWriteStageTo(
-            Directory, stage, request, constraints, tasks, unscheduledKeys,
+            dir, stage, request, constraints, tasks, unscheduledKeys,
             piCommitted, shares, dependencies, batchPolicyRejections, nowUtc);
+    }
+
+    /// <summary>
+    /// 测试钩子：与环境变量入口**同一份隔离实现**，但目录显式传入、**不读环境变量**。
+    /// <para>为什么要有它：环境变量是进程级的，测试并行时会互相踩；
+    /// 用本钩子可在不改他人测试、不设进程级变量的前提下验证隔离行为。</para>
+    /// </summary>
+    internal static SolveCheckpointManifest? TryWriteStageIsolatedTo(
+        string? root,
+        string stage,
+        DomainSolveRequest request,
+        ConstraintContext constraints,
+        IReadOnlyList<FinalTaskDraft> tasks,
+        IReadOnlyList<string> unscheduledKeys)
+    {
+        if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(stage)) return null;
+        var dir = ResolveIsolatedDirectory(root!, request, stage);
+        return TryWriteStageTo(dir, stage, request, constraints, tasks, unscheduledKeys);
+    }
+
+    /// <summary>
+    /// 按 Run/PV/Domain 隔离，并对**同一身份的第二次尝试**另起 attempt 目录，绝不覆盖前件。
+    /// <para>同一次求解的 P2 与 P4 落在**同一 attempt**（该目录尚无本阶段文件）；
+    /// 同域再跑一次时，本阶段文件已存在 ⇒ 自动进入下一 attempt。</para>
+    /// <para>兜底：attempt 用尽仍冲突时用唯一后缀，宁可多建目录也不覆盖既有证据。</para>
+    /// </summary>
+    private static string ResolveIsolatedDirectory(string root, DomainSolveRequest request, string stage)
+    {
+        string Safe(string? s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "unknown";
+            foreach (var c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+            return s;
+        }
+
+        var run = request.ScheduleRunId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "norun";
+        var pv = request.PlanVersionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var identity = $"{run}_{pv}_{Safe(request.DomainKey)}";
+
+        for (var attempt = 1; attempt <= 999; attempt++)
+        {
+            var dir = Path.Combine(root, identity,
+                "attempt" + attempt.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!File.Exists(Path.Combine(dir, stage + ".state.json"))) return dir;
+        }
+
+        return Path.Combine(root, identity, "attempt_" + Guid.NewGuid().ToString("N"));
     }
 
     /// <summary>
@@ -184,7 +242,13 @@ internal static class SolveCheckpoint
         Exception exception,
         DateTime? nowUtc = null)
     {
-        return TryWriteFailureTo(Directory, stage, request, constraints, preFailureTasks, exception, nowUtc);
+        var root = Directory;
+        if (string.IsNullOrWhiteSpace(root)) return null;
+
+        // 与 TryWriteStage 同一隔离口径（失败快照同样不得被后续域覆盖）。
+        var dir = ResolveIsolatedDirectory(root!, request, stage + ".failure");
+
+        return TryWriteFailureTo(dir, stage, request, constraints, preFailureTasks, exception, nowUtc);
     }
 
     /// <summary>指定目录的失败快照（测试用；**不读环境变量**）。</summary>

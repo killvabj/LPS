@@ -413,7 +413,7 @@ private int GetCurrentUserId()
         [FromQuery] DateTime? dueDateFrom = null,
         [FromQuery] DateTime? dueDateTo = null,
         [FromQuery] string? riskLevel = null,
-        [FromQuery] string? partitionBy = null,   // Owner 11-29：material（默认）/warehouse（仓库类型分类）
+        [FromQuery] string? partitionBy = null,   // 12-15 退役：恒双块返回（客户订单×物料类型＋生产指示×仓库类型），传值不报错、不改变返回
         CancellationToken cancellationToken = default)
     {
         try

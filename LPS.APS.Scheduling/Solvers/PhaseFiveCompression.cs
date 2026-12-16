@@ -695,7 +695,15 @@ public DomainSolveResult Compress(
                 }).Where(x => x.diff != 0m).Take(200).ToList();
 
                 // ── 证据区：出事需求用到的原始输入行（让 2/5号位 可直接按图索骥）──
-                var failingKeys = demandRows.Select(x => x.key)
+                // K06: keep the actual rejecting edge before unrelated samples.
+                // Diagnostic only: never use the message to decide business eligibility.
+                var actualFailureKeys = (validationResult.ErrorMessage ?? string.Empty)
+                    .Split('|')
+                    .Where(p => p.StartsWith("parent=", StringComparison.Ordinal)
+                             || p.StartsWith("child=", StringComparison.Ordinal))
+                    .Select(p => p.Substring(p.IndexOf('=') + 1))
+                    .Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.Ordinal).ToList();
+                var failingKeys = actualFailureKeys.Concat(demandRows.Select(x => x.key))
                     .Concat(shareOverTasksKeys(allScheduledTasks, allocationShares))
                     .Concat(unscheduledTasks.Select(u => u.DraftId))
                     .Distinct().Take(50).ToList();
@@ -763,13 +771,58 @@ public DomainSolveResult Compress(
                         routingOps = ops.Select(x => new { x.OperationCode, x.StageCode, x.StandardDuration, x.SetupTime }).ToList(),
                         leadTimes = lt,
                         missingFacts = missing,
-                        attribution = missing.Count > 0 ? "FACT_INPUT（输入缺事实）" : "ALGORITHM_OR_CONTRACT（输入齐，需算法侧排查）"
+                        attribution = missing.Count > 0 ? "OBSERVATION_ONLY（缺行观察，不是契约缺陷或Owner判定）" : "OBSERVATION_ONLY（有行不证明输入完整）"
                     };
                 }).ToList();
 
+                // Full-precision, untruncated ledger evidence for the rejecting child only.
+                // Existing failure dossier is already env-gated; do not modify any live ledger.
+                object? k06EdgeEvidence = null;
+                var failureMessage = validationResult.ErrorMessage ?? string.Empty;
+                try
+                {
+                if (failureMessage.StartsWith("K06_SHARED_SUPPLY_UNREACHED|", StringComparison.Ordinal))
+                {
+                    var fields = failureMessage.Split('|');
+                    var parent = fields.FirstOrDefault(x => x.StartsWith("parent=", StringComparison.Ordinal))?.Substring(7);
+                    var child = fields.FirstOrDefault(x => x.StartsWith("child=", StringComparison.Ordinal))?.Substring(6);
+                    if (!string.IsNullOrEmpty(parent) && !string.IsNullOrEmpty(child))
+                    {
+                        var pairTasks = allScheduledTasks.Where(t => t.SourceDraftId == parent || t.SourceDraftId == child).ToList();
+                        var pairIds = new HashSet<string>(pairTasks.Select(t => t.FinalDraftId), StringComparer.Ordinal);
+                        k06EdgeEvidence = new
+                        {
+                            parent, child,
+                            rawCheck = failureMessage,
+                            edges = constraints.CrossMaterialEdges.Where(x => x.Key.Item2 == child)
+                                .Select(x => new { parent = x.Key.Item1, child = x.Key.Item2, rows = x.Value }).ToList(),
+                            committedByEdge = constraints.SharedSupplyCommittedByEdge.Where(x => x.Key.Item2 == child)
+                                .Select(x => new { parent = x.Key.Item1, child = x.Key.Item2, qty = x.Value }).ToList(),
+                            consumedQty = constraints.SharedSupplyConsumedQty.Where(x => x.Key == child)
+                                .Select(x => new { child = x.Key, qty = x.Value }).ToList(),
+                            consumedBySource = constraints.SharedSupplyConsumedBySource.Where(x => x.Key.Item1 == child)
+                                .Select(x => new { child = x.Key.Item1, source = x.Key.Item2, qty = x.Value }).ToList(),
+                            committedByParentSource = constraints.SharedSupplyCommittedByParentSource.Where(x => x.Key.Item2 == child)
+                                .Select(x => new { parent = x.Key.Item1, child = x.Key.Item2, source = x.Key.Item3, qty = x.Value }).ToList(),
+                            timeline = SharedSupplyLedger.BuildTimelineForDemand(request, allScheduledTasks, child, constraints)
+                                .Select(x => new { x.SourceId, x.At, x.Qty }).ToList(),
+                            demands = request.LogicalProductionDemands.Where(x => x.LogicalDemandKey == parent || x.LogicalDemandKey == child).ToList(),
+                            tasks = pairTasks,
+                            shares = allocationShares.Where(x => pairIds.Contains(x.FinalDraftId)).ToList(),
+                            dependencies = taskDependencies.Where(x => pairIds.Contains(x.UpstreamFinalDraftId) || pairIds.Contains(x.DownstreamFinalDraftId)).ToList(),
+                            note = "Owner Task subset; shared member lineage and original ATS must be reconciled separately. Not a feasibility verdict."
+                        };
+                    }
+                }
+                }
+                catch (Exception ex)
+                {
+                    k06EdgeEvidence = new { captureFailed = true, error = ex.Message };
+                }
                 var dossier = new
                 {
                     generatedAt = DateTime.Now.ToString("O"),
+                    k06EdgeEvidence,
                     runId = request.ScheduleRunId,
                     planVersionId = request.PlanVersionId,
                     domainKey = request.DomainKey,
@@ -3918,8 +3971,9 @@ public DomainSolveResult Compress(
                     IsValid = false,
                     ErrorMessage =
                         $"K06_SHARED_SUPPLY_UNREACHED|parent={parentKey}|child={childKey}"
-                        + $"|required={required.ToString("0.####", CultureInfo.InvariantCulture)}"
-                        + $"|available={available.ToString("0.####", CultureInfo.InvariantCulture)}"
+                        + $"|required={required.ToString("G29", CultureInfo.InvariantCulture)}"
+                        + $"|available={available.ToString("G29", CultureInfo.InvariantCulture)}"
+                        + $"|shortfall={(required - available).ToString("G29", CultureInfo.InvariantCulture)}"
                         + $"|down={downstream.FinalDraftId}|up={upstream.FinalDraftId}"
                         + $" 共享供给按真实足迹判定为**已知不足**（必要 {required:0.####} / 可得 {available:0.####}），"
                         + "该边却已产生任务 ⇒ 不得按 upEnd 静默放行；应按局部未闭合处理（真实 U），不得倒推为已满足。"
@@ -3939,9 +3993,10 @@ public DomainSolveResult Compress(
                         IsValid = false,
                         ErrorMessage =
                             $"K06_SHARED_SUPPLY_UNREACHED|parent={parentKey}|child={childKey}"
-                            + $"|required={required.ToString("0.####", CultureInfo.InvariantCulture)}"
-                            + $"|available={available.ToString("0.####", CultureInfo.InvariantCulture)}"
-                            + $"|consumed={consumed.ToString("0.####", CultureInfo.InvariantCulture)}"
+                            + $"|required={required.ToString("G29", CultureInfo.InvariantCulture)}"
+                            + $"|available={available.ToString("G29", CultureInfo.InvariantCulture)}"
+                            + $"|shortfall={(required - available).ToString("G29", CultureInfo.InvariantCulture)}"
+                            + $"|consumed={consumed.ToString("G29", CultureInfo.InvariantCulture)}"
                             + " 共享供给按真实足迹判定为**已知不足**，且该边**已实际消费**"
                             + "（四账有记账，但缺 TaskDependency 配对）：缺依赖行不能等同未消费，"
                             + "应按局部未闭合处理（真实 U），不得倒推为已满足。"

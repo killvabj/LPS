@@ -120,8 +120,13 @@ public sealed class OrderListItemDto
     /// <summary>JSON: uom</summary>
     public string UOM { get; init; } = string.Empty;
 
-    /// <summary>客户交期。JSON: customerDueDate</summary>
+    /// <summary>客户交期（现要求完成入成品仓日期）。JSON: customerDueDate</summary>
     public DateTime CustomerDueDate { get; init; }
+
+    /// <summary>12-15 Owner 拆列：<c>[Order].OriginalDueDate</c>＝原始纳期（客户最初要求交期，冻结 07:2835；
+    /// MTS 单=customerDueDate；销售单填充 100%）——页面列「原纳期（入物流日）」，与 customerDueDate 并排，
+    /// 不同即代表接单后改期（999725 实测 15,337 单）。无值⇒null=未提供。JSON: originalDueDate</summary>
+    public DateTime? OriginalDueDate { get; init; }
 
     /// <summary>
     /// APS 承诺交期（冻结 07:3608，属 APS 计算产物）。
@@ -310,7 +315,13 @@ public sealed class OrderFacetsDto
     /// <summary>R3（11-29 4号位件）：订单类型候选（值为原始 PRODUCTION_INSTRUCTION/SALES_ORDER）。JSON: orderTypes</summary>
     public List<OrderFacetItemDto> OrderTypes { get; init; } = new();
     /// <summary>R3：仓库类型候选——**只给显示串**（现场库/追加工现场库/出口制品库…；与 warehouseCategory 筛参同一命名空间）。JSON: warehouseCategories</summary>
-    public List<OrderFacetItemDto> WarehouseCategories { get; init; } = new();}
+    public List<OrderFacetItemDto> WarehouseCategories { get; init; } = new();
+
+    /// <summary>12-15 Owner 令：执行部门候选——**本域（该 PV）排产任务实际用到的部门**
+    /// （Value=DeptCode，Count=该部门承接的去重订单数；按域全集统计、**不随其它文本筛选联动**——
+    /// 部门是"本域存在的选择域"，联动版有 223s 大 join 计划教训、已裁不采），替代生产部门总表全量下拉；
+    /// 空列表=本域暂无排产任务（如实）。与 `departmentCode` 筛参同一命名空间。JSON: execDepartments</summary>
+    public List<OrderFacetItemDto> ExecDepartments { get; init; } = new();}
 
 /// <summary>facets 单值项。</summary>
 public sealed class OrderFacetItemDto

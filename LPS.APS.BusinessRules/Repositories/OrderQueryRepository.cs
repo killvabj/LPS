@@ -50,14 +50,24 @@ closure AS (
 ";
 
     // ── 仓库类型分类（Owner 11-29 指令；替代 FG/WIP 的物料大分类显示口径）──
-    // 链路（11-29 终稿·Owner 定方案二）：Order.OrderNo → 本地 ERP_Order_Staging.SourceWarehouseProcessCode（订单级仓码）
+    // 链路（12-15 Owner 更正字段·认账）：Order.OrderNo → 本地 ERP_Order_Staging.**FactoryCode** 判仓库类型——
+    //   ERP 订单的工厂码即工艺码形态（980202=CN_出口部品→BP、980201=CN_出口制品→ZP、510498=M 工号库…），
+    //   实测 999725：BP 出口部品库 20,563 单（CN13,303/BJ3,687/TJ3,573）此前恒空＝我方 11-29 方案二拿
+    //   SourceWarehouseProcessCode（发货仓，另一义）当判据的字段错配，**不是数据没有**。
+    //   ⚠ 全文/LIKE 匹配这两个码空间会撞号（工厂码=BP 仓码同形），按列取，勿按报文文本搜。
+    //   原链路（11-29 终稿·Owner 定方案二）：Order.OrderNo → 本地 ERP_Order_Staging.SourceWarehouseProcessCode（订单级仓码）
     //   → 268 行小字典 ext_MES_ProcessCode_View（ProcessCode→ERPProperty/WarehouseRole）。
     // ⚠原 Master 链（ext_ERP_Master_View 264 万行跨服务器同义词、MasterID 无 seek）已弃用：进类级 FromJoin 后列表 62ms→47s（r14512 回归实证）。
-    // 映射（Owner 规则逐字）：ERPProperty AC→中间库、M→M库、ZP→出口制品库、BP→出口部品库；**其他一律按 WarehouseRole 显示**；两段皆空 ⇒ null=未提供。
-    // 消费四处同一表达式：行投影 selectCols / 筛选 WherePart / KPI 分区 WarehouseCategoryExpr（唯一常量，禁抄第二份）。
-    private const string WarehouseCategoryExpr = @"COALESCE(CASE wpc.ERPProperty
-             WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
-             WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole)";
+    // 映射（12-15 Owner 新规替代 11-29"其余按 WarehouseRole"）：ERPProperty 四类 AC→中间库／M→M库／
+    //   ZP→出口制品库／BP→出口部品库；**字典有行但不在四集 ⇒ 一律归「其他」**（不再露出 现场库/原材料库
+    //   等角色名，KPI 生产指示块与行内列/筛选同步收窄为 四类+其他）；
+    //   **无仓码/字典无此行 ⇒ null=未提供**（键省略，"其他"不含"未知"——缺数据≠第五类）。
+    // 消费四处同一常量：行投影 selectCols / 筛选 WherePart / KPI 分区 / facets base（禁抄第二份）。
+    private const string WarehouseCategoryExpr = @"CASE WHEN wpc.ProcessCode IS NOT NULL THEN
+             CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
+                  WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库'
+                  ELSE N'其他' END
+        END";
 
     private const string FromJoin = @"
 FROM [Order] o
@@ -65,11 +75,12 @@ LEFT JOIN Factory f ON f.Id = o.FactoryId
 LEFT JOIN ProductFamily pf ON pf.Id = o.ProductFamilyId
 -- A6（11-21 4号位件）：标准 Material 分类直投（Id 唯一 1:1 无扇出）；KPI 已按同列分区（r14318）。
 LEFT JOIN Material m ON m.Id = o.MaterialId
--- 仓库类型链（改道 11-29 Owner 方案二）：**订单级仓码**=本地 ERP_Order_Staging.SourceWarehouseProcessCode（OrderNo 有索引、435k 行本地表，
--- 实测列表 KPI 全量聚合均秒内）；再连 268 行小字典 ext_MES_ProcessCode_View 得 ERPProperty/WarehouseRole。
+-- 仓库类型链（12-15 Owner 更正：**判据字段=Staging.FactoryCode**，工厂码即工艺码；SourceWarehouseProcessCode
+-- 是发货仓另一义、不再作分类——字段错配纠偏，实测本域出口部品库 20,563 单由此可见）。
+-- 本地表 OrderNo 有索引、实测列表 KPI 全量聚合均秒内；再连 268 行小字典 ext_MES_ProcessCode_View 得 ERPProperty/WarehouseRole。
 -- ⚠原 Master 视图链（264 万行跨服务器同义词、MasterID 无 seek）已弃用：列表 62ms→47s 实证（r14512 回归）。
 LEFT JOIN ERP_Order_Staging s ON s.OrderNo = o.OrderNo
-LEFT JOIN ext_MES_ProcessCode_View wpc ON wpc.ProcessCode = s.SourceWarehouseProcessCode";
+LEFT JOIN ext_MES_ProcessCode_View wpc ON wpc.ProcessCode = s.FactoryCode";
 
     private const string WherePart = @"
 WHERE o.PlanVersionId = @PlanVersionId
@@ -90,9 +101,8 @@ WHERE o.PlanVersionId = @PlanVersionId
     AND (@OrderType IS NULL OR o.OrderType = @OrderType)
     AND (@MaterialType IS NULL OR m.MaterialType = @MaterialType)
     -- OR3 丙（11-24 3号位 裁）：按执行部门筛选（EXISTS 不扇出；可见性不收窄，仅查询条件）
-    -- Owner 11-29：按仓库类型（派生分类）筛选——值=页面显示的分类串（四中文库名或 WarehouseRole 原值）。
-    AND (@WarehouseCategory IS NULL OR COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
-         WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) = @WarehouseCategory)
+    -- Owner 11-29 筛选·12-15 新规：值域=四类中文库名或「其他」（表达式常量单源，两侧同式）
+    AND (@WarehouseCategory IS NULL OR " + WarehouseCategoryExpr + @" = @WarehouseCategory)
     AND (@HasExecDepts = 0 OR EXISTS (SELECT 1 FROM [Task] _t
         JOIN ProductionDepartment _pd ON _pd.Id = _t.ProductionDepartmentId
         WHERE _t.PlanVersionId = o.PlanVersionId AND _t.OrderId = o.Id AND _pd.DeptCode IN @ExecDeptCodes))";
@@ -181,6 +191,8 @@ SELECT
     o.Quantity,
     o.UOM,
     o.CustomerDueDate,
+    -- 12-15 Owner 拆列：原纳期=客户最初要求交期(冻结07:2835，MTS时=DueDate；999725填充100%)
+    o.OriginalDueDate,
     o.PromisedDate,
     o.Priority,
     o.Status,
@@ -190,11 +202,13 @@ SELECT
     o.BOMNO,
     m.MaterialType,
     m.MaterialName,
-    s.SourceWarehouseProcessCode AS WarehouseCode,
+    -- 12-15 Owner 更正：仓码列与分类同键=Staging.FactoryCode（发货仓码退出读面展示，
+    -- 若业务仍要看发货仓，另加键上报，勿混回本列）。r15057 后由 4号位 500 案纠注释符
+    --（// 系 C# 注释落进 SQL 逐字串=语法炸，教训：入串注释一律 --）。
+    s.FactoryCode AS WarehouseCode,
     wpc.ERPProperty,
     wpc.WarehouseRole,
-    COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
-             WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) AS WarehouseCategory";
+    " + WarehouseCategoryExpr + " AS WarehouseCategory";
 
         // R1（11-12 4号位件）：sortBy 白名单——**缺省排序逐字保留全链清扫原式**；每个自定义排序尾挂 o.Id 保分页确定性。
         // dir 仅二值（service 已校验；仓储防御性二值化，杜绝注入）。非法 sortBy 抛 ArgumentException→400（不静默忽略，R2 教训）。
@@ -371,56 +385,8 @@ SELECT
                   .ToDictionary(r => r.OrderId)
                 : null;
 
-            // ── 12-14 P02「排产问题概要」（Owner 批准乙案）：源=ScheduleExplanationFact，两查询走 IX_SEF_Order──
-            //   计数（ERROR=未排净记录/WARN）＋逐单 ERROR 码分布（双源：列优先→备注 UpstreamReasonCode）；
-            //   DOMAIN 对账行 ObjectType<>'ORDER' 天然排除；无解释行的订单⇒键省略=未提供（≠0）。
-            var issueById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueCountRow>(
-                @"SELECT f.OrderId AS OrderId,
-                         SUM(CASE WHEN f.Severity = 'ERROR' THEN 1 ELSE 0 END) AS ErrN,
-                         SUM(CASE WHEN f.Severity = 'WARN' THEN 1 ELSE 0 END) AS WarnN
-                  FROM ScheduleExplanationFact f
-                  WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER'
-                    AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
-                  GROUP BY f.OrderId
-                  OPTION (RECOMPILE)",
-                new { PlanVersionId = planVersionId, Ids = ids },
-                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
-                .Where(r => r.OrderId is not null)
-                .ToDictionary(r => r.OrderId!.Value);
-            var reasonByKey = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueReasonRow>(
-                @"SELECT x.OrderId AS OrderId, x.CODE AS Code, COUNT(*) AS N
-                  FROM (
-                    SELECT f.OrderId,
-                           CASE WHEN NULLIF(f.ReasonCode, N'') IS NOT NULL THEN f.ReasonCode
-                                ELSE NULLIF(JSON_VALUE(f.EvidenceJson, N'$.UpstreamReasonCode'), N'') END AS CODE
-                    FROM ScheduleExplanationFact f
-                    WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
-                      AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))) x
-                  WHERE x.CODE IS NOT NULL
-                  GROUP BY x.OrderId, x.CODE
-                  OPTION (RECOMPILE)",
-                new { PlanVersionId = planVersionId, Ids = ids },
-                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
-                .Where(r => r.OrderId is not null && !string.IsNullOrWhiteSpace(r.Code))
-                .GroupBy(r => r.OrderId!.Value)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            // 12-14 晚 Owner 批准：含成品警示——未排 ERROR 行中 evidence 物料=订单本体物料的合计量
-            //（按 [Order].MaterialId 认成品，**不用 FINAL_ 前缀猜**——11-10 前缀非判据定案）。
-            var finalQtyById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueFinalRow>(
-                @"SELECT f.OrderId AS OrderId,
-                         SUM(ISNULL(TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)), 0)) AS Qty
-                  FROM ScheduleExplanationFact f
-                  JOIN [Order] oo ON oo.Id = f.OrderId AND oo.PlanVersionId = f.PlanVersionId
-                  WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
-                    AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
-                    AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.MaterialId') AS int) = oo.MaterialId
-                  GROUP BY f.OrderId
-                  OPTION (RECOMPILE)",
-                new { PlanVersionId = planVersionId, Ids = ids },
-                CommandType.Text, DatabaseId.APS, commandTimeout: 30))
-                .Where(r => r.OrderId is not null && r.Qty > 0m)
-                .ToDictionary(r => r.OrderId!.Value, r => r.Qty ?? 0m);
+            // ── 12-14 P02「排产问题概要」（Owner 批准乙案）：查询段抽私有件（列表/详情共用，口径单源）──
+            var issueMaps = await QueryScheduleIssueMapsAsync(planVersionId, ids, ct);
 
             var schedStageRows = await _connectionManager.QueryPooledHeavyAsync<OrderStagePairRow>(
                 @"SELECT t.OrderId, t.StageCode
@@ -474,21 +440,8 @@ SELECT
                 //   待定=未被判定行（含两侧皆缺）⇒ 纯库存单显「晚到 0（判不出 16）」而非伪装全部准时。
                 item.SupplyLateCount = lateRow?.LateN;
                 item.SupplyLateUndeterminedCount = lateRow?.UndetN;
-                // 12-14 P02 排产问题概要（乙案）：本单在解释账有无行决定出键；主因双源+优先级单源在 ScheduleReasonDisplay。
-                if (issueById.TryGetValue(item.Id, out var iss))
-                {
-                    item.SchedulingErrorCount = iss.ErrN;
-                    item.SchedulingWarnCount = iss.WarnN;
-                    if (reasonByKey.TryGetValue(item.Id, out var rs) && rs.Count > 0)
-                    {
-                        var top = ScheduleReasonDisplay.PickPrimary(rs.Select(x => (x.Code ?? string.Empty, x.N)));
-                        item.SchedulingPrimaryReasonCode = top;
-                        item.SchedulingPrimaryReason = ScheduleReasonDisplay.Map(top);
-                    }
-                    // 12-14 晚 Owner 批准：本单成品自身没排上⇒追加警示段判据（>0 才出键，省略=无此类行）。
-                    if (finalQtyById.TryGetValue(item.Id, out var fq) && fq > 0m)
-                        item.SchedulingFinishedGoodUnscheduledQty = fq;
-                }
+                // 12-14 P02 排产问题概要（乙案）：赋值段抽私有件（列表/详情共用）。
+                ApplyScheduleIssue(item, issueMaps);
                 schedStagesById.TryGetValue(item.Id, out var schedSet);
                 item.ScheduledStageCount = schedSet?.Count ?? 0;
                 routeStagesById.TryGetValue(item.Id, out var routeSet);
@@ -533,6 +486,8 @@ SELECT
     o.Quantity,
     o.UOM,
     o.CustomerDueDate,
+    -- 12-15 Owner 拆列：原纳期=客户最初要求交期(冻结07:2835，MTS时=DueDate；999725填充100%)
+    o.OriginalDueDate,
     o.PromisedDate,
     o.Priority,
     o.Status,
@@ -551,6 +506,13 @@ WHERE o.PlanVersionId = @PlanVersionId AND o.Id = @OrderId";
             .FirstOrDefault();
 
         if (order == null) return null;
+
+        // 12-15 Q1（4号位件，Owner 裁①补齐）：详情端点 order 投影补排产问题五键——与列表**同一查询件
+        //   同一赋值件**（QueryScheduleIssueMapsAsync/ApplyScheduleIssue，口径零分叉；单键走同参数化形状）。
+        {
+            var issueMaps = await QueryScheduleIssueMapsAsync(planVersionId, orderId.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+            ApplyScheduleIssue(order, issueMaps);
+        }
 
         // 2. 查询Pegging承接
         var peggingSql = @"
@@ -812,8 +774,7 @@ DROP TABLE #tc;";
 WITH base AS (
     SELECT o.Id, o.CustomerName, f.Code AS FactoryCode, pf.Code AS ProductFamilyCode,
            o.Status AS OrderStatus, o.DelayStatus, o.OrderType AS Ot,
-           COALESCE(CASE wpc.ERPProperty WHEN N'AC' THEN N'中间库' WHEN N'M' THEN N'M库'
-                    WHEN N'ZP' THEN N'出口制品库' WHEN N'BP' THEN N'出口部品库' END, wpc.WarehouseRole) AS WarehouseCat,
+           " + WarehouseCategoryExpr + @" AS WarehouseCat,
            " + RiskCaseExpr + @" AS RiskLevel"
             + FromJoin + "\n    LEFT JOIN #tc tc ON tc.OrderId = o.Id" + WherePart
             + (string.IsNullOrWhiteSpace(riskLevel) ? "" : $"\n    AND ({RiskCaseExpr}) = @RiskLevel")
@@ -863,6 +824,24 @@ DROP TABLE #tc;";
         var rows = (await _connectionManager.QueryPooledHeavyAsync<OrderFacetRow>(
             sql, parameters, CommandType.Text, DatabaseId.APS, commandTimeout: 30)).ToList();
 
+        // 12-15 Owner 令：执行部门候选=本域（PV）排产任务实际用到的部门——下拉从生产部门总表全量
+        //   收窄到"本域有活的"。⚠第一版把本段并进 facets 主查询（base JOIN Task ON OrderId）实测
+        //   **223s 执行计划爆炸**（119k 单 ×477k Task 大 join+DISTINCT），改独立单表聚合走
+        //   IX_Task_Query(PlanVersionId 前导)：PV 即域，无需再联订单。**口径差异明记**：本候选按
+        //   **域内任务全集**计（不随当前文本筛选联动——部门是"本域存在的选择域"而非结果统计；联动版
+        //   若业务要再议，代价是回到大 join 形状，需另设计）。
+        var deptRows = (await _connectionManager.QueryPooledHeavyAsync<OrderFacetRow>(
+            @"SELECT 'execDepartment' AS Dim, pd.DeptCode AS Val, COUNT(DISTINCT t.OrderId) AS Cnt
+              FROM [Task] t
+              JOIN ProductionDepartment pd ON pd.Id = t.ProductionDepartmentId
+              WHERE t.PlanVersionId = @PlanVersionId AND pd.DeptCode IS NOT NULL
+              GROUP BY pd.DeptCode",
+            new { PlanVersionId = planVersionId },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+            .Where(r => !string.IsNullOrWhiteSpace(r.Val))
+            .ToList();
+        rows.AddRange(deptRows);
+
         static List<OrderFacetItemDto> Pick(List<OrderFacetRow> all, string dim) =>
             all.Where(r => r.Dim == dim && r.Val is not null)
                .Select(r => new OrderFacetItemDto { Value = r.Val, Count = r.Cnt })
@@ -880,6 +859,7 @@ DROP TABLE #tc;";
             WarehouseCategories = Pick(rows, "warehouseCategory"),
             DelayStatuses = Pick(rows, "delayStatus"),
             RiskLevels = Pick(rows, "riskLevel"),
+            ExecDepartments = Pick(rows, "execDepartment"),
         };
     }
 
@@ -937,9 +917,6 @@ DROP TABLE #tc;";
             ? ""
             : $"\n    AND ({RiskCaseExpr}) = @RiskLevel";
 
-        // Owner 11-29：KPI 分区维度可切换——material（默认，原 FG/WIP=MaterialType 口径）／warehouse（仓库类型分类）。
-        var isWarehousePartition = string.Equals(partitionBy, "warehouse", StringComparison.OrdinalIgnoreCase);
-        var partExpr = isWarehousePartition ? WarehouseCategoryExpr : "m.MaterialType";
 
         var parameters = new
         {
@@ -967,12 +944,17 @@ DROP TABLE #tc;";
             AllowedDomains = allowedDomains
         };
 
+        // 12-15 Owner 双块令：一趟查询出两套分区——(物料类型×单型) 供客户订单块、(仓库类型×单型) 供生产指示块，
+        //   另保留 按单型小计 与 总计（三均值/桶口径全不动）。partitionBy 参数退役（不再改变返回内容）。
         var sql = TcPreamble + @"
 SELECT
     GROUPING(o.OrderType) AS IsGrandTotal,
-    GROUPING(" + partExpr + @") AS IsMT,
+    GROUPING(m.MaterialType) AS IsMatDim,
+    GROUPING(" + WarehouseCategoryExpr + @") AS IsWhDim,
     o.OrderType,
-    " + partExpr + @" AS PartitionValue,
+    CASE WHEN GROUPING(m.MaterialType)=0 THEN m.MaterialType
+         WHEN GROUPING(" + WarehouseCategoryExpr + @")=0 THEN " + WarehouseCategoryExpr + @"
+    END AS PartitionValue,
     COUNT(*) AS TotalOrders,
     SUM(CASE WHEN " + RiskCaseExpr + @" = 'ON_TRACK' THEN 1 ELSE 0 END) AS OnTimeOrders,
     SUM(CASE WHEN " + RiskCaseExpr + @" = 'DELAYED' THEN 1 ELSE 0 END) AS LateOrders,
@@ -985,12 +967,12 @@ SELECT
     ,AVG(CASE WHEN tc.MaxEnd IS NOT NULL AND CAST(tc.MaxEnd AS date) > o.CustomerDueDate
               THEN CAST(DATEDIFF(day, o.CustomerDueDate, tc.MaxEnd) AS decimal(18,2)) END) AS AvgDelayDays"
             + FromJoin + "\nLEFT JOIN #tc tc ON tc.OrderId = o.Id"
-            // 0号位 11-20 裁：FG/WIP=标准 Material 分类（MaterialType），四组 GROUPING SETS 逐行出全、不合并。
+            // 0号位 11-20 裁：FG/WIP=标准 Material 分类（MaterialType），GROUPING SETS 逐行出全、不合并。
             // ⚠m 的 JOIN 已随 A6 并入类级 FromJoin 单源——此处**严禁再加**（11-23 重复别名' m' 500 回归：
             // 手写等价 SQL 预跑测不出拼接文本错误，预跑必须跑"代码拼出的同一段文本"）。
             + WherePart + riskPred + @"
-GROUP BY GROUPING SETS ((o.OrderType), (" + partExpr + @"), (" + partExpr + @", o.OrderType), ())
-ORDER BY IsGrandTotal DESC, IsMT DESC, " + partExpr + @", o.OrderType
+GROUP BY GROUPING SETS ((o.OrderType), (m.MaterialType, o.OrderType), (" + WarehouseCategoryExpr + @", o.OrderType), ())
+ORDER BY IsGrandTotal DESC, IsMatDim DESC, IsWhDim DESC, PartitionValue, o.OrderType
 DROP TABLE #tc;";
 
         var raw = (await _connectionManager.QueryPooledHeavyAsync<KpiRow>(
@@ -1004,23 +986,30 @@ DROP TABLE #tc;";
                       + "计划完成=同PV Task MAX(PlannedEndTime) 读模型计算；分母=去重根订单含未判定",
             PlannedCompletionSource = "readmodel_task_max",
             FgWipDimensionAvailable = true,   // 0号位 11-20 裁：标准 MaterialType 为唯一判据（禁前缀/ERP属性/Routing 推断）
-            PartitionBy = isWarehousePartition ? "warehouse" : "material",   // Owner 11-29：维度回显（material=原 FG/WIP 口径）
-            AvgCustomerExpectDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgCustomerExpectDays,
-            AvgApsLeadDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgApsLeadDays,
-            AvgDelayDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMT == 1)?.AvgDelayDays,
+            PartitionBy = "dual",   // 12-15 Owner 双块令：恒返两套分区（materialType×客户订单 ＋ warehouseCategory×生产指示），旧参数退役
+            AvgCustomerExpectDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMatDim == 1 && x.IsWhDim == 1)?.AvgCustomerExpectDays,
+            AvgApsLeadDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMatDim == 1 && x.IsWhDim == 1)?.AvgApsLeadDays,
+            AvgDelayDays = raw.FirstOrDefault(x => x.IsGrandTotal == 1 && x.IsMatDim == 1 && x.IsWhDim == 1)?.AvgDelayDays,
             TargetPercent = null,   // 待 3号位 合同核对（Q-c：我方不自选配置源）
-            Rows = raw.Select(r => new DeliveryKpiRowDto
-            {
-                OrderType = r.IsGrandTotal == 1 ? null : r.OrderType,
-                MaterialType = r.IsMT == 1 || isWarehousePartition ? null : r.PartitionValue,
-                WarehouseCategory = r.IsMT == 1 || !isWarehousePartition ? null : r.PartitionValue,
-                TotalOrders = r.TotalOrders,
-                OnTimeOrders = r.OnTimeOrders,
-                LateOrders = r.LateOrders,
-                UndeterminedOrders = r.UndeterminedOrders,
-                OnTimeRatePct = r.TotalOrders == 0 ? (decimal?)null : Math.Round((decimal)r.OnTimeOrders / r.TotalOrders * 100m, 1),
-                LateRatePct = r.TotalOrders == 0 ? (decimal?)null : Math.Round((decimal)r.LateOrders / r.TotalOrders * 100m, 1)
-            }).ToList()
+            // 行集裁剪（12-15 双块）：物料维只留**客户订单**、仓库维只留**生产指示**；
+            //   按单型小计（双维皆卷起）与总计照旧保留——PI×物料、客户订单×仓库 两个未用组合不外发（防误读，需要再加）。
+            Rows = raw
+                .Where(r => (r.IsMatDim == 0 && string.Equals(r.OrderType, "SALES_ORDER", StringComparison.Ordinal))
+                            || (r.IsWhDim == 0 && string.Equals(r.OrderType, "PRODUCTION_INSTRUCTION", StringComparison.Ordinal))
+                            || (r.IsMatDim == 1 && r.IsWhDim == 1))
+                .Select(r => new DeliveryKpiRowDto
+                {
+                    OrderType = r.IsGrandTotal == 1 ? null : r.OrderType,
+                    PartitionDim = r.IsMatDim == 0 ? "materialType" : r.IsWhDim == 0 ? "warehouseCategory" : null,
+                    MaterialType = r.IsMatDim == 0 ? r.PartitionValue : null,
+                    WarehouseCategory = r.IsWhDim == 0 ? r.PartitionValue : null,
+                    TotalOrders = r.TotalOrders,
+                    OnTimeOrders = r.OnTimeOrders,
+                    LateOrders = r.LateOrders,
+                    UndeterminedOrders = r.UndeterminedOrders,
+                    OnTimeRatePct = r.TotalOrders == 0 ? (decimal?)null : Math.Round((decimal)r.OnTimeOrders / r.TotalOrders * 100m, 1),
+                    LateRatePct = r.TotalOrders == 0 ? (decimal?)null : Math.Round((decimal)r.LateOrders / r.TotalOrders * 100m, 1)
+                }).ToList()
         };
     }
 
@@ -1034,7 +1023,8 @@ DROP TABLE #tc;";
     private sealed class KpiRow
     {
         public int IsGrandTotal { get; set; }
-        public int IsMT { get; set; }
+        public int IsMatDim { get; set; }
+        public int IsWhDim { get; set; }
         public decimal? AvgCustomerExpectDays { get; set; }
         public decimal? AvgApsLeadDays { get; set; }
         public decimal? AvgDelayDays { get; set; }
@@ -2126,6 +2116,92 @@ OFFSET @Skip ROWS FETCH NEXT @Take ROWS ONLY",
         public int EtaN { get; set; }
         public int LateN { get; set; }
         public int UndetN { get; set; }
+    }
+
+    /// <summary>
+    /// 12-14 P02「排产问题概要」查询段单源（Owner 批准乙案）：源=ScheduleExplanationFact，三查询走 IX_SEF_Order──
+    ///   计数（ERROR=未排净记录/WARN）＋逐单 ERROR 码分布（双源：列优先→备注 UpstreamReasonCode，§5.3 闸设计）
+    ///   ＋含成品量（12-14 晚 Owner 批准：evidence 物料=订单本体 MaterialId 认成品，**不按 FINAL_ 前缀猜**）；
+    ///   DOMAIN 对账行 ObjectType='ORDER' 天然排除；无解释行的订单⇒键省略=未提供（≠0）。
+    /// 列表与详情共用（12-15 Q1 裁①）；`ids` 为逗号单号列表（详情传单值即可）。
+    /// </summary>
+    private sealed class ScheduleIssueMaps
+    {
+        public Dictionary<long, OrderIssueCountRow> IssueById = new();
+        public Dictionary<long, List<OrderIssueReasonRow>> ReasonByKey = new();
+        public Dictionary<long, decimal> FinalQtyById = new();
+    }
+
+    private async Task<ScheduleIssueMaps> QueryScheduleIssueMapsAsync(int planVersionId, string ids, CancellationToken ct)
+    {
+        var maps = new ScheduleIssueMaps();
+        if (string.IsNullOrWhiteSpace(ids)) return maps;
+        // ⚠12-15 纠偏（P16459080 案认账）：ERROR 行分两族——带 UnscheduledQty>0 的是**真未排净**（B8 闭合账），
+        //   无该字段的（RESOURCE_CAPACITY_WAIT 等 45,677 行/版）是**排上了但被顶晚**的原因记录——
+        //   「没排上笔数」只数前者；后者属「计划风险」语义（E 段），不混入。
+        maps.IssueById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueCountRow>(
+            @"SELECT f.OrderId AS OrderId,
+                     SUM(CASE WHEN f.Severity = 'ERROR' AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)) > 0 THEN 1 ELSE 0 END) AS ErrN,
+                     SUM(CASE WHEN f.Severity = 'WARN' AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)) > 0 THEN 1 ELSE 0 END) AS WarnN
+              FROM ScheduleExplanationFact f
+              WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER'
+                AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+              GROUP BY f.OrderId
+              OPTION (RECOMPILE)",
+            new { PlanVersionId = planVersionId, Ids = ids },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+            .Where(r => r.OrderId is not null)
+            .ToDictionary(r => r.OrderId!.Value);
+        maps.ReasonByKey = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueReasonRow>(
+            @"SELECT x.OrderId AS OrderId, x.CODE AS Code, COUNT(*) AS N
+              FROM (
+                SELECT f.OrderId,
+                       CASE WHEN NULLIF(f.ReasonCode, N'') IS NOT NULL THEN f.ReasonCode
+                            ELSE NULLIF(JSON_VALUE(f.EvidenceJson, N'$.UpstreamReasonCode'), N'') END AS CODE
+                FROM ScheduleExplanationFact f
+                WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
+                  AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                  -- 主因同样只取真未排净族（无 U 字段的顶晚原因不充「没排上主因」）
+                  AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)) > 0) x
+              WHERE x.CODE IS NOT NULL
+              GROUP BY x.OrderId, x.CODE
+              OPTION (RECOMPILE)",
+            new { PlanVersionId = planVersionId, Ids = ids },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+            .Where(r => r.OrderId is not null && !string.IsNullOrWhiteSpace(r.Code))
+            .GroupBy(r => r.OrderId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+        maps.FinalQtyById = (await _connectionManager.QueryPooledHeavyAsync<OrderIssueFinalRow>(
+            @"SELECT f.OrderId AS OrderId,
+                     SUM(ISNULL(TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.UnscheduledQty') AS decimal(18,4)), 0)) AS Qty
+              FROM ScheduleExplanationFact f
+              JOIN [Order] oo ON oo.Id = f.OrderId AND oo.PlanVersionId = f.PlanVersionId
+              WHERE f.PlanVersionId = @PlanVersionId AND f.ObjectType = 'ORDER' AND f.Severity = 'ERROR'
+                AND f.OrderId IN (SELECT CAST(value AS bigint) FROM STRING_SPLIT(@Ids, ','))
+                AND TRY_CAST(JSON_VALUE(f.EvidenceJson, N'$.MaterialId') AS int) = oo.MaterialId
+              GROUP BY f.OrderId
+              OPTION (RECOMPILE)",
+            new { PlanVersionId = planVersionId, Ids = ids },
+            CommandType.Text, DatabaseId.APS, commandTimeout: 30))
+            .Where(r => r.OrderId is not null && r.Qty > 0m)
+            .ToDictionary(r => r.OrderId!.Value, r => r.Qty ?? 0m);
+        return maps;
+    }
+
+    /// <summary>赋值段单源：本单在解释账有无行决定出键；主因双源+优先级单源在 <see cref="ScheduleReasonDisplay"/>。</summary>
+    private static void ApplyScheduleIssue(OrderListItemDto item, ScheduleIssueMaps maps)
+    {
+        if (!maps.IssueById.TryGetValue(item.Id, out var iss)) return;
+        item.SchedulingErrorCount = iss.ErrN;
+        item.SchedulingWarnCount = iss.WarnN;
+        if (maps.ReasonByKey.TryGetValue(item.Id, out var rs) && rs.Count > 0)
+        {
+            var top = ScheduleReasonDisplay.PickPrimary(rs.Select(x => (x.Code ?? string.Empty, x.N)));
+            item.SchedulingPrimaryReasonCode = top;
+            item.SchedulingPrimaryReason = ScheduleReasonDisplay.Map(top);
+        }
+        if (maps.FinalQtyById.TryGetValue(item.Id, out var fq) && fq > 0m)
+            item.SchedulingFinishedGoodUnscheduledQty = fq;
     }
 
     /// <summary>12-14 P02 排产问题概要行（解释账聚合；ErrN=未排净记录数，非"技术错误数"）。</summary>

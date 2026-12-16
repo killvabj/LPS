@@ -82,6 +82,8 @@ public sealed class K06G6RealDomainReplayTests
 
         var schedule = new InitialScheduleResult();
         schedule.ScheduledTasks.AddRange(tasks);
+        // Same restore path as K06G6Phase5ReplayFromContextTests.
+        PhaseFiveCompression.ApplyResultSnapshotForTest(schedule, snapshot);
 
         Mark("开始 P5");
         sw.Restart();

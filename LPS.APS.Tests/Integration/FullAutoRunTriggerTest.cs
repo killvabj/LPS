@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
@@ -83,6 +84,12 @@ public class FullAutoRunTriggerTest
         var originalOut = Console.Out;
         Console.SetOut(log);
 
+        // ── 2026-12-15：留一份「Pegging 之后的 DomainSolveRequest」JSON 作为日后重放底本 ──
+        //   钩子 `SolverDiagnostics.OnSolveRequest` 在 `SolveCoreAsync` 第一行触发、
+        //   且**在求解线程同步执行** ⇒ 拿到的是**未被求解器改动过**的原始入参。
+        //   门禁：`APS_CAPTURE_SOLVE_REQUEST_DIR` 未设 ⇒ 完全不挂钩子（零开销、零落盘）。
+        WireSolveRequestCapture();
+
         using var cts = new CancellationTokenSource();
         Task? progressTask = null;
 
@@ -122,6 +129,9 @@ public class FullAutoRunTriggerTest
 
             log.WriteLine($"==== RUN END   {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
             log.Flush();
+
+            // 摘钩子，避免同一测试进程内后续 Run 误落盘（钩子是 static 的）。
+            SolverDiagnostics.OnSolveRequest = null;
 
             Console.SetOut(originalOut);
             logFile.Dispose();
@@ -179,6 +189,55 @@ public class FullAutoRunTriggerTest
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// 2026-12-15｜把每域 **Pegging 之后的 `DomainSolveRequest`** 落盘，作为日后离线重放的底本。
+    ///
+    /// <para><b>为什么必须在这里挂</b>：`SolveCoreAsync` 第一行回调 `OnSolveRequest`，
+    /// 位置在 Phase1 之前 ⇒ 抓到的是**未被求解器改动过**的原始入参；
+    /// 若改在求解结束后再序列化，集合可能已被阶段内逻辑改写，重放就对不上。</para>
+    ///
+    /// <para><b>保真度边界（与 `SolverReplayTest` 同一口径，别当全流程结果用）</b>：
+    /// 序列化器用 `IgnoreCycles`（图状 DTO 不设它会在环上抛），⇒ JSON 里被判成环的那条引用写成 null，
+    /// 反序列化回不来、共享对象会变多份副本。用于**比快慢/看热点/验「这一刀削了多少」**足够；
+    /// 用于**断言业务结论、逐位比对 FinalTask** 必须真跑全流程。</para>
+    ///
+    /// <para><b>开销</b>：序列化在求解线程上同步做完（`OnSolveRequest` 的约定），
+    /// 每域一次、计入该域墙钟。日志会打出大小与耗时，便于事后从总耗时里扣。</para>
+    ///
+    /// <para><b>门禁</b>：`APS_CAPTURE_SOLVE_REQUEST_DIR` 未设 ⇒ 直接返回，不挂钩子。</para>
+    /// </summary>
+    private static void WireSolveRequestCapture()
+    {
+        var dir = Environment.GetEnvironmentVariable("APS_CAPTURE_SOLVE_REQUEST_DIR");
+        if (string.IsNullOrWhiteSpace(dir)) return;
+
+        Directory.CreateDirectory(dir);
+
+        var options = new JsonSerializerOptions
+        {
+            WriteIndented = false,
+            ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles,
+            MaxDepth = 256,
+        };
+
+        SolverDiagnostics.OnSolveRequest = req =>
+        {
+            var path = Path.Combine(dir, $"PV{req.PlanVersionId}_{req.DomainKey}_solverequest.json");
+            var sw = Stopwatch.StartNew();
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20))
+            {
+                JsonSerializer.Serialize(fs, req, options);
+            }
+            sw.Stop();
+            var mb = new FileInfo(path).Length / 1024d / 1024d;
+            Console.WriteLine(
+                $"[CAPTURE] PV={req.PlanVersionId} 域={req.DomainKey} LPD={req.LogicalProductionDemands.Count} "
+                + $"→ {path} {mb:F1}MB / {sw.Elapsed.TotalSeconds:F1}s（同步于求解线程，已计入本域墙钟）");
+        };
+
+        Console.WriteLine($"[CAPTURE] 已挂载入参捕获：{dir}");
     }
 
     /// <summary>

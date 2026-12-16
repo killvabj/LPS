@@ -31,7 +31,9 @@ public class StartStageAuthorityGranularityTests
         StartStageCode = string.Empty
     };
 
-    private static NextOperationContextDto Ctx(string? stage) => new() { StartStageCode = stage };
+    // 2026-12-15 冲刺 v1.1 §3.2：自由起点资格与 C 闸同口径（Stage 级＋正数量＋无 Issue，12-14 §2.2.1/r15040）。
+    // 旧夹具 SliceQty 缺省 0 属 incidental（本类断言的是来源权威/唯一性/不回退，非零量语义），补正量保持原意。
+    private static NextOperationContextDto Ctx(string? stage) => new() { StartStageCode = stage, SliceQty = 1m };
 
     private static void Run(LogicalProductionDemand d, params NextOperationContextDto[] ctxs)
     {

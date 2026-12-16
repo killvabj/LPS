@@ -369,6 +369,16 @@ public class FrontendContractGuardTests
     }
 
     [Fact]
+    public void DeliveryKpi_1215_DualBlockPartitionDim()
+    {
+        // 12-15 Owner 双块令：行带维度标签；结果回显恒 dual；参数退役。
+        var row = typeof(LPS.APS.Core.Dto.DeliveryKpiRowDto);
+        Assert.Equal(typeof(string), Prop(row, "PartitionDim")!.PropertyType);
+        Assert.NotNull(Prop(row, "MaterialType"));
+        Assert.NotNull(Prop(typeof(LPS.APS.Core.Dto.DeliveryKpiResultDto), "PartitionBy"));
+    }
+
+    [Fact]
     public void WipPlanAvailability_1214_SourceTagEverywhere()
     {
         // 12-14 Owner 批准：四处读面的可用时间同源标（键名一致，前端一个判据吃全）。
@@ -386,6 +396,15 @@ public class FrontendContractGuardTests
             Assert.True(src.CanWrite);
         }
         Assert.Equal("PLAN", LPS.APS.BusinessRules.Services.WipPlanAvailabilityResolver.SourcePlan);
+    }
+
+    [Fact]
+    public void OrderList_1215_OriginalDueDateKey()
+    {
+        // 12-15 Owner 拆列：原纳期键（可空，null=未提供）。
+        var d = typeof(LPS.APS.Core.Dto.OrderListItemDto);
+        Assert.Equal(typeof(DateTime?), Prop(d, "OriginalDueDate")!.PropertyType);
+        Assert.NotNull(Prop(d, "CustomerDueDate"));
     }
 
     [Fact]

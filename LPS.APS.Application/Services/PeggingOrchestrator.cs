@@ -4041,8 +4041,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
                 // B6. INSERT PeggingSupplyAllocation (仅对非Task供给)
                 // v5.1.2: 直接使用allocation.AllocationSequence（在供需扣减时已生成）
+                // T2-02（0号位 v1.66，2026-12-15）：规划采购占位与 NEW_REQUIREMENT 同属**内存估算/缺口标记**，
+                //   不得落 PSA 成正式供给事实。旧过滤只排除 NEW_REQUIREMENT——占位经原子分配进入
+                //   SupplyAllocations 后会在本处被当正式供给落库，故同一修正显式排除（v1.66 点名的写侧分流）。
                 var nonTaskAllocations = voucher.SupplyAllocations
-                    .Where(a => a.SourceType != Core.Enum.SupplySourceType.NEW_REQUIREMENT)
+                    .Where(a => !IsVirtualNonPersistableSupply(a.SourceType))
                     .ToList();
 
                 Console.WriteLine($"[PersistDomainAndPeggingInTransactionAsync] 准备INSERT PeggingSupplyAllocation，nonTaskAllocations={nonTaskAllocations.Count}");
@@ -5510,7 +5513,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// ⑤⑥ SH 读 ShippingInstructionNo（INTER_FACTORY_ORDER 分配落 SH No）+ 池内 SH 段 OriginalQty（=指令总量 Order.Quantity）；
     /// ⑤ 判「分配携带的 SH 身份 = 该供给自身的 SH 身份」（不跨 SH 串用），**不判「一个需求只能对一条 SH」**。
     /// </summary>
-    private static List<string> ValidatePeggingResult(SupplyPool pool, PeggingResultVoucher voucher)
+    // T2-02：private→internal，供入口测试直断红线①闭合（纯函数；无行为变更）。
+    internal static List<string> ValidatePeggingResult(SupplyPool pool, PeggingResultVoucher voucher)
     {
         var errors = new List<string>();
 
@@ -5895,7 +5899,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         public string? ChildRequiredFactoryCode { get; init; }
     }
 
-    private sealed record BomSnapshot(
+    // T2-02：private→internal（NetAndAllocate 参数，入口测试构造空 BOM 夹具用；无行为变更）。
+    internal sealed record BomSnapshot(
         ILookup<string, BomEdge> ByParent,
         IReadOnlyDictionary<string, int> LLCByMaterial,
         IReadOnlyDictionary<string, bool> IsPurchasedByMaterial,
@@ -5952,7 +5957,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// 而 <c>NoLinkedBatch</c> / <c>LinkedBatchNoRows</c> 表示**没有可信的 BOM 输入**，
     /// 任何「按无 BOM 继续跑」的路径都必须留痕并按缺事实处理。
     /// </summary>
-    private enum BomInputState
+    // T2-02：private→internal（BomSnapshot.InputState 属性类型，随 BomSnapshot 开放；无行为变更）。
+    internal enum BomInputState
     {
         /// <summary>关联批已解析且装载到行。</summary>
         Available = 0,
@@ -7199,7 +7205,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     }
 
     /// <summary>WIP Stage 明细行（StageProgressSnapshot 逐 Stage 行，供 PI Position 两级装载）</summary>
-    private sealed class WipStageLoadRow
+    // 冲刺 v1.1 §3.2：private→internal（ContinuityFacts 构造参数，测试夹具传空表用；无行为变更）。
+    internal sealed class WipStageLoadRow
     {
         public string ProductionInstructionNo { get; set; } = string.Empty;
         public string MaterialCode            { get; set; } = string.Empty;
@@ -7217,7 +7224,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// WipRows = IN_PROGRESS StageProgressSnapshot 行（连续份额位置明细）；PiPositions = 5号位 PI Position 结果（执行起点）。
     /// PiRemainingByPi = 分桶的数量根（ERP 权威 PI 剩余，见 <see cref="PiRemainingFact.PiRemainingQty"/>）。
     /// </summary>
-    private sealed class ContinuityFacts
+    // 冲刺 v1.1 §3.2：private→internal（ApplyContinuityBucketing 参数，测试夹具构造用；无行为变更）。
+    internal sealed class ContinuityFacts
     {
         public ContinuityFacts(
             IReadOnlyList<WipStageLoadRow> wipRows,
@@ -8149,7 +8157,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// ＋自由份额 Free Slice（IsContinuation=false）提交，1号位必须同时看到 各工单 Continuation 与 Free。
     /// 连续份额 = 5号位 ExistingExecutionContexts：每 IN_PROGRESS MES 工单一条，绝不合并（§8/§9，P0 红线）。
     /// </summary>
-    private (List<LogicalProductionDemand> Demands, List<ContinuityOverCommitEvent> OverCommits) ApplyContinuityBucketing(
+    // 冲刺 v1.1 §3.2：private→internal，供 LPS.APS.Tests 走「分桶→C绑定→后置回填」真实顺序固定反例（无行为变更）。
+    internal (List<LogicalProductionDemand> Demands, List<ContinuityOverCommitEvent> OverCommits) ApplyContinuityBucketing(
         List<LogicalProductionDemand> demands,
         ContinuityFacts facts)
     {
@@ -13231,7 +13240,7 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     /// <summary>
     /// 把 <see cref="LoadBomAnchorsAsync"/> 取回的请求锚点**幂等回填**到需求上（2026-10-17 J14-02）。
     ///
-    /// 只填空值（不覆盖调用方已显式给定的值）；无 `OrderId` 或无链接的需求保持 null ⇒ 下游
+    /// 只填空值（不覆盖调用方已显式给定的值）；无 `OrderId` 或订单链接非 RESOLVED（NO_BOM）的需求保持 null ⇒ 下游
     /// <see cref="EffectiveStageChainResolver.SelectionContext"/> 三键皆空，退化为「不做请求收窄」并计数留痕 ——
     /// 这是**可见的降级**，不是静默采用别的请求的链。
     /// </summary>
@@ -13288,8 +13297,11 @@ public class PeggingOrchestrator : IPeggingOrchestrator
 
         if (missing > 0)
         {
+            // 2026-12-15 措辞订正：missing ＝ OrderId 为空（BOM 子件需求）或订单链接非 RESOLVED（NO_BOM）。
+            // 订单级链接并不缺（PV999745 实测 [Order] 120,070 ＝ Link 120,070，RESOLVED 110,951／NO_BOM 9,119）。
+            // 旧文案「无 OrderBomRequestLink」被 1号位 误读为「推请求漏单」，故改为如实口径。
             _logger.LogWarning(
-                "[Pegging] 需求锚点缺失：{Count}/{Total} 个需求无 `OrderBomRequestLink`（PlanVersionId={PlanVersionId}）⇒ 其 Stage 链只能按无锚点退化口径解析",
+                "[Pegging] 需求锚点缺失：{Count}/{Total} 个需求无 RESOLVED 锚点（OrderId 为空，或订单链接为 NO_BOM 等非 RESOLVED 状态；≠订单漏推请求）（PlanVersionId={PlanVersionId}）⇒ 其 Stage 链只能按无锚点退化口径解析",
                 missing, demands.Count, planVersionId);
         }
 
@@ -15602,6 +15614,9 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   ① Q2：起点取 **5号位 `NextOperationContext` 的 `StartStageCode`（下一执行 Stage）**，
         //      不再取 `Position.StageCode`（那是**物理所在** Stage，不是下一执行 Stage）。
         //   ② Q3／Q5：同一 PI 多位置／多切片时**不再"取首"**——只有「去重后恰好 1 个起点」才填。
+        //   ③ 2026-12-15 冲刺 v1.1 §3.2：无片身份路（自由/C）的起点资格与 C 闸同口径——
+        //      **只认 Stage 级（OP 空）＋正数量＋无 Issue**；具名 Next 属 A/B，不得借给 C。
+        //      有片身份路（A/B 续作）仍用本片自己的起点（含具名 OP），不受此限。
         //
         // ★ 2026-11-29（0号位 11-29 §6.3 推翻 Q3/Q5 的"不一致即全丢"）：
         //   「同一 PI 多个合法执行片**分别保留**真实 `StartStageCode` 及 `StartOperationCode`，
@@ -15636,7 +15651,15 @@ public class PeggingOrchestrator : IPeggingOrchestrator
                            && !c.IsUnlocated
                            // 2026-12-14 合同 §2.2：受控/未知份额（累计段、末节点、歧义、保守 UNLOCATED）
                            //   都不是“合法起点/C”；不得拿来填 Demand 起点。
-                           && string.IsNullOrEmpty(c.IssueCode))
+                           && string.IsNullOrEmpty(c.IssueCode)
+                           // 2026-12-15 冲刺 v1.1 §3.2 最小收口（2-03/04 范围）：本路（无片身份⇒自由/C 需求）
+                           //   与 C 闸 ResolveFreeStageCandidates **同一口径**——只认 Stage 级（StartOperationCode 空）
+                           //   ＋正数量。具名 Next＝「该工序还有活」，属 A/B 真实片（440 在制只证明 A/B），
+                           //   不得借给 C 当「本 Stage 从头做」的加工起点；否则 C 前置 Fail-Closed 留空后
+                           //   被本步回填，策略键由 (M,null) 变 (M,Dept)、1号位 获得非法自由起点。
+                           //   固定反例 FreeStartPostFillCounterexampleTests 钉住（先证漏、后收口）。
+                           && string.IsNullOrWhiteSpace(c.StartOperationCode)
+                           && c.SliceQty > 0.0001m)
                 .Select(c => c.StartStageCode!.Trim())
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -17083,6 +17106,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
         //   （DDL v5.1.8.3 `MERGE Material`）只写 MaterialCode/MaterialName/Spec/MaterialType/UOM/IsActive
         //   ——INSERT 与 UPDATE 分支**都不含 IsPurchased** ⇒ 恒为列默认值 0。
         //   ⇒ ⇒ **采购件分支（PLANNING_PURCHASE_PLACEHOLDER / `if (isPurchased)`）在生产上永不可达。**
+        //   ⚠ 本句是**历史死列判据下的旧态**（0号位 v1.66 点名不得当现态）：下文改用 MSC SupplyMode
+        //   （ERP 权威）后采购分支可达，T2-02 估算闭环即落在该分支。
         // 【后果·实测 PV2】本域 BOM 子件 42,930 个物料中 15,616 个 `SupplyMode='PURCHASE'`，其中
         //   **15,550 个没有 RoutingOperation**（采购件本就不该有工艺）。旧行为把它们**全当自制件**，
         //   每个缺口都生成 LogicalProductionDemand 交给 1号位，1号位建不出工序 ⇒ 大面积弃排；
@@ -17302,7 +17327,8 @@ public class PeggingOrchestrator : IPeggingOrchestrator
     // 订单装载（PeggingLoop 前置步骤）
     // ─────────────────────────────────────────────────────────────────────────
 
-    private sealed class OrderPeggingRow
+    // T2-02：private→internal，供 NetAndAllocate 入口测试构造订单行（同 GovernanceVersionService 先例）。
+    internal sealed class OrderPeggingRow
     {
         public long     OrderId          { get; set; }
         public long?    OrderCanonicalId { get; set; }
@@ -20667,6 +20693,16 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     ///
     /// 任何一步失败：Demand/Supply余额均不得部分修改（通过在所有校验通过后才执行扣减实现原子性）
     /// </summary>
+    /// <summary>
+    /// T2-02（0号位 v1.66）：**不得落 PSA 成正式供给事实**的虚拟供给——自制缺口标记（NEW_REQUIREMENT）
+    /// 与规划采购占位（PLANNING_PURCHASE_PLACEHOLDER）。两者都是内存估算性质：
+    /// 参与分配/投影（血缘、物料可用时间），但不持久化、不产 Task、不作正式承诺。
+    /// 物理守恒统计（<see cref="AggregateByPhysicalSupply"/>）同口径排除。
+    /// </summary>
+    internal static bool IsVirtualNonPersistableSupply(Core.Enum.SupplySourceType sourceType)
+        => sourceType is Core.Enum.SupplySourceType.NEW_REQUIREMENT
+            or Core.Enum.SupplySourceType.PLANNING_PURCHASE_PLACEHOLDER;
+
     internal static AllocationResult TryAtomicAllocation(
         SupplyLedgerEntry supply,
         DemandBalance demand,
@@ -21704,7 +21740,8 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     }
 
     /// <summary>某节点净额承接的结果：NetOutput（NEW_REQUIREMENT 净产出）与生产 LPD 身份（未生产=null）。</summary>
-    private sealed class NetAllocationOutcome
+    // T2-02：private→internal（NetAndAllocate 返回类型，入口测试需断言；无行为变更）。
+    internal sealed class NetAllocationOutcome
     {
         public required decimal ProducedQty { get; init; }
         public required string? ProducerLogicalDemandKey { get; init; }
@@ -21725,7 +21762,9 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
     /// （采购占位 PLANNING_PURCHASE_PLACEHOLDER / 自制缺口 NEW_REQUIREMENT）+ LPD + 任务喂任务血缘。唯独「子件递归」留在调用方（阶段2 由 BFS 逐层驱动）。
     /// 返回 null = 无生产、不下钻；返回 outcome = 生产成功、ProducedQty 供下级按「父净 × 配比」重算。
     /// </summary>
-    private static NetAllocationOutcome? NetAndAllocate(
+    // T2-02：private→internal，仅供 LPS.APS.Tests（InternalsVisibleTo）对规划采购占位闭环直调
+    // 固定例正反例（0号位 v1.66「复用既有内存入口验证」）；无行为变更。
+    internal static NetAllocationOutcome? NetAndAllocate(
         OrderPeggingRow order,
         string materialCode,
         int materialId,
@@ -22018,7 +22057,7 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
             // 采购件：生成 Planning-only Purchase Placeholder（§9.3）
             // 特征：仅内存、ESTIMATED、NOT_COMMITTED、不生成采购单、不生成Task、不可作为CTP承诺
             // 不生成LogicalProductionDemand，不触发Task生成
-            supplyPool.Add(
+            var placeholder = supplyPool.Add(
                 materialCode: materialCode,
                 materialId: materialId,
                 factoryId: factoryId,
@@ -22032,6 +22071,31 @@ var orphanShOrders = await BuildRound3OrphanShDemandsAsync(
                 confidence: SupplyConfidence.ESTIMATED,
                 commitment: SupplyCommitment.NOT_COMMITTED);
 
+            // ── T2-02 估算闭环（0号位 v1.66，2026-12-15）──────────────────────────────
+            //   旧行为：占位只 Add 进池就 return null —— 与**当前需求**没有任何分配关联，
+            //   而 AllocationLineage / BuildMaterialConstraints 都由 voucher.SupplyAllocations 投影
+            //   ⇒ 这笔「预计到货」永远到不了 1号位 输入，无法参与估算推演（静态缺口，v1.66 §1 实证）。
+            //   现复用与真实供给**同一原子分配入口**把占位承接给当前需求（不新增载体）：
+            //   · 数量＝本需求自身剩余缺口；占位不进 GetEntries 三类排序（SortProcurement 只取
+            //     PIPELINE/PURCHASE_ORDER），别的消费需求取不到它 ⇒ 同料多需求各自闭合、
+            //     不重复计量、不拿首单占位冒充后单正式供给；
+            //   · 时间＝DataCutoff＋冻结 DefaultPurchaseLt（P0-07 口径不变）；
+            //   · 性质＝ESTIMATED/NOT_COMMITTED 随分配行透传；RequiresProduction 仅对
+            //     NEW_REQUIREMENT 为 true ⇒ 占位不产 LPD/不产 Task、不落 PSA（写侧已显式排除）。
+            //   红线①闭合：Σ已分配(含估算)＋真实未满足 ≤ 需求总量 ⇒ 估算承接部分**不再计
+            //   ShortageQuantity**（否则同量既计已分配又计短缺，双重累计破坏守恒）；
+            //   非承诺性质由分配行 Commitment/Confidence 承载，不靠短缺量表达。
+            var estimated = TryAtomicAllocation(
+                supply: placeholder,
+                demand: demand,
+                bomLevel: bomLevel,
+                voucher: voucher,
+                requestedQty: demand.RemainingQty);
+
+            if (estimated.Success)
+                return null; // 无生产、不下钻（与现状同；BFS 调用方按「采购占位」Case B 口径建父→子 link）
+
+            // 分配失败（保护/资格等）：保持既有 Fail-Closed 行为——记短缺、不下钻。
             voucher.ShortageQuantity += demand.RemainingQty;
             return null;
         }

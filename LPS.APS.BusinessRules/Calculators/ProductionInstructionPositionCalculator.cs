@@ -2210,7 +2210,7 @@ public class ProductionInstructionPositionCalculator : IProductionInstructionPos
         //     null路径/不相符=互斥未证⇒整桶受控HIST_ATTRIBUTION_UNPROVEN，不推H归属、差额不认FREE）；
         //   ④逐WO自身尾部与历史未收部分并入**无主待交接**（尾部逐WO归属未证不伪造；Next留
         //     NO_SUCCESSOR量、不入Existing、不复活历史WO）；仅证明未建的余量成Stage级FREE（§3.2）。
-        if (histRows.Count > 0 && input.ErpReceivedQty != null)
+        if (histRows.Any(r2 => r2.GoodQty > 0.0001m) && input.ErpReceivedQty != null)   // CYL-B-20261215-01(0号位12-16批准)：历史门禁以"存在正量加工证据"为触发前提——全零量历史行=无加工证据，不再是历史归属问题，落回正常分支(纯自由走Stage级出口)。零量行本身不删除、不跨WO/Stage/Path聚合；正量历史在场时同范围全部原行(含零量行)仍整体进入既有净化；D-null、E0_GT_M、多路径、锁定等护栏不受影响。
         {
             var curRowsAll = rows.Where(r2 => !string.IsNullOrEmpty(r2.MESWorkOrderNo) && inprogWoSet.Contains(r2.MESWorkOrderNo)).ToList();
             var pathsH = histRows.Select(r2 => r2.ResolvedPathId).Where(v2 => v2.HasValue).Select(v2 => v2!.Value).Distinct().ToList();

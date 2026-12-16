@@ -23,7 +23,8 @@ public sealed class DeliveryKpiResultDto
     /// <summary>可配置目标准交率：待 3号位 合同核对结论（Q-c 禁我方自选配置源）——现为 null 占位。</summary>
     public decimal? TargetPercent { get; init; }
 
-    /// <summary>Owner 11-29：分区维度回显——material（默认，原 FG/WIP 口径）／warehouse（仓库类型分类）。JSON: partitionBy</summary>
+    /// <summary>12-15 Owner 双块令：恒 "dual"——`rows` 同时含两套分区行（客户订单×物料类型 ＋ 生产指示×仓库类型，
+    /// 行以 <c>partitionDim</c> 标注）；原 11-29 单维切换参数已退役（传入不报错、不改变返回）。JSON: partitionBy</summary>
     public string? PartitionBy { get; init; }
 
     // ── A7（11-21 4号位件）：交期三均值＝**候选公式**（0号位 明文"未证实公式不得先填假值"，
@@ -45,6 +46,10 @@ public sealed class DeliveryKpiResultDto
 public sealed class DeliveryKpiRowDto
 {
     public string? OrderType { get; init; }
+    /// <summary>12-15 Owner 双块令：本行的分区维度标签——`materialType`（客户订单块行）／
+    /// `warehouseCategory`（生产指示块行）／null（按单型小计与总计行）。
+    /// 行集恒两套并存（`partitionBy` 参数退役，响应回显恒 "dual"）；前端按本键分块渲染。</summary>
+    public string? PartitionDim { get; init; }
     /// <summary>
     /// FG/WIP 分区维度=**标准 Material 分类**（`Material.MaterialType` 原值：FINISHED_GOOD/SEMI_FINISHED/ASSY/RAW_MATERIAL/MFG），
     /// 0号位 2026-11-20 裁：**不得按品番前缀/ERP工序属性/Routing 自行推断**；全部标准类型逐行列出、不合并、不隐藏
